@@ -29,7 +29,10 @@
     studentTab: 'exams',
     studentSeq: 0,
     studentWorkspaceId: '',
-    timer: null
+    timer: null,
+    // Removes the proctoring listeners of the open sheet, so a second attempt
+    // never reports through the previous one's listeners.
+    proctoringDetach: null
   };
 
   function app() {
@@ -876,6 +879,10 @@
 
   function openAttempt(attemptId) {
     if (state.timer) clearInterval(state.timer);
+    if (state.proctoringDetach) {
+      state.proctoringDetach();
+      state.proctoringDetach = null;
+    }
     loadAttempt(attemptId);
   }
 
@@ -903,6 +910,21 @@
     const flags = new Set(attempt.flags || []);
     let active = 0;
     let remaining = attempt.remainingSeconds;
+    // The controls this attempt was sat under, read from its own frozen
+    // snapshot, and how far the student has already moved. The sheet renders
+    // from them, so it never offers a question the server would refuse.
+    const controls = attempt.controls || { allowPreviousQuestion: true, proctoring: false };
+    let furthest = Number(attempt.furthestIndex) || 0;
+    /**
+     * Which questions the sheet may open. With «no going back» the server refuses
+     * a write to anything behind the furthest question, so the sheet does not
+     * offer it either: the student may move one question past the furthest one
+     * reached, and no further.
+     */
+    function canOpen(index) {
+      if (controls.allowPreviousQuestion) return true;
+      return index <= furthest + 1;
+    }
     // Countdown anchored to the server's own clock: a wrong device clock or a
     // throttled background tab cannot stretch the exam past its expiry.
     const serverOffset = attempt.serverNow ? Date.parse(attempt.serverNow) - Date.now() : 0;
@@ -932,6 +954,9 @@
         const answered = answers[question.id] !== undefined && answers[question.id] !== '' && answers[question.id] !== null;
         navHost.appendChild(h('button', {
           type: 'button',
+          // A question the sheet may not open is disabled, not hidden: the
+          // student still sees how far the exam goes.
+          disabled: !canOpen(index),
           class: 'chip chip-btn' + (index === active ? ' active' : '') + (answered ? ' answered' : '') + (flags.has(question.id) ? ' flagged' : ''),
           onclick: () => { active = index; renderQuestion(); renderNav(); }
         }, h('span', { text: U.faNum(index + 1) })));
@@ -949,6 +974,16 @@
       renderNav();
       const request = state.client
         .put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value })
+        .then((result) => {
+          // The server owns the progress counter; the sheet follows what it
+          // reports rather than guessing, so the next question unlocks exactly
+          // when the server says it may be opened.
+          const reported = Number(result && result.furthestIndex);
+          if (Number.isFinite(reported) && reported > furthest) {
+            furthest = reported;
+            renderNav();
+          }
+        })
         .catch((error) => {
           D.toast(error.message, 'error');
         })
@@ -1080,9 +1115,17 @@
         body.appendChild(input);
       }
 
+      // «قبلی» is absent, not merely disabled, when the exam forbids going back:
+      // there is no gesture left that would reach an earlier question.
       const footer = h('div', { class: 'btn-row' },
-        D.button('قبلی', { variant: 'ghost', disabled: active === 0, onclick: () => { active -= 1; renderQuestion(); renderNav(); } }),
-        D.button('بعدی', { variant: 'secondary', disabled: active >= attempt.exam.questions.length - 1, onclick: () => { active += 1; renderQuestion(); renderNav(); } })
+        controls.allowPreviousQuestion
+          ? D.button('قبلی', { variant: 'ghost', disabled: active === 0, onclick: () => { active -= 1; renderQuestion(); renderNav(); } })
+          : null,
+        D.button('بعدی', {
+          variant: 'secondary',
+          disabled: active >= attempt.exam.questions.length - 1 || !canOpen(active + 1),
+          onclick: () => { active += 1; renderQuestion(); renderNav(); }
+        })
       );
       setView(questionHost, body);
       questionHost.appendChild(footer);
@@ -1101,6 +1144,11 @@
         await Promise.all(Array.from(inflight));
         const result = await state.client.post('/student/attempts/' + attempt.id + '/submit');
         if (state.timer) clearInterval(state.timer);
+        // The sheet is over: nothing it reported from now on belongs to it.
+        if (state.proctoringDetach) {
+          state.proctoringDetach();
+          state.proctoringDetach = null;
+        }
         D.toast(result.expired ? 'زمان آزمون پایان یافت و پاسخ‌ها ارسال شد.' : 'پاسخ‌های شما ثبت شد.', 'success');
         renderStudent();
       } catch (error) {
@@ -1114,12 +1162,46 @@
         h('div', { class: 'brand' }, D.logo('brand-logo', 40), h('div', null, h('strong', { text: attempt.exam.title }), h('div', { class: 'muted small', text: 'زمان سرور ملاک است' }))),
         h('div', { class: 'inline' }, timerLabel, D.button('ارسال نهایی', { onclick: () => submit(false) }))
       ),
-      h('div', { class: 'page' }, navHost, questionHost)
+      h(
+        'div',
+        { class: 'page' },
+        // The rule is stated before the student starts answering, not discovered
+        // when the «قبلی» button is missing.
+        controls.allowPreviousQuestion
+          ? null
+          : infoBox('در این آزمون بازگشت به سؤال‌های قبلی مجاز نیست؛ هر سؤال را پیش از رفتن به سؤال بعد پاسخ دهید.'),
+        navHost,
+        questionHost
+      )
     ]);
     renderNav();
     renderQuestion();
     tick();
     state.timer = setInterval(tick, 1000);
+
+    // Proctoring: the browser reports what happened on the page and the server
+    // decides whether it is recorded. Only a proctored attempt listens, and the
+    // listeners are removed when the sheet closes or is submitted.
+    if (controls.proctoring) {
+      const lastReport = {};
+      const report = (type) => {
+        // A quick alt-tab produces a burst of blur/focus pairs, and holding copy
+        // can fire more than once; one event every few seconds is enough to tell
+        // the teacher what happened.
+        const now = Date.now();
+        if (lastReport[type] && now - lastReport[type] < 3000) return;
+        lastReport[type] = now;
+        state.client.post('/student/attempts/' + attempt.id + '/proctoring', { type }).catch(() => {});
+      };
+      const onBlur = () => report('focus_lost');
+      const onCopy = () => report('clipboard');
+      root.addEventListener('blur', onBlur);
+      root.document.addEventListener('copy', onCopy);
+      state.proctoringDetach = () => {
+        root.removeEventListener('blur', onBlur);
+        root.document.removeEventListener('copy', onCopy);
+      };
+    }
   }
 
   // Shared context for the teacher module: one client, one workspace, one

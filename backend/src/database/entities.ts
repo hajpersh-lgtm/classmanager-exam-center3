@@ -690,6 +690,13 @@ export class ExamAttempt {
   @Column({ name: 'last_seen_at', ...ts }) lastSeenAt: Date;
   @Column({ name: 'submitted_at', ...ts, nullable: true }) submittedAt: Date | null;
   @Column({ type: 'jsonb' }) snapshot: Record<string, unknown>;
+  /**
+   * The furthest question, in the attempt's own frozen order, the student has
+   * reached. The server owns it: it only ever moves forward, and while
+   * `allowPreviousQuestion` is off it is what refuses a write to an earlier
+   * question. NULL on an attempt started before the column existed.
+   */
+  @Column({ name: 'furthest_index', type: 'int', nullable: true }) furthestIndex: number | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
 }
@@ -703,6 +710,23 @@ export class ExamAnswer {
   @Column({ type: 'jsonb', nullable: true }) answer: unknown;
   @Column({ type: 'boolean', default: false }) flagged: boolean;
   @UpdateDateColumn({ name: 'updated_at', ...ts }) updatedAt: Date;
+}
+
+/**
+ * One supervision event reported by a student's own browser while an exam runs
+ * with proctoring on (`focus_lost`, `clipboard`). The row is written by the
+ * server from the authenticated student's session; the browser only says what
+ * happened, never who or when.
+ */
+@Entity('exam_proctoring_events')
+export class ExamProctoringEvent {
+  @PrimaryGeneratedColumn('uuid') id: string;
+  @Column({ name: 'workspace_id', type: 'uuid' }) workspaceId: string;
+  @Column({ name: 'attempt_id', type: 'uuid' }) attemptId: string;
+  @Column({ name: 'student_id', type: 'uuid' }) studentId: string;
+  @Column({ type: 'varchar', length: 32 }) type: string;
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) metadata: Record<string, unknown>;
+  @CreateDateColumn({ name: 'occurred_at', ...ts }) occurredAt: Date;
 }
 
 @Entity('grading_records')
@@ -1836,6 +1860,7 @@ export const ENTITIES = [
   ExamAssignment,
   ExamAttempt,
   ExamAnswer,
+  ExamProctoringEvent,
   GradingRecord,
   PublishedResult,
   AuditEvent,

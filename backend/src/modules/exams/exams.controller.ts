@@ -402,6 +402,13 @@ export class ExamsController {
       releaseAnswers: settings.releaseAnswers !== false,
       releaseExplanation: settings.releaseExplanation !== false,
       showScoreBeforeRelease: settings.showScoreBeforeRelease === true,
+      // Exam controls. Each one has a permissive default, and a missing key means
+      // that default, so an exam saved before these controls existed keeps
+      // behaving exactly as it did: questions in the teacher's order, going back
+      // allowed, no supervision events.
+      shuffleQuestions: settings.shuffleQuestions === true,
+      allowPreviousQuestion: settings.allowPreviousQuestion !== false,
+      proctoring: settings.proctoring === true,
       // null means «use the workspace auto-grading rules» at publish time.
       grading: settings.grading && typeof settings.grading === 'object' ? settings.grading : null
     };

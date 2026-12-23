@@ -268,3 +268,63 @@ export function correctAnswerText(question: SnapshotQuestion): string {
   }
   return '';
 }
+
+/**
+ * The three exam controls, resolved from the exam's own settings.
+ *
+ * Each control has a permissive default and a missing key means that default,
+ * so an exam saved before the controls existed behaves exactly as it did:
+ * questions in the teacher's order, going back allowed, no supervision events.
+ * Both the server (which enforces them) and the student view (which explains
+ * them) read them through this one function, so they can never disagree.
+ */
+export interface AttemptControls {
+  shuffleQuestions: boolean;
+  allowPreviousQuestion: boolean;
+  proctoring: boolean;
+}
+
+export function attemptControls(settings: Record<string, unknown> | null | undefined): AttemptControls {
+  const source: any = settings || {};
+  return {
+    shuffleQuestions: source.shuffleQuestions === true,
+    allowPreviousQuestion: source.allowPreviousQuestion !== false,
+    proctoring: source.proctoring === true
+  };
+}
+
+/**
+ * The attempt's own frozen question order.
+ *
+ * An exam that shuffles questions is shuffled once, when the attempt starts, and
+ * the shuffled order is stored on that attempt — never recomputed at render time,
+ * so a reload, a resumed attempt and the teacher's answer sheet all see the same
+ * order the student sat. The seed comes from the assignment and the student, so
+ * two attempts of the same exam differ from each other while one student's own
+ * attempt stays reproducible even if it has to be created twice (a simultaneous
+ * double start resolves on the row that won).
+ *
+ * The exam's published snapshot is never mutated: a copy is returned, and the
+ * caller stores it on the attempt.
+ */
+export function orderedForAttempt(snapshot: ExamSnapshot, seedKey: string): ExamSnapshot {
+  if (!attemptControls(snapshot.settings).shuffleQuestions) return snapshot;
+  const questions = (snapshot.questions || []).slice();
+  if (questions.length < 2) return snapshot;
+  // Fisher–Yates over a seeded LCG: deterministic for one key, different across
+  // keys, and no dependence on Math.random (which would differ per process).
+  let seed = 0;
+  const key = String(seedKey || '');
+  for (let i = 0; i < key.length; i += 1) seed = (seed * 31 + key.charCodeAt(i)) >>> 0;
+  for (let i = questions.length - 1; i > 0; i -= 1) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const swap = seed % (i + 1);
+    const tmp = questions[i];
+    questions[i] = questions[swap];
+    questions[swap] = tmp;
+  }
+  return {
+    ...snapshot,
+    questions: questions.map((question, index) => ({ ...question, order: index }))
+  };
+}

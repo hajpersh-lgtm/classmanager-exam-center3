@@ -6,6 +6,7 @@ import {
   ExamAnswer,
   ExamAssignment,
   ExamAttempt,
+  ExamProctoringEvent,
   ExamQuestion,
   GradingRecord,
   PublishedResult,
@@ -20,9 +21,11 @@ import { WorkspaceAccess } from '../workspaces/access.service';
 import { contextFor, eligibleFor, operationalContexts, studentContexts } from '../auth/student-identity';
 import {
   ExamSnapshot,
+  attemptControls,
   correctAnswerText,
   ensureSnapshotRightIds,
   findSnapshotQuestion,
+  orderedForAttempt,
   studentAnswerText,
   toStudentSnapshot
 } from '../exams/snapshot';
@@ -34,6 +37,13 @@ const U = shared.util;
  * message, never cut short, so a stored note is always the whole note.
  */
 const FEEDBACK_MAX_LENGTH = 2000;
+
+/**
+ * The supervision events this API accepts. The student's browser may only say
+ * that one of these happened; any other value is refused rather than stored, so
+ * the log always holds a fixed vocabulary the teacher can read.
+ */
+const PROCTORING_TYPES = ['focus_lost', 'clipboard'];
 
 @Injectable()
 export class AttemptsService {
@@ -48,7 +58,8 @@ export class AttemptsService {
     @InjectRepository(Student) private readonly students: Repository<Student>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
-    @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>
+    @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>,
+    @InjectRepository(ExamProctoringEvent) private readonly proctoring: Repository<ExamProctoringEvent>
   ) {}
 
   // ------------------------------------------------------------- student side
@@ -137,7 +148,12 @@ export class AttemptsService {
     if (!exam || exam.status !== 'published' || !exam.publishedSnapshot) throw errors.conflict('آزمون در دسترس نیست.');
     // A snapshot published before the right column had its own id is re-keyed
     // for this attempt, so the answer key never travels to the student.
-    const snapshot = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
+    const published = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
+    // The attempt's own frozen order. An exam that shuffles its questions is
+    // shuffled once, here, and the order is stored on the attempt — never
+    // recomputed when the sheet is rendered, so a reload, a resumed attempt and
+    // the teacher's answer sheet all see exactly the order the student sat.
+    const snapshot = orderedForAttempt(published, assignmentId + '|' + student.id);
 
     const existing = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
     if (existing) return this.answerForExistingAttempt(existing);
@@ -164,6 +180,7 @@ export class AttemptsService {
         expiresAt,
         lastSeenAt: now,
         submittedAt: null,
+        furthestIndex: 0,
         snapshot: snapshot as any
       });
     } catch (error: any) {
@@ -225,6 +242,15 @@ export class AttemptsService {
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
     const question = findSnapshotQuestion(snapshot, questionId);
     if (!question) throw errors.validation('سؤال در این آزمون وجود ندارد.');
+    // The "no going back" rule belongs to the server, not to the sheet: a reload,
+    // a second tab or a direct request must not reopen a question the student has
+    // already left. `furthest_index` is the furthest question reached, so a write
+    // to anything before it is refused while the control is off.
+    const index = (snapshot.questions || []).findIndex((row) => row && row.id === questionId);
+    const furthest = Number(attempt.furthestIndex == null ? 0 : attempt.furthestIndex);
+    if (!attemptControls(snapshot.settings).allowPreviousQuestion && index >= 0 && index < furthest) {
+      throw errors.conflict('در این آزمون بازگشت به سؤال‌های قبلی مجاز نیست.');
+    }
     const answer = this.validateAnswer(question as any, value);
 
     await this.dataSource.transaction(async (tx) => {
@@ -238,10 +264,19 @@ export class AttemptsService {
          DO UPDATE SET answer = EXCLUDED.answer, updated_at = now()`,
         [attemptId, questionId, JSON.stringify(answer === undefined ? null : answer)]
       );
-      await tx.update(ExamAttempt, { id: attemptId }, { lastSeenAt: new Date(), updatedAt: new Date() });
+      // GREATEST keeps the counter monotonic when two saves land at once, so a
+      // slow earlier request can never pull the student back.
+      await tx.query(
+        `UPDATE exam_attempts
+            SET furthest_index = GREATEST(COALESCE(furthest_index, 0), $2),
+                last_seen_at = now(),
+                updated_at = now()
+          WHERE id = $1`,
+        [attemptId, Math.max(0, index)]
+      );
     });
 
-    return { savedAt: new Date().toISOString(), value: answer };
+    return { savedAt: new Date().toISOString(), value: answer, furthestIndex: Math.max(furthest, Math.max(0, index)) };
   }
 
   async setFlag(studentId: string, attemptId: string, questionId: string, flagged: boolean) {
@@ -263,6 +298,36 @@ export class AttemptsService {
       [attemptId, questionId, flagged]
     );
     return { questionId, flagged };
+  }
+
+  /**
+   * Records one supervision event reported by the student's own browser.
+   *
+   * The browser says only *what* happened; the actor, the attempt, the
+   * workspace and the moment all come from the server, so a row always states
+   * who was sitting the exam and when. An exam with proctoring off accepts the
+   * call and stores nothing — a stale tab that still reports an event must not
+   * turn into an error the student sees mid-exam.
+   */
+  async recordProctoring(studentId: string, attemptId: string, type: unknown) {
+    await this.requireStudent(studentId);
+    const attempt = await this.requireOwnedAttempt(studentId, attemptId);
+    if (attempt.status !== 'in_progress') throw errors.conflict('این آزمون ارسال شده است.');
+    const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    if (!attemptControls(snapshot.settings).proctoring) return { recorded: false, reason: 'off' };
+    const kind = String(type == null ? '' : type);
+    if (PROCTORING_TYPES.indexOf(kind) < 0) throw errors.validation('نوع رویداد نظارتی نامعتبر است.');
+    // The question the student was on is the server's own progress counter, not
+    // a value the browser chose, so the log cannot be pointed at another one.
+    const question = Number(attempt.furthestIndex == null ? 0 : attempt.furthestIndex) + 1;
+    await this.proctoring.insert({
+      workspaceId: attempt.workspaceId,
+      attemptId: attempt.id,
+      studentId: attempt.studentId,
+      type: kind,
+      metadata: { question }
+    });
+    return { recorded: true };
   }
 
   async submit(studentId: string, attemptId: string) {
@@ -388,14 +453,24 @@ export class AttemptsService {
     // teacher opened the results list. Four queries total now, and the response
     // is identical: same rows, same order, same fields.
     const attemptIds = attempts.map((attempt) => attempt.id);
-    const [studentRows, recordRows, releasedRows] = await Promise.all([
+    const [studentRows, recordRows, releasedRows, proctoringRows] = await Promise.all([
       this.students.find({ where: { id: In(Array.from(new Set(attempts.map((attempt) => attempt.studentId)))) } }),
       this.grading.find({ where: { attemptId: In(attemptIds) } }),
-      this.results.find({ where: { attemptId: In(attemptIds), withdrawnAt: IsNull() } })
+      this.results.find({ where: { attemptId: In(attemptIds), withdrawnAt: IsNull() } }),
+      // One count per attempt for the whole page, so the list can mark the
+      // sheets that were supervised without a query per row.
+      this.proctoring
+        .createQueryBuilder('event')
+        .select('event.attempt_id', 'id')
+        .addSelect('COUNT(*)', 'count')
+        .where('event.attempt_id IN (:...ids)', { ids: attemptIds })
+        .groupBy('event.attempt_id')
+        .getRawMany()
     ]);
     const studentById = new Map(studentRows.map((student) => [student.id, student]));
     const recordByAttempt = new Map(recordRows.map((record) => [record.attemptId, record]));
     const releasedByAttempt = new Map(releasedRows.map((row) => [row.attemptId, row]));
+    const proctoringByAttempt = new Map(proctoringRows.map((row: any) => [String(row.id), Number(row.count) || 0]));
     const out: any[] = [];
     for (const attempt of attempts) {
       const student = studentById.get(attempt.studentId);
@@ -414,6 +489,9 @@ export class AttemptsService {
         score: record ? Number(record.total) : null,
         total: record ? Number(record.maxScore) : null,
         pendingManual: record?.status === 'pending_manual',
+        // Supervision events this attempt carries: 0 for an exam sat without
+        // proctoring, and for any exam sat before the control existed.
+        proctoringEvents: proctoringByAttempt.get(attempt.id) || 0,
         released: !!released
       });
     }
@@ -430,6 +508,9 @@ export class AttemptsService {
     const released = await this.activeResult(attemptId);
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
     const details: any = record?.details || {};
+    // What the student's own browser reported while the exam ran, in the order
+    // it happened, so the teacher reads the sequence rather than a tally.
+    const proctoring = await this.proctoring.find({ where: { attemptId }, order: { occurredAt: 'ASC' } });
     return {
       attemptId: attempt.id,
       examId: attempt.examId,
@@ -448,6 +529,13 @@ export class AttemptsService {
       gradingStatus: record?.status || null,
       released: !!released,
       releasedAt: released?.releasedAt || null,
+      proctoring: proctoring.map((event) => ({
+        type: event.type,
+        occurredAt: event.occurredAt,
+        // The question the student was on, from the server's own progress
+        // counter at the time — null for an event recorded before it existed.
+        question: Number((event.metadata as any)?.question) || null
+      })),
       questions: (details.questions || []).map((row: any) => {
         const question = findSnapshotQuestion(snapshot, row.questionId);
         return {
@@ -1015,6 +1103,11 @@ export class AttemptsService {
       expiresAt: attempt.expiresAt,
       serverNow: now.toISOString(),
       remainingSeconds: remaining,
+      // The controls this attempt is sat under, read from its own frozen
+      // snapshot, plus how far the student has moved. The sheet renders from
+      // these, so what it offers can never be wider than what the server allows.
+      controls: attemptControls(snapshot.settings),
+      furthestIndex: Number(attempt.furthestIndex == null ? 0 : attempt.furthestIndex),
       exam: toStudentSnapshot(snapshot),
       answers: answers.reduce((acc: any, row) => {
         if (row.answer !== null && row.answer !== undefined) acc[row.questionId] = row.answer;

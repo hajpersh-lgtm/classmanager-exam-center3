@@ -173,7 +173,9 @@ test('the teacher view renders the chosen right item', () => {
 });
 
 test('the answer endpoint refuses a pair id as a value', () => {
+  // Twelve collaborators: the last one is the proctoring-event repository.
   const service = new AttemptsService(
+    null as any,
     null as any,
     null as any,
     null as any,

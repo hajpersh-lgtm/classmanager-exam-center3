@@ -6,6 +6,7 @@ import {
   ExamAnswer,
   ExamAssignment,
   ExamAttempt,
+  ExamProctoringEvent,
   GradingRecord,
   PublishedResult,
   Student
@@ -21,6 +22,7 @@ import { GradingController } from './grading.controller';
     TypeOrmModule.forFeature([
       ExamAttempt,
       ExamAnswer,
+      ExamProctoringEvent,
       ExamAssignment,
       Exam,
       Student,
