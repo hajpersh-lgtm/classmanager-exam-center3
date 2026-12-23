@@ -1337,9 +1337,17 @@ export class AttemptsService {
       });
       if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
       // The question's own mark is its ceiling: the adjusted statements can
-      // never earn it more, so the row stays inside the exam's maximum.
+      // never earn it more, so the row stays inside the exam's maximum. The sum
+      // is rounded to a whole quarter — every mark on a sheet is one — which is
+      // exactly what the offline engine computes (src/core/grading.js), so a
+      // teacher's adjustment reads the same in both workspaces.
       row.earned = U.roundTo(
-        Math.min(Number(row.points) || 0, U.sum(row.statements, (statement: any) => Number(statement.earned) || 0)),
+        Math.min(
+          Number(row.points) || 0,
+          shared.scoring.roundToQuarter(
+            U.sum(row.statements, (statement: any) => Number(statement.earned) || 0)
+          )
+        ),
         2
       );
       row.teacherScore = adjusted ? row.earned : null;

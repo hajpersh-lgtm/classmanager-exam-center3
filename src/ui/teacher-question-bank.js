@@ -58,10 +58,10 @@
   }
 
   /**
-   * The grouped statements of a true/false question, exactly as stored. Their
-   * text, answer and mark are owned by the CMQ review card, so this bank form
-   * only shows them and passes the same rows back unchanged: a routine edit can
-   * never drop them.
+   * The grouped statements of a true/false question, exactly as stored. They are
+   * edited right here in the shared statement editor — each row's text, its own
+   * answer and its own mark — and every row keeps the id it was stored with, so
+   * a routine edit can never drop or rename a statement.
    */
   function groupedStatements(question) {
     const rows = question && Array.isArray(question.statements) ? question.statements : [];

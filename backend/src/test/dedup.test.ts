@@ -15,6 +15,8 @@ import { DedupService } from '../modules/dedup/dedup.service';
  *  - the same decision holds one row at a time (the publish path): inspecting
  *    the earliest row reports the later copies instead of an original;
  *  - identical timestamps fall back to the row id, deterministically;
+ *  - a grouped true/false question is identified by its statements too: one
+ *    shared instruction line is not a duplicate, the same claims are;
  *  - withdrawal only: no row is ever deleted or merged.
  */
 process.env.NATIONAL_CODE_HMAC_KEY = process.env.NATIONAL_CODE_HMAC_KEY || 'dedup-national-code-hmac-key-2026';
@@ -63,6 +65,37 @@ test('dedup — the earliest published row stays canonical regardless of scan or
   await db.query(insertTie, [tieLow, workspaceId, tiePayload, 'آب در ۱۰۰ درجه', tieHash, '2024-03-04T05:06:07.000Z']);
   await db.query(insertTie, [tieHigh, workspaceId, tiePayload, 'آب در ۱۰۰ درجه', tieHash, '2024-03-04T05:06:07.000Z']);
 
+  // A grouped true/false question: its statements are part of its content, so
+  // one shared instruction line is not a duplicate, while the same claims are —
+  // even when every row generated its own statement ids.
+  const grouped = randomUUID();
+  const groupedDifferent = randomUUID();
+  const groupedCopy = randomUUID();
+  const groupedPayload: any = {
+    type: 'tf',
+    text: 'درستی یا نادرستی هر گزاره را مشخص کنید.',
+    correct: null,
+    points: 2,
+    statements: [
+      { id: 's-1', text: 'آب در دمای ۱۰۰ درجه می‌جوشد.', correct: true, points: 0.5 },
+      { id: 's-2', text: 'یخ سنگین‌تر از آب است.', correct: false, points: 1 },
+      { id: 's-3', text: 'زمین به دور خورشید می‌گردد.', correct: true, points: 0.5 }
+    ]
+  };
+  const groupedDifferentPayload = JSON.parse(JSON.stringify(groupedPayload));
+  groupedDifferentPayload.statements[1].correct = true;
+  const groupedCopyPayload = JSON.parse(JSON.stringify(groupedPayload));
+  groupedCopyPayload.statements.forEach((row: any, index: number) => {
+    row.id = 'stmt-' + (index + 1);
+  });
+  const insertGrouped = `
+    INSERT INTO questions (id, workspace_id, type, payload, search_text, status, visibility, publish_status,
+                           publication_state, content_hash, shared_at, created_at)
+    VALUES ($1, $2, 'tf', $3, $4, 'active', 'shared', 'published', 'active', $5, $6, $6)`;
+  await db.query(insertGrouped, [grouped, workspaceId, groupedPayload, 'درستی یا نادرستی', dedup.questionHash(groupedPayload), '2024-05-01T00:00:00.000Z']);
+  await db.query(insertGrouped, [groupedDifferent, workspaceId, groupedDifferentPayload, 'درستی یا نادرستی', dedup.questionHash(groupedDifferentPayload), '2024-05-02T00:00:00.000Z']);
+  await db.query(insertGrouped, [groupedCopy, workspaceId, groupedCopyPayload, 'درستی یا نادرستی', dedup.questionHash(groupedCopyPayload), '2024-05-03T00:00:00.000Z']);
+
   // ---------------------------------------------------------------- inspect
   // One row at a time (the publish path). The earliest row must not be
   // reported as the duplicate of its own later copy — the later copy is.
@@ -94,12 +127,12 @@ test('dedup — the earliest published row stays canonical regardless of scan or
 
   // ------------------------------------------------------------------ scan
   const report = await dedup.scan(null);
-  assert.equal(report.questions, 4);
-  assert.equal(report.withdrawn, 2, 'only the two later copies are withdrawn');
+  assert.equal(report.questions, 7);
+  assert.equal(report.withdrawn, 3, 'only the later copies are withdrawn');
 
   const rows: any[] = await db.query(
     `SELECT id, publication_state, canonical_question_id FROM questions WHERE id = ANY($1::uuid[])`,
-    [[original, copy, tieLow, tieHigh]]
+    [[original, copy, tieLow, tieHigh, grouped, groupedDifferent, groupedCopy]]
   );
   const byId = new Map(rows.map((row) => [row.id, row]));
   // Withdraw-only: nothing was deleted or merged.
@@ -110,6 +143,12 @@ test('dedup — the earliest published row stays canonical regardless of scan or
   assert.equal(byId.get(tieLow).publication_state, 'active', 'the lower id wins the timestamp tie');
   assert.equal(byId.get(tieHigh).publication_state, 'duplicate');
   assert.equal(byId.get(tieHigh).canonical_question_id, tieLow);
+  // The grouped question: the same instruction line is not enough, the same
+  // claims are, and the statement ids generated per row are not content.
+  assert.equal(byId.get(grouped).publication_state, 'active', 'the earlier grouped question stays public');
+  assert.equal(byId.get(groupedDifferent).publication_state, 'active', 'a different statement is a different question');
+  assert.equal(byId.get(groupedCopy).publication_state, 'duplicate');
+  assert.equal(byId.get(groupedCopy).canonical_question_id, grouped);
 
   // The audit trail holds one exact finding per withdrawn copy, pointing at
   // the row that stayed public.
@@ -120,7 +159,8 @@ test('dedup — the earliest published row stays canonical regardless of scan or
     findings.map((row) => [row.canonical_id, row.duplicate_id]).sort(),
     [
       [original, copy],
-      [tieLow, tieHigh]
+      [tieLow, tieHigh],
+      [grouped, groupedCopy]
     ].sort()
   );
 
@@ -129,10 +169,10 @@ test('dedup — the earliest published row stays canonical regardless of scan or
   assert.equal(second.withdrawn, 0);
   const after: any[] = await db.query(
     `SELECT id, publication_state FROM questions WHERE id = ANY($1::uuid[])`,
-    [[original, copy, tieLow, tieHigh]]
+    [[original, copy, tieLow, tieHigh, grouped, groupedDifferent, groupedCopy]]
   );
   assert.deepEqual(
     after.map((row) => row.publication_state).sort(),
-    ['active', 'active', 'duplicate', 'duplicate']
+    ['active', 'active', 'active', 'active', 'duplicate', 'duplicate', 'duplicate']
   );
 });

@@ -285,7 +285,12 @@
     const label = (answer) => String(answer.questionText || '').slice(0, 40);
 
     function readValue(raw, max, what) {
-      const value = Number(raw);
+      // Only a number, or the digits a form sends as text, is a mark. `Number()`
+      // turns `true` and `["1"]` into 1, which would store a mark the teacher
+      // never wrote, so anything else is refused before it is coerced — the
+      // same rule the server applies.
+      const numeric = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '');
+      const value = numeric ? Number(raw) : Number.NaN;
       if (!Number.isFinite(value)) {
         U.fail('INVALID_SCORE', 'نمره واردشده برای ' + what + ' عددی نیست.');
       }
@@ -346,6 +351,13 @@
         return;
       }
 
+      // A grouped question is marked statement by statement only. One number for
+      // the whole question would leave the row's own mark disagreeing with the
+      // statements it is made of, so it is refused instead of stored — the same
+      // rule the server applies.
+      if (statements.length) {
+        U.fail('INVALID_SCORE', 'این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمرهٔ هر گزاره را جداگانه ثبت کنید.');
+      }
       if (raw === '' || raw == null) {
         answer.teacherScore = null;
         answer.earned = answer.autoEarned != null ? answer.autoEarned : answer.earned;
