@@ -927,7 +927,9 @@
      */
     function canOpen(index) {
       if (controls.allowPreviousQuestion) return true;
-      // Previously reached questions are locked too: the server rejects writes behind furthest.\n      // Only the current furthest question and the next sequential question may be opened.\n      return index >= furthest && index <= furthest + 1;
+      // Previously reached questions are locked too: the server rejects writes behind furthest.
+      // Only the current furthest question and the next sequential question may be opened.
+      return index >= furthest && index <= furthest + 1;
     }
     // Countdown anchored to the server's own clock: a wrong device clock or a
     // throttled background tab cannot stretch the exam past its expiry.
