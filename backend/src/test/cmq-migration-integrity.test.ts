@@ -298,7 +298,6 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
       if (!name || name === 'CmqSourceDocuments1700000004300') return undone;
       await dataSource.undoLastMigration({ transaction: 'each' });
       undone.push(name);
-      console.error('PROBE UNDO', name);
     }
     throw new Error('could not roll back to the source-document migration');
   }
@@ -356,8 +355,6 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
 
     const orphanCountBefore = await count(ORPHAN_COUNT_SQL);
     assert.equal(orphanCountBefore, 4, 'the four orphans are all that is wrong with the data');
-    const probeBefore = await dataSource.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 3');
-    console.error('PROBE BEFORE APPLY', JSON.stringify(probeBefore));
 
     // The repair must complete instead of aborting, and re-apply only what was
     // rolled back — the constraints, the registry that builds on them, the
