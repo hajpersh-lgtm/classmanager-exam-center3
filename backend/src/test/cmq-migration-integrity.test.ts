@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { Client } from 'pg';
 import { buildDataSource } from '../database/data-source';
+import { MIGRATIONS } from '../database/migrations';
 import { CmqImportApproval1700000003400 } from '../database/migrations/1700000003400-CmqImportApproval';
 
 /**
@@ -44,6 +45,20 @@ function withDatabase(url: string, name: string): string {
   const match = /^(postgres(?:ql)?:\/\/[^/]+\/)[^?]*(\?.*)?$/i.exec(url);
   if (!match) throw new Error('DATABASE_URL_TEST must look like postgres://user:pass@host:5432/database');
   return `${match[1]}${name}${match[2] || ''}`;
+}
+
+const MIGRATION_NAMES = MIGRATIONS.map((migration: any) => migration.name);
+
+/**
+ * `name` and every migration registered after it, in registry order: exactly
+ * what a repair run re-applies once everything from `name` onwards was rolled
+ * back. Derived from the registry, so a migration added later cannot leave this
+ * suite asserting a stale list.
+ */
+function migrationsFrom(name: string): string[] {
+  const index = MIGRATION_NAMES.indexOf(name);
+  if (index < 0) throw new Error(`${name} is not a registered migration`);
+  return MIGRATION_NAMES.slice(index);
 }
 
 test('CMQ grounding tables enforce their relationships, quarantine their orphans and refuse a destructive rollback', async (t) => {
@@ -277,12 +292,13 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
    */
   async function undoThroughIntegrityConstraints(): Promise<string[]> {
     const undone: string[] = [];
-    for (let attempt = 0; attempt < 6; attempt += 1) {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
       const last = await dataSource.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 1');
       const name = String(last[0]?.name || '');
       if (!name || name === 'CmqSourceDocuments1700000004300') return undone;
       await dataSource.undoLastMigration({ transaction: 'each' });
       undone.push(name);
+      console.error('PROBE UNDO', name);
     }
     throw new Error('could not roll back to the source-document migration');
   }
@@ -340,18 +356,17 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
 
     const orphanCountBefore = await count(ORPHAN_COUNT_SQL);
     assert.equal(orphanCountBefore, 4, 'the four orphans are all that is wrong with the data');
+    const probeBefore = await dataSource.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 3');
+    console.error('PROBE BEFORE APPLY', JSON.stringify(probeBefore));
 
     // The repair must complete instead of aborting, and re-apply only what was
-    // rolled back — the constraints, the registry that builds on them, and the
-    // answer confirmations that follow it.
+    // rolled back — the constraints, the registry that builds on them, the
+    // answer confirmations that follow it, and every migration registered after
+    // those (the exam controls), in registry order.
     const applied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       applied.map((migration: any) => migration.name),
-      [
-        'CmqIntegrityConstraints1700000004400',
-        'CmqQuestionRegistry1700000004500',
-        'CmqAnswerConfirmations1700000004600'
-      ],
+      migrationsFrom('CmqIntegrityConstraints1700000004400'),
       'the migrations complete and are the only ones re-applied'
     );
 
@@ -474,11 +489,7 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     const applied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       applied.map((migration: any) => migration.name),
-      [
-        'CmqIntegrityConstraints1700000004400',
-        'CmqQuestionRegistry1700000004500',
-        'CmqAnswerConfirmations1700000004600'
-      ],
+      migrationsFrom('CmqIntegrityConstraints1700000004400'),
       'the second repair completes too'
     );
 
@@ -623,13 +634,8 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      [
-        'CmqSourceDocuments1700000004300',
-        'CmqIntegrityConstraints1700000004400',
-        'CmqQuestionRegistry1700000004500',
-        'CmqAnswerConfirmations1700000004600'
-      ],
-      'the four migrations are the ones re-applied'
+      migrationsFrom('CmqSourceDocuments1700000004300'),
+      'the source-document migration and everything registered after it are the ones re-applied'
     );
     const constraints = await dataSource.query(
       `SELECT count(*)::int AS n FROM pg_constraint WHERE conname LIKE 'cmq_%_fk'`

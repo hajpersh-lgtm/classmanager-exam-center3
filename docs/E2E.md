@@ -61,6 +61,16 @@ dependency was added anywhere.
 | Teacher: exam report aggregates the real submission | 21 |
 | Cleanup verified: every created row deleted, audit trigger restored | 22 |
 
+### `tests/e2e/exam-controls.test.js` — the three exam controls (5 tests)
+
+| Behaviour | Subtest |
+| --- | --- |
+| The three controls are stored as the teacher set them | 1 |
+| The attempt is frozen under the controls, in a stable order (shuffle) | 2 |
+| A write behind the furthest question is refused (no going back) | 3 |
+| A supervision event is recorded server-side and reaches the teacher | 4 |
+| An exam saved without the controls keeps the old behaviour | 5 |
+
 ### `tests/e2e/negative-security.test.js` — boundaries and security (17 tests)
 
 | Requirement | Subtest |

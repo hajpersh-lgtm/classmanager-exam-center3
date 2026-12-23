@@ -908,13 +908,17 @@
     const questionHost = h('div');
     const answers = Object.assign({}, attempt.answers || {});
     const flags = new Set(attempt.flags || []);
-    let active = 0;
     let remaining = attempt.remainingSeconds;
     // The controls this attempt was sat under, read from its own frozen
     // snapshot, and how far the student has already moved. The sheet renders
     // from them, so it never offers a question the server would refuse.
     const controls = attempt.controls || { allowPreviousQuestion: true, proctoring: false };
     let furthest = Number(attempt.furthestIndex) || 0;
+    // Resuming a «no going back» exam opens the question the student last
+    // reached; behind it the server would refuse the write anyway.
+    let active = controls.allowPreviousQuestion
+      ? 0
+      : Math.max(0, Math.min(furthest, (attempt.exam.questions || []).length - 1));
     /**
      * Which questions the sheet may open. With «no going back» the server refuses
      * a write to anything behind the furthest question, so the sheet does not
