@@ -834,6 +834,9 @@
                 : JSON.stringify(answer.answer == null ? '' : answer.answer))
         }),
         answer.correctAnswer ? h('p', { class: 'muted', text: 'پاسخ صحیح: ' + answer.correctAnswer }) : null,
+        // The teacher's own written feedback on a manually graded answer reaches
+        // the student with the released result, not only the score.
+        answer.feedback ? h('p', { class: 'muted', text: 'نظر معلم: ' + answer.feedback }) : null,
         answer.explanation ? h('p', { class: 'muted', text: 'توضیح: ' + answer.explanation }) : null
       ));
     });
