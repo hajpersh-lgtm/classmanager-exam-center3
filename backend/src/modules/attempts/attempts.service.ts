@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, IsNull, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import {
   Exam,
   ExamAnswer,
@@ -28,6 +28,12 @@ import {
 } from '../exams/snapshot';
 
 const U = shared.util;
+
+/**
+ * The longest teacher note this API stores. Longer text is refused with a
+ * message, never cut short, so a stored note is always the whole note.
+ */
+const FEEDBACK_MAX_LENGTH = 2000;
 
 @Injectable()
 export class AttemptsService {
@@ -263,15 +269,18 @@ export class AttemptsService {
     await this.requireStudent(studentId);
     const attempt = await this.requireOwnedAttempt(studentId, attemptId);
 
+    // A repeated submit answers in the student's own shape, never the teacher's:
+    // the sheet's mark may only reach the student through a released result, so
+    // a second submit must not hand back a score the teacher has not published.
     if (attempt.status !== 'in_progress') {
       const record = await this.grading.findOne({ where: { attemptId } });
-      return { duplicate: true, status: attempt.status, submission: record ? this.teacherSummary(record) : null };
+      return { duplicate: true, status: attempt.status, submission: record ? this.studentSubmission(record) : null };
     }
 
     const state = await this.expireIfNeeded(attempt);
     if (state.expired) {
       const record = await this.grading.findOne({ where: { attemptId } });
-      return { expired: true, duplicate: false, status: 'expired', submission: record ? this.teacherSummary(record) : null };
+      return { expired: true, duplicate: false, status: 'expired', submission: record ? this.studentSubmission(record) : null };
     }
 
     // The claim inside gradeAttempt makes the in_progress → submitted
@@ -283,7 +292,7 @@ export class AttemptsService {
       return {
         duplicate: true,
         status: fresh ? fresh.status : 'submitted',
-        submission: record ? this.teacherSummary(record) : null
+        submission: record ? this.studentSubmission(record) : null
       };
     }
     return { duplicate: false, expired: false, status: graded.status, submission: this.studentSubmission(graded) };
@@ -463,65 +472,164 @@ export class AttemptsService {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
-    const record = await this.grading.findOne({ where: { attemptId } });
-    if (!record) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
-    if (record.status === 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی شده است.');
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
+    // The note is validated before the sheet is locked, so a value the API does
+    // not accept never waits for a lock and never reaches the stored row.
+    const note = this.readFeedback(feedback);
 
-    const details: any = record.details || {};
-    const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
-    const map = scores || {};
-
-    for (const key of Object.keys(map)) {
-      const index = Number(key);
-      const row = questions[index];
-      if (!row) throw errors.validation('شماره سؤال نامعتبر است.');
-      if (!row.requiresManual) throw errors.validation('این سؤال خودکار تصحیح شده و نمره دستی نمی‌پذیرد.');
-      const raw = map[key];
-      if (raw === '' || raw === null || raw === undefined) {
-        row.teacherScore = null;
-        row.earned = 0;
-        continue;
+    await this.writeSheet(existing.id, async (tx, record) => {
+      // The locked row decides: a sheet finalized (and possibly released) since
+      // the read above is closed for editing, exactly as the grading dialog
+      // says, so its published result can never drift from its stored marks.
+      if (record.status === 'finalized') {
+        throw errors.conflict('این پاسخ‌برگ نهایی شده است؛ برای ویرایش نمره آن را بازگشایی کنید.');
       }
-      const value = Number(raw);
-      if (!Number.isFinite(value)) throw errors.validation('نمره واردشده عددی نیست.');
-      if (value < 0 || value > Number(row.points)) {
-        throw errors.validation(`نمره سؤال باید بین صفر و ${U.faNum(row.points)} باشد.`);
-      }
-      // The manual score is kept exact; only the aggregate below is rounded,
-      // so awarding the full points is never shaved by a cent.
-      row.teacherScore = value;
-      row.earned = value;
-    }
-    if (typeof feedback === 'string') {
-      questions.forEach((row) => {
-        row.feedback = feedback;
-      });
-    }
+      const details: any = record.details || {};
+      const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
+      const map = scores || {};
+      // What each row carried before this save, so the audit entry states the
+      // previous mark beside the new one instead of only that something was saved.
+      const before = questions.map((row) => this.scoreSnapshot(row));
+      const beforeNotes = questions.map((row) => String(row.feedback || ''));
 
-    const pending = questions.filter((row) => row.requiresManual && row.teacherScore == null).length;
-    const autoScore = U.roundTo(U.sum(questions.filter((row) => !row.requiresManual), (row: any) => Number(row.earned) || 0), 2);
-    const manualScore = U.roundTo(U.sum(questions.filter((row) => row.requiresManual), (row: any) => Number(row.teacherScore) || 0), 2);
-    const total = Math.min(Number(record.maxScore), U.roundTo(autoScore + manualScore, 2));
-
-    await this.grading.update(
-      { id: record.id },
-      {
-        autoScore: String(autoScore),
-        manualScore: String(manualScore),
-        total: String(total),
-        status: pending > 0 ? 'pending_manual' : 'graded',
-        details: { ...details, questions },
-        gradedBy: userId,
-        updatedAt: new Date()
+      // Every provided score is validated before anything is written, so a bad
+      // value never leaves the sheet half-adjusted. Any question may be adjusted —
+      // an automatically graded one included — as long as the value is a whole
+      // quarter within that question's own mark.
+      for (const key of Object.keys(map)) {
+        const index = Number(key);
+        const row = questions[index];
+        if (!row) throw errors.validation('شماره سؤال نامعتبر است.');
+        const label = String(row.text || '').slice(0, 40);
+        if (this.adjustAnswerRow(row, map[key], label)) {
+          row.adjustedAt = new Date().toISOString();
+          row.adjustedBy = userId;
+        }
       }
-    );
-    await this.audit.record({
-      workspaceId: attempt.workspaceId,
-      actorUserId: userId,
-      action: 'grading.saved',
-      entity: 'attempt',
-      entityId: attemptId,
-      metadata: { pending }
+      if (note !== undefined) {
+        questions.forEach((row) => {
+          row.feedback = note;
+        });
+      }
+
+      const totals = this.gradingTotals(questions, Number(record.maxScore));
+      const pending = questions.filter((row) => row.requiresManual && row.teacherScore == null).length;
+      // The marks this save moved, each with the mark it had before it.
+      const changes = questions
+        .map((row, index) => this.scoreChange(row, before[index]))
+        .filter((change) => change !== null);
+      const noteChanges = this.feedbackChanges(questions, beforeNotes);
+
+      await tx.getRepository(GradingRecord).update(
+        { id: record.id },
+        {
+          autoScore: String(totals.autoScore),
+          manualScore: String(totals.manualScore),
+          total: String(totals.total),
+          status: this.gradingStatus(questions),
+          details: { ...details, questions },
+          gradedBy: userId,
+          updatedAt: new Date()
+        }
+      );
+      await this.audit.record({
+        workspaceId: attempt.workspaceId,
+        actorUserId: userId,
+        action: 'grading.saved',
+        entity: 'attempt',
+        entityId: attemptId,
+        // `changes` keeps the history the standard asks for: the previous mark,
+        // the new one, the teacher (the actor on this event) and the moment.
+        // `feedback` records the note's operation without copying its text.
+        metadata: { pending, total: totals.total, changes, feedback: noteChanges }
+      }, tx);
+    });
+    return this.getSubmission(userId, attemptId);
+  }
+
+  /**
+   * Adjusts one question's mark on an answer sheet.
+   *
+   * The same rules as the batch route apply, so a single adjustment can never be
+   * a weaker path than the whole-sheet save: only a manager of the sheet's own
+   * workspace may write, a finalized sheet is locked, the value must be a whole
+   * quarter within the question's own mark, and the sheet's total and status are
+   * recomputed from the adjusted rows. A grouped true/false question accepts a
+   * per-statement map (`statements`) and recomputes its own mark from the
+   * statements that were adjusted.
+   */
+  async adjustQuestionScore(
+    userId: string,
+    attemptId: string,
+    questionId: string,
+    body: { score?: unknown; statements?: unknown; feedback?: string }
+  ) {
+    const attempt = await this.attempts.findOne({ where: { id: attemptId } });
+    if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
+    await this.access.requireManager(userId, attempt.workspaceId);
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ هنوز تصحیح خودکار نشده است.');
+    const payload = body || {};
+    // `statements` wins when it is present (a grouped question adjusts statement
+    // by statement); otherwise the single `score` is the adjustment.
+    const raw = payload.statements !== undefined ? payload.statements : payload.score;
+    if (raw === undefined) throw errors.validation('نمره‌ای برای ثبت ارسال نشده است.');
+    const note = this.readFeedback(payload.feedback);
+
+    await this.writeSheet(existing.id, async (tx, record) => {
+      // Same lock as the batch route: a finalized sheet is closed for editing
+      // until it is reopened, so the single-question path is never a weaker way
+      // in than the whole-sheet save.
+      if (record.status === 'finalized') {
+        throw errors.conflict('این پاسخ‌برگ نهایی شده است؛ برای ویرایش نمره آن را بازگشایی کنید.');
+      }
+      const details: any = record.details || {};
+      const questions: any[] = (details.questions || []).map((row: any) => ({ ...row }));
+      const row = questions.find((entry) => entry && entry.questionId === questionId);
+      if (!row) throw errors.notFound('این سؤال در پاسخ‌برگ نیست.');
+
+      const label = String(row.text || '').slice(0, 40);
+      const before = this.scoreSnapshot(row);
+      const beforeNote = String(row.feedback || '');
+      if (this.adjustAnswerRow(row, raw, label)) {
+        row.adjustedAt = new Date().toISOString();
+        row.adjustedBy = userId;
+      }
+      if (note !== undefined) row.feedback = note;
+      const change = this.scoreChange(row, before);
+      const noteChanges = this.feedbackChanges([row], [beforeNote]);
+
+      const totals = this.gradingTotals(questions, Number(record.maxScore));
+      await tx.getRepository(GradingRecord).update(
+        { id: record.id },
+        {
+          autoScore: String(totals.autoScore),
+          manualScore: String(totals.manualScore),
+          total: String(totals.total),
+          status: this.gradingStatus(questions),
+          details: { ...details, questions },
+          gradedBy: userId,
+          updatedAt: new Date()
+        }
+      );
+      await this.audit.record({
+        workspaceId: attempt.workspaceId,
+        actorUserId: userId,
+        // A save that only moved the note is its own action, so the trail says
+        // which decision was taken and not merely that something was saved.
+        action: change || !noteChanges.length ? 'grading.question_adjusted' : 'grading.feedback_saved',
+        entity: 'attempt',
+        entityId: attemptId,
+        metadata: {
+          questionId,
+          previousEarned: before.earned,
+          teacherScore: row.teacherScore,
+          earned: row.earned,
+          statements: change ? change.statements : [],
+          feedback: noteChanges
+        }
+      }, tx);
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -530,21 +638,30 @@ export class AttemptsService {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
-    const record = await this.grading.findOne({ where: { attemptId } });
-    if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
-    if (record.status === 'finalized') return this.getSubmission(userId, attemptId);
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
+    if (existing.status === 'finalized') return this.getSubmission(userId, attemptId);
 
-    const details: any = record.details || {};
-    const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null);
-    if (pending.length) throw errors.conflict('پیش از نهایی‌سازی، نمره همه سؤال‌های دستی را ثبت کنید.');
+    await this.writeSheet(existing.id, async (tx, record) => {
+      // The sheet may have been finalized (or adjusted) between the read above
+      // and this lock; the locked row is what decides, and its total is the one
+      // that is frozen.
+      if (record.status === 'finalized') return;
+      const details: any = record.details || {};
+      const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null);
+      if (pending.length) throw errors.conflict('پیش از نهایی‌سازی، نمره همه سؤال‌های دستی را ثبت کنید.');
 
-    const total = Math.min(Number(record.maxScore), Number(record.total));
-    await this.grading.update(
-      { id: record.id },
-      { status: 'finalized', total: String(U.roundTo(total, 2)), finalizedAt: new Date(), gradedBy: userId, updatedAt: new Date() }
-    );
-    await this.attempts.update({ id: attemptId }, { status: 'graded', updatedAt: new Date() });
-    await this.audit.record({ workspaceId: attempt.workspaceId, actorUserId: userId, action: 'grading.finalized', entity: 'attempt', entityId: attemptId });
+      const total = Math.min(Number(record.maxScore), Number(record.total));
+      await tx.getRepository(GradingRecord).update(
+        { id: record.id },
+        { status: 'finalized', total: String(U.roundTo(total, 2)), finalizedAt: new Date(), gradedBy: userId, updatedAt: new Date() }
+      );
+      await tx.getRepository(ExamAttempt).update({ id: attemptId }, { status: 'graded', updatedAt: new Date() });
+      await this.audit.record(
+        { workspaceId: attempt.workspaceId, actorUserId: userId, action: 'grading.finalized', entity: 'attempt', entityId: attemptId },
+        tx
+      );
+    });
     return this.getSubmission(userId, attemptId);
   }
 
@@ -556,73 +673,97 @@ export class AttemptsService {
     if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
     if (record.status !== 'finalized') throw errors.conflict('پیش از انتشار نتیجه، پاسخ‌برگ را نهایی کنید.');
 
-    // A withdrawn snapshot (the sheet was reopened) is refreshed in place when
-    // it is released again, so the row and its release history are kept.
-    const existing = await this.results.findOne({ where: { attemptId } });
-    if (existing && !existing.withdrawnAt) return { released: true, result: existing.payload };
-
     const exam = await this.exams.findOne({ where: { id: attempt.examId } });
     const settings: any = exam?.settings || {};
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
-    const details: any = record.details || {};
-    const questions = (details.questions || []).map((row: any) => {
-      const question = findSnapshotQuestion(snapshot, row.questionId);
-      const out: any = {
-        questionId: row.questionId,
-        text: row.text,
-        type: row.type,
-        points: Number(row.points),
-        // The formula sources were on screen during the attempt, so they are
-        // released with the question itself. The answer key stays behind the
-        // releaseAnswers setting below.
-        formulas: Array.isArray(question?.formulas)
-          ? question.formulas.slice()
-          : Array.isArray(row.formulas)
-            ? row.formulas.slice()
-            : [],
-        answer: row.answer,
-        answerText: studentAnswerText(question as any, row.answer),
-        earned: Number(row.earned),
-        isCorrect: row.isCorrect,
-        requiresManual: !!row.requiresManual,
-        teacherScore: row.teacherScore,
-        feedback: row.feedback || ''
-      };
-      if (settings.releaseAnswers !== false) out.correctAnswer = correctAnswerText(question as any);
-      if (settings.releaseExplanation !== false && question?.explanation) out.explanation = question.explanation;
-      return out;
-    });
 
-    const total = Number(record.maxScore);
-    const payload = {
-      attemptId,
-      examId: attempt.examId,
-      examTitle: snapshot.title,
-      studentId: attempt.studentId,
-      score: Number(record.total),
-      total,
-      percentage: total > 0 ? U.roundTo((Number(record.total) / total) * 100, 1) : 0,
-      releasedAt: new Date().toISOString(),
-      answers: questions
-    };
+    // The result row is read and written under the sheet's own row lock — the
+    // same lock `reopen` takes — so a release and a reopen can no longer
+    // interleave: a reopened sheet never keeps a result the student can still
+    // see, and two releases can never insert two active rows.
+    let payload: any = null;
+    await this.writeSheet(record.id, async (tx, locked) => {
+      // The locked row decides: a sheet reopened since the read above is being
+      // edited, and publishing now would freeze marks the teacher no longer
+      // stands behind.
+      if (locked.status !== 'finalized') throw errors.conflict('پیش از انتشار نتیجه، پاسخ‌برگ را نهایی کنید.');
 
-    if (existing) {
-      await this.results.update(
-        { id: existing.id },
-        { releasedBy: userId, releasedAt: new Date(), withdrawnAt: null, payload: payload as any }
-      );
-    } else {
-      await this.results.insert({
-        attemptId,
-        workspaceId: attempt.workspaceId,
-        examId: attempt.examId,
-        studentId: attempt.studentId,
-        releasedBy: userId,
-        releasedAt: new Date(),
-        payload: payload as any
+      // A withdrawn snapshot (the sheet was reopened) is refreshed in place when
+      // it is released again, so the row and its release history are kept.
+      const existing = await tx.getRepository(PublishedResult).findOne({ where: { attemptId } });
+      if (existing && !existing.withdrawnAt) {
+        payload = existing.payload;
+        return;
+      }
+
+      const details: any = locked.details || {};
+      const questions = (details.questions || []).map((row: any) => {
+        const question = findSnapshotQuestion(snapshot, row.questionId);
+        const out: any = {
+          questionId: row.questionId,
+          text: row.text,
+          type: row.type,
+          points: Number(row.points),
+          // The formula sources were on screen during the attempt, so they are
+          // released with the question itself. The answer key stays behind the
+          // releaseAnswers setting below.
+          formulas: Array.isArray(question?.formulas)
+            ? question.formulas.slice()
+            : Array.isArray(row.formulas)
+              ? row.formulas.slice()
+              : [],
+          answer: row.answer,
+          answerText: studentAnswerText(question as any, row.answer),
+          earned: Number(row.earned),
+          // The machine's own mark travels beside the released one, so a teacher
+          // adjustment is readable (and auditable) in the student's result.
+          autoEarned: row.autoEarned != null ? Number(row.autoEarned) : null,
+          isCorrect: row.isCorrect,
+          requiresManual: !!row.requiresManual,
+          teacherScore: row.teacherScore,
+          // Grouped true/false: the per-statement result the student is shown.
+          statements: Array.isArray(row.statements) ? row.statements : null,
+          feedback: row.feedback || ''
+        };
+        if (settings.releaseAnswers !== false) out.correctAnswer = correctAnswerText(question as any);
+        if (settings.releaseExplanation !== false && question?.explanation) out.explanation = question.explanation;
+        return out;
       });
-    }
-    await this.audit.record({ workspaceId: attempt.workspaceId, actorUserId: userId, action: 'result.released', entity: 'attempt', entityId: attemptId });
+
+      const total = Number(locked.maxScore);
+      payload = {
+        attemptId,
+        examId: attempt.examId,
+        examTitle: snapshot.title,
+        studentId: attempt.studentId,
+        score: Number(locked.total),
+        total,
+        percentage: total > 0 ? U.roundTo((Number(locked.total) / total) * 100, 1) : 0,
+        releasedAt: new Date().toISOString(),
+        answers: questions
+      };
+
+      if (existing) {
+        await tx.getRepository(PublishedResult).update(
+          { id: existing.id },
+          { releasedBy: userId, releasedAt: new Date(), withdrawnAt: null, payload: payload as any }
+        );
+      } else {
+        await tx.getRepository(PublishedResult).insert({
+          attemptId,
+          workspaceId: attempt.workspaceId,
+          examId: attempt.examId,
+          studentId: attempt.studentId,
+          releasedBy: userId,
+          releasedAt: new Date(),
+          payload: payload as any
+        });
+      }
+      await this.audit.record(
+        { workspaceId: attempt.workspaceId, actorUserId: userId, action: 'result.released', entity: 'attempt', entityId: attemptId },
+        tx
+      );
+    });
     return { released: true, result: payload };
   }
 
@@ -637,18 +778,23 @@ export class AttemptsService {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
-    const record = await this.grading.findOne({ where: { attemptId } });
-    if (!record) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
-    if (record.status !== 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی نشده است و از قبل قابل ویرایش است.');
+    const existing = await this.grading.findOne({ where: { attemptId } });
+    if (!existing) throw errors.conflict('این پاسخ‌برگ تصحیح نشده است.');
+    if (existing.status !== 'finalized') throw errors.conflict('این پاسخ‌برگ نهایی نشده است و از قبل قابل ویرایش است.');
 
-    const details: any = record.details || {};
-    const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null).length;
-    const published = await this.activeResult(attemptId);
-    const withdrawnAt = published ? new Date() : null;
-
-    await this.dataSource.transaction(async (tx) => {
-      await tx.update(
-        GradingRecord,
+    await this.writeSheet(existing.id, async (tx, record) => {
+      // Only a finalized sheet is reopened; a concurrent reopen already did it.
+      if (record.status !== 'finalized') return;
+      // Read under the same lock `release` takes, so a release committed between
+      // the check above and this transaction is withdrawn with the sheet instead
+      // of staying visible to the student.
+      const published = await tx.getRepository(PublishedResult).findOne({
+        where: { attemptId, withdrawnAt: IsNull() }
+      });
+      const withdrawnAt = published ? new Date() : null;
+      const details: any = record.details || {};
+      const pending = (details.questions || []).filter((row: any) => row.requiresManual && row.teacherScore == null).length;
+      await tx.getRepository(GradingRecord).update(
         { id: record.id },
         {
           status: pending > 0 ? 'pending_manual' : 'graded',
@@ -657,18 +803,21 @@ export class AttemptsService {
           updatedAt: new Date()
         }
       );
-      await tx.update(ExamAttempt, { id: attemptId }, { status: 'submitted', updatedAt: new Date() });
+      await tx.getRepository(ExamAttempt).update({ id: attemptId }, { status: 'submitted', updatedAt: new Date() });
       if (published) {
-        await tx.update(PublishedResult, { id: published.id }, { withdrawnAt });
+        await tx.getRepository(PublishedResult).update({ id: published.id }, { withdrawnAt });
       }
-    });
-    await this.audit.record({
-      workspaceId: attempt.workspaceId,
-      actorUserId: userId,
-      action: 'grading.reopened',
-      entity: 'attempt',
-      entityId: attemptId,
-      metadata: { wasReleased: !!published, releasedAt: published ? published.releasedAt : null, withdrawnAt: published ? withdrawnAt : null }
+      await this.audit.record(
+        {
+          workspaceId: attempt.workspaceId,
+          actorUserId: userId,
+          action: 'grading.reopened',
+          entity: 'attempt',
+          entityId: attemptId,
+          metadata: { wasReleased: !!published, releasedAt: published ? published.releasedAt : null, withdrawnAt }
+        },
+        tx
+      );
     });
     return this.getSubmission(userId, attemptId);
   }
@@ -765,11 +914,17 @@ export class AttemptsService {
             correct: 0,
             incorrect: 0,
             earnedTotal: 0,
+            // The machine's own total and how many sheets the teacher adjusted,
+            // so a report can show both marks of a grouped (or any) question.
+            autoEarnedTotal: 0,
+            adjusted: 0,
+            // One row per statement of a grouped true/false question.
+            statements: new Map<string, any>(),
             accuracy: 0
           });
         }
         const entry = byQuestion.get(key);
-        const answered = question.answer !== undefined && question.answer !== null && String(question.answer).trim() !== '';
+        const answered = this.hasStudentAnswer(question.answer);
         if (answered) entry.answered += 1;
         if (!question.requiresManual) {
           entry.autoGraded += 1;
@@ -777,11 +932,41 @@ export class AttemptsService {
           else if (answered) entry.incorrect += 1;
         }
         entry.earnedTotal += Number(question.earned) || 0;
+        entry.autoEarnedTotal += Number(question.autoEarned != null ? question.autoEarned : question.earned) || 0;
+        if (question.teacherScore != null) entry.adjusted += 1;
+        (Array.isArray(question.statements) ? question.statements : []).forEach((statement: any) => {
+          const statementId = String((statement && statement.id) || '');
+          if (!statementId) return;
+          if (!entry.statements.has(statementId)) {
+            entry.statements.set(statementId, {
+              id: statementId,
+              text: statement.text || '',
+              points: Number(statement.points) || 0,
+              answered: 0,
+              correct: 0,
+              incorrect: 0,
+              earnedTotal: 0
+            });
+          }
+          const row = entry.statements.get(statementId);
+          const given = statement.answer === true || statement.answer === false;
+          if (given) row.answered += 1;
+          if (statement.isCorrect === true) row.correct += 1;
+          else if (given) row.incorrect += 1;
+          row.earnedTotal += Number(statement.earned) || 0;
+        });
       });
     });
     return Array.from(byQuestion.values())
       .map((entry) => Object.assign(entry, {
         earnedTotal: U.roundTo(entry.earnedTotal, 2),
+        autoEarnedTotal: U.roundTo(entry.autoEarnedTotal, 2),
+        statements: Array.from((entry.statements as Map<string, any>).values()).map((row: any) =>
+          Object.assign(row, {
+            earnedTotal: U.roundTo(row.earnedTotal, 2),
+            accuracy: row.answered > 0 ? U.roundTo((row.correct / row.answered) * 100, 1) : null
+          })
+        ),
         accuracy: entry.autoGraded > 0 ? U.roundTo((entry.correct / entry.autoGraded) * 100, 1) : null
       }))
       .sort((a: any, b: any) => {
@@ -860,6 +1045,252 @@ export class AttemptsService {
     return { expired: false, attempt };
   }
 
+  /**
+   * Whether a stored answer actually carries a student's choice. A grouped
+   * true/false answer is a statement map, so an empty map (or one holding only
+   * blanks) is an unanswered question, not an answered one.
+   */
+  private hasStudentAnswer(value: unknown): boolean {
+    if (value === undefined || value === null || value === '') return false;
+    if (typeof value === 'object' && !Array.isArray(value)) {
+      const nested = (value as any).statements;
+      const map = nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : value;
+      return Object.keys(map as Record<string, unknown>).some((key) => {
+        const given = (map as Record<string, unknown>)[key];
+        return given != null && String(given).trim() !== '';
+      });
+    }
+    return String(value).trim() !== '';
+  }
+
+  /**
+   * A score the server accepts: a whole quarter between zero and the ceiling.
+   * A value between two quarters is refused, never rounded, so the stored mark is
+   * exactly the one the teacher wrote (CMQ 3.0).
+   */
+  private readQuarterScore(raw: unknown, max: number, what: string): number {
+    // Only a number, or the digits a form sends as text, is a mark. `Number()`
+    // turns `true` and `["1"]` into 1, which would store a mark the teacher
+    // never wrote, so anything else is refused before it is coerced.
+    const numeric = typeof raw === 'number' || (typeof raw === 'string' && raw.trim() !== '');
+    const value = numeric ? Number(raw) : Number.NaN;
+    if (!Number.isFinite(value)) throw errors.validation('نمره واردشده برای ' + what + ' عددی نیست.');
+    if (value < 0 || value > max + 1e-9) {
+      throw errors.validation(`نمره ${what} باید بین صفر و ${U.faNum(max)} باشد.`);
+    }
+    if (!shared.scoring.isQuarter(value)) {
+      throw errors.validation(shared.scoring.QUARTER_MESSAGE + ' (' + what + ')');
+    }
+    return U.roundTo(value, 2);
+  }
+
+  /**
+   * Runs one answer-sheet write against the record's own row.
+   *
+   * The row is read FOR UPDATE inside the transaction, so two saves of the same
+   * sheet — the same question or two different ones — run one after the other
+   * instead of overwriting each other's marks, and every save writes its audit
+   * row in that same transaction: a save whose history cannot be recorded leaves
+   * no mark behind, and a mark that commits always has its history.
+   */
+  private async writeSheet(recordId: string, work: (tx: EntityManager, record: GradingRecord) => Promise<void>): Promise<void> {
+    await this.dataSource.transaction(async (tx) => {
+      const record = await tx
+        .getRepository(GradingRecord)
+        .createQueryBuilder('record')
+        .setLock('pessimistic_write')
+        .where('record.id = :id', { id: recordId })
+        .getOne();
+      if (!record) throw errors.conflict('این پاسخ‌برگ پیدا نشد.');
+      await work(tx, record);
+    });
+  }
+
+  /**
+   * The teacher's note, as this API accepts it.
+   *
+   * A note is text. A number, an object or an array is refused instead of being
+   * turned into a note, and a note longer than the limit is refused instead of
+   * being cut short, so a stored note is exactly the one the teacher wrote.
+   * `undefined`/`null` mean "this request does not touch the note"; an empty
+   * string clears it.
+   */
+  private readFeedback(raw: unknown): string | undefined {
+    if (raw === undefined || raw === null) return undefined;
+    if (typeof raw !== 'string') throw errors.validation('بازخورد باید متن باشد.');
+    if (raw.length > FEEDBACK_MAX_LENGTH) {
+      throw errors.validation('بازخورد حداکثر ' + U.faNum(FEEDBACK_MAX_LENGTH) + ' نویسه می‌تواند باشد.');
+    }
+    return raw;
+  }
+
+  /**
+   * What one save did to the teacher's notes, row by row.
+   *
+   * The trail records the teacher (the event's actor), the moment, the operation
+   * and which question's note moved — never the note's own text: a note is a
+   * teacher's remark about a named student's work, and copying it into the audit
+   * trail would spread personal data to a second table for no audit value. The
+   * lengths show that the note changed and how much was added or removed.
+   */
+  private feedbackChanges(questions: any[], before: string[]): any[] {
+    const changes: any[] = [];
+    questions.forEach((row, index) => {
+      const previous = String(before[index] || '');
+      const next = String((row && row.feedback) || '');
+      if (previous === next) return;
+      changes.push({
+        questionId: row.questionId,
+        operation: !previous ? 'created' : !next ? 'cleared' : 'updated',
+        previousLength: previous.length,
+        length: next.length
+      });
+    });
+    return changes;
+  }
+
+  /**
+   * A row's marks as they stand: the row itself and each statement of a grouped
+   * question. Taken before a save so the audit entry can carry the previous
+   * mark beside the new one.
+   */
+  private scoreSnapshot(row: any): any {
+    return {
+      earned: Number(row && row.earned) || 0,
+      teacherScore: row && row.teacherScore != null ? Number(row.teacherScore) : null,
+      statements: (Array.isArray(row && row.statements) ? row.statements : []).map((statement: any) => ({
+        id: statement.id,
+        earned: Number(statement.earned) || 0,
+        teacherScore: statement.teacherScore != null ? Number(statement.teacherScore) : null
+      }))
+    };
+  }
+
+  /**
+   * What one save moved on one row: null when nothing moved, otherwise the
+   * previous mark, the new mark and the statements that changed. The teacher and
+   * the moment come from the audit event itself, never from the request.
+   */
+  private scoreChange(row: any, before: any): any {
+    const after = this.scoreSnapshot(row);
+    const statements = after.statements
+      .map((statement: any) => {
+        const previous = (before.statements || []).find((entry: any) => entry.id === statement.id);
+        if (previous && previous.earned === statement.earned && previous.teacherScore === statement.teacherScore) {
+          return null;
+        }
+        return {
+          id: statement.id,
+          previousEarned: previous ? previous.earned : null,
+          earned: statement.earned,
+          teacherScore: statement.teacherScore
+        };
+      })
+      .filter((entry: any) => entry !== null);
+    const moved = before.earned !== after.earned || before.teacherScore !== after.teacherScore || statements.length > 0;
+    if (!moved) return null;
+    return {
+      questionId: row.questionId,
+      previousEarned: before.earned,
+      earned: after.earned,
+      teacherScore: after.teacherScore,
+      statements
+    };
+  }
+
+  /**
+   * Applies one answer row's adjustment in place.
+   *
+   * A grouped true/false row takes a per-statement map and recomputes its own
+   * mark from the statements the teacher adjusted; every other row takes one
+   * number. An empty value clears the adjustment and restores the automatic
+   * mark, and `autoEarned` is never overwritten. Returns whether the row now
+   * carries a teacher adjustment.
+   */
+  private adjustAnswerRow(row: any, raw: unknown, label: string): boolean {
+    const statements = Array.isArray(row.statements) ? row.statements : [];
+    const isMap = !!raw && typeof raw === 'object' && !Array.isArray(raw);
+    if (statements.length && (isMap || raw === '' || raw == null)) {
+      const nested = isMap ? (raw as any).statements : null;
+      const wanted: Record<string, unknown> =
+        nested && typeof nested === 'object' && !Array.isArray(nested)
+          ? nested
+          : isMap
+            ? (raw as Record<string, unknown>)
+            : {};
+      // Every id the request names must belong to this question. An unknown id
+      // is a mistake the teacher has to see, never a silently dropped line, and
+      // an id from another question must not reach this row at all.
+      const known = new Set(statements.map((statement: any) => String(statement.id)));
+      for (const key of Object.keys(wanted)) {
+        if (!known.has(String(key))) throw errors.validation('گزارهٔ ارسال‌شده در این سؤال نیست.');
+      }
+      let adjusted = false;
+      row.statements = statements.map((statement: any) => {
+        const next = { ...statement };
+        if (!Object.prototype.hasOwnProperty.call(wanted, statement.id)) return next;
+        const value = wanted[statement.id];
+        if (value === '' || value == null) {
+          next.teacherScore = null;
+          next.earned = next.autoEarned != null ? next.autoEarned : next.earned;
+          return next;
+        }
+        const score = this.readQuarterScore(value, Number(statement.points) || 0, 'گزاره «' + label + '»');
+        if (next.autoEarned == null) next.autoEarned = Number(next.earned) || 0;
+        next.teacherScore = score;
+        next.earned = score;
+        adjusted = true;
+        return next;
+      });
+      if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
+      row.earned = U.roundTo(U.sum(row.statements, (statement: any) => Number(statement.earned) || 0), 2);
+      row.teacherScore = adjusted ? row.earned : null;
+      return adjusted;
+    }
+    // A grouped true/false row is marked statement by statement only. One number
+    // for the whole question would leave the row's own mark disagreeing with the
+    // statements it is made of, so it is refused instead of stored.
+    if (statements.length) {
+      throw errors.validation('این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمرهٔ هر گزاره را جداگانه ثبت کنید.');
+    }
+    if (raw === '' || raw == null) {
+      row.teacherScore = null;
+      row.earned = row.autoEarned != null ? row.autoEarned : row.earned;
+      return false;
+    }
+    const value = this.readQuarterScore(raw, Number(row.points) || 0, 'سؤال «' + label + '»');
+    if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
+    row.teacherScore = value;
+    row.earned = value;
+    return true;
+  }
+
+  /**
+   * The record's marks. `autoScore` is the machine's total and never moves;
+   * `manualScore` is the signed teacher adjustment, so the two always add up to
+   * the sheet's total. The total follows the adjusted marks and is capped at the
+   * exam's own maximum, so no adjustment can push a sheet past its ceiling.
+   */
+  private gradingTotals(questions: any[], maxScore: number) {
+    const autoScore = U.roundTo(
+      U.sum(questions, (row: any) => {
+        if (row.autoEarned != null) return Number(row.autoEarned) || 0;
+        return row.teacherScore == null ? Number(row.earned) || 0 : 0;
+      }),
+      2
+    );
+    const earned = U.roundTo(U.sum(questions, (row: any) => Number(row.earned) || 0), 2);
+    const total = U.roundTo(Math.min(Number(maxScore) || 0, earned), 2);
+    return { autoScore, manualScore: U.roundTo(total - autoScore, 2), total };
+  }
+
+  /** `pending_manual` while any manual question still waits for its mark. */
+  private gradingStatus(questions: any[]): string {
+    return questions.filter((row: any) => row.requiresManual && row.teacherScore == null).length
+      ? 'pending_manual'
+      : 'graded';
+  }
+
   private async gradeAttempt(
     attempt: ExamAttempt,
     options: { finalize: boolean; expired?: boolean; claim?: boolean }
@@ -876,6 +1307,15 @@ export class AttemptsService {
       // first would let a perfect paper fall short of the exam total whenever a
       // score has more than two decimals.
       const points = Number(question.points) || 0;
+      const statementText = new Map<string, string>(
+        (Array.isArray(question.statements) ? question.statements : [])
+          .filter((statement: any) => statement && statement.id)
+          .map((statement: any) => [String(statement.id), String(statement.text || '')] as [string, string])
+      );
+      // `earned` is the mark the sheet carries now; `autoEarned` is the mark the
+      // automatic grader produced and is never overwritten, so a teacher
+      // adjustment stays distinguishable from the machine's mark.
+      const autoEarned = result.isCorrect === true ? points : U.roundTo(result.earned, 2);
       return {
         questionId: question.id,
         text: question.text,
@@ -887,15 +1327,35 @@ export class AttemptsService {
         formulas: Array.isArray(question.formulas) ? question.formulas.slice() : [],
         answer: raw === undefined || raw === null ? '' : raw,
         isCorrect: result.isCorrect,
-        earned: result.isCorrect === true ? points : U.roundTo(result.earned, 2),
+        earned: autoEarned,
+        autoEarned,
         teacherScore: null,
         feedback: '',
         requiresManual: result.requiresManual,
+        // Grouped true/false: the per-statement result the teacher reviews. Each
+        // statement keeps its automatic mark so an adjustment can be undone.
+        statements: Array.isArray(result.statements)
+          ? result.statements.map((row: any) => ({
+              id: row.id,
+              // The statement's own text is frozen with the grading row, so the
+              // teacher sheet, analytics and the released result never need to
+              // re-read the snapshot to say which statement was missed.
+              text: statementText.get(row.id) || '',
+              points: row.points,
+              answer: row.answer,
+              isCorrect: row.isCorrect,
+              earned: row.earned,
+              autoEarned: row.earned,
+              teacherScore: null
+            }))
+          : null,
         order: index
       };
     });
 
-    const autoScore = U.roundTo(U.sum(questions.filter((q) => !q.requiresManual), (q: any) => Number(q.earned) || 0), 2);
+    // The automatic mark is the sum of every row's machine mark; a manual row
+    // contributes zero until the teacher scores it.
+    const autoScore = U.roundTo(U.sum(questions, (q: any) => Number(q.autoEarned) || 0), 2);
     const total = Math.min(Number(snapshot.totalScore) || 0, autoScore);
     const pending = questions.filter((q) => q.requiresManual).length;
     const status = pending > 0 ? 'pending_manual' : 'graded';
@@ -970,6 +1430,27 @@ export class AttemptsService {
       return set.sort((a, b) => a - b);
     }
     if (type === 'tf') {
+      // A grouped true/false question is answered statement by statement: the
+      // stored answer maps each statement id to its own boolean. A statement the
+      // student skipped is simply absent, so partial answers are accepted.
+      const statements = (Array.isArray(question.statements) ? question.statements : []).filter(
+        (statement: any) => statement && statement.id
+      );
+      if (statements.length) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) {
+          throw errors.validation('برای هر گزاره پاسخ درست یا نادرست را مشخص کنید.');
+        }
+        const nested = (value as any).statements;
+        const raw = nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : value;
+        const ids = new Set(statements.map((statement: any) => String(statement.id)));
+        const out: Record<string, boolean> = {};
+        for (const [key, given] of Object.entries(raw as Record<string, unknown>)) {
+          if (!ids.has(key)) throw errors.validation('یکی از گزاره‌های این سؤال معتبر نیست.');
+          if (typeof given !== 'boolean') throw errors.validation('پاسخ هر گزاره باید درست یا نادرست باشد.');
+          out[key] = given;
+        }
+        return { statements: out };
+      }
       if (typeof value !== 'boolean') throw errors.validation('پاسخ درست/نادرست باید بولی باشد.');
       return value;
     }
@@ -1005,15 +1486,6 @@ export class AttemptsService {
       return value;
     }
     throw errors.validation('نوع سؤال پشتیبانی نمی‌شود.');
-  }
-
-  private teacherSummary(record: GradingRecord) {
-    return {
-      attemptId: record.attemptId,
-      status: record.status,
-      score: Number(record.total),
-      total: Number(record.maxScore)
-    };
   }
 
   private studentSubmission(record: GradingRecord) {

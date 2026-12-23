@@ -64,12 +64,12 @@
   };
 
   const CMQ_TYPES = {
-    single_choice: 'تک‌گزینه‌ای',
-    multiple_select: 'چندگزینه‌ای (چند پاسخ صحیح)',
-    true_false: 'درست / نادرست',
+    single_choice: 'چهارگزینه‌ای (تک‌پاسخ)',
+    multiple_select: 'چندگزینه‌ای (چندپاسخ)',
+    true_false: 'درست و نادرست',
     essay: 'تشریحی',
-    fill_blank: 'جای خالی',
-    matching: 'تطبیق / ارتباط',
+    fill_blank: 'جای‌خالی',
+    matching: 'جورکردنی',
     numeric: 'پاسخ عددی',
     short_answer: 'پاسخ کوتاه'
   };
@@ -713,7 +713,10 @@
 
     const answer = q.answer && typeof q.answer === 'object' ? q.answer : { value: q.answer };
     const provenance = normalizeProvenance(answer.provenance, warnings);
-    const hasAnswerValue = answer.value !== undefined && answer.value !== null && answer.value !== '';
+    // A grouped true/false question states its answers on its statements, not
+    // in a single `answer.value`, so it counts as answered.
+    const hasStatements = questionType === 'true_false' && Array.isArray(q.statements) && q.statements.length > 0;
+    const hasAnswerValue = hasStatements || (answer.value !== undefined && answer.value !== null && answer.value !== '');
     if (!hasAnswerValue && appType && appType !== 'essay') {
       warnings.push(issue('ANSWER_MISSING', 'پاسخ صحیح در بسته نیامده است؛ معلم باید آن را تعیین کند.', 'warn'));
     }
@@ -734,6 +737,46 @@
     }
     const points = scored.state === 'ok' ? scored.value : null;
     const scoreState = scored.state === 'ok' ? 'pdf' : scored.state;
+
+    // Grouped true/false (CMQ 3.0): every statement carries its own text, its
+    // own true/false answer and its own mark. A package that states statements
+    // is never read as one boolean claim, and a statement is never dropped
+    // silently — a broken one becomes an error-level warning on the question.
+    const statements = [];
+    if (questionType === 'true_false' && Array.isArray(q.statements) && q.statements.length) {
+      q.statements.forEach((raw, statementIndex) => {
+        const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+        const label = U.faNum(statementIndex + 1);
+        const statementText = U.safeText(row.text != null ? row.text : row.statement, 1000);
+        const rawValue = row.answer !== undefined ? row.answer : (row.value !== undefined ? row.value : row.correct);
+        let statementCorrect = null;
+        if (rawValue === true || rawValue === 'true' || rawValue === 'درست') statementCorrect = true;
+        else if (rawValue === false || rawValue === 'false' || rawValue === 'نادرست') statementCorrect = false;
+        const statementScore = CM.scoring.readScore(row.score != null ? row.score : row.points);
+        if (!statementText) {
+          warnings.push(issue('STATEMENT_TEXT_MISSING', 'متن گزارهٔ ' + label + ' در بسته نیامده است.', 'error'));
+        }
+        if (statementCorrect == null) {
+          warnings.push(issue('STATEMENT_ANSWER_MISSING', 'پاسخ درست یا نادرست گزارهٔ ' + label + ' مشخص نیست.', 'error'));
+        }
+        if (statementScore.state !== 'ok') {
+          warnings.push(issue(
+            'STATEMENT_SCORE_INVALID',
+            statementScore.reason === 'QUARTER'
+              ? 'بارم گزارهٔ ' + label + ' باید مضربی از ۰٫۲۵ باشد.'
+              : 'بارم گزارهٔ ' + label + ' باید عددی بین ۰٫۲۵ و ۱۰۰ باشد.',
+            'error'
+          ));
+        }
+        statements.push({
+          id: U.safeText(row.id || ('stmt-' + (statementIndex + 1)), 80),
+          text: statementText,
+          correct: statementCorrect,
+          points: statementScore.state === 'ok' ? statementScore.value : null,
+          scoreState: statementScore.state === 'ok' ? 'pdf' : statementScore.state
+        });
+      });
+    }
 
     const confidence = normalizeConfidence(q.confidence);
     if (confidence.overall == null) {
@@ -788,8 +831,9 @@
       originalType: originalType || 'unknown',
       text: text,
       options: options,
-      correct: normalized.correct == null ? null : normalized.correct,
+      correct: statements.length ? null : (normalized.correct == null ? null : normalized.correct),
       correctIndexes: normalized.correctIndexes || [],
+      statements: statements,
       pairs: normalized.pairs || [],
       shuffleRight: false,
       numericAnswer: normalized.numericAnswer == null ? null : normalized.numericAnswer,
@@ -816,6 +860,9 @@
       status: 'review',
       approved: false,
       edited: false,
+      // Which option-count contract this question is held to: the CMQ 3.0 one
+      // for a package that declares it, the wider legacy rule otherwise.
+      structureStrict: !!ctx.structureStrict,
       bankQuestionId: null
     };
 
@@ -826,6 +873,180 @@
     draft.status = deriveStatus(draft, ctx.thresholds);
     return draft;
   }
+
+  /**
+   * Whether a package declares the CMQ 3.0 contract (schema 1.1.0 or later).
+   * Such a package is held to the strict question rules — four options for a
+   * single-answer question, four or five for a multiple-answer one — while an
+   * older package keeps the wider rule it was written against.
+   */
+  function packageDeclaresContract(manifest) {
+    const version = String((manifest && manifest.schemaVersion) || '');
+    const parts = version.split('.');
+    if (parts.length < 2) return false;
+    const major = Number(parts[0]);
+    const minor = Number(parts[1]);
+    if (!Number.isFinite(major) || !Number.isFinite(minor)) return false;
+    return major > 1 || (major === 1 && minor >= 1);
+  }
+
+  /**
+   * Every structural rule a question must satisfy before it may be approved,
+   * imported or put in an exam — in one function, used by the review state, the
+   * approval gate, the auto-grade gate and the package report. It is never
+   * enough for the prompt to *ask* for a shape: the package is measured.
+   *
+   * `strict` selects the CMQ 3.0 contract (exactly four options for a
+   * single-answer question, four or five for a multiple-answer one). It is set
+   * on a draft read from a package that declares the 3.0 contract, so a package
+   * produced before it (schema 1.0.0) and a question written by hand keep the
+   * wider 2–8 rule and stay readable.
+   */
+  function structureIssues(question, options) {
+    const q = question || {};
+    const opts = options || {};
+    const strict = opts.strict != null ? opts.strict === true : q.structureStrict === true;
+    const issues = [];
+    const add = (code, message) => issues.push({ code: code, message: message, severity: 'error' });
+    const type = q.type;
+    if (!CM.schema.QUESTION_TYPES[type]) {
+      add('TYPE_UNSUPPORTED', 'نوع این سؤال پشتیبانی نمی‌شود.');
+      return issues;
+    }
+
+    const score = CM.scoring.readScore(q.points);
+    if (score.state === 'missing') add('SCORE_MISSING', 'بارم سؤال مشخص نشده است.');
+    else if (score.state === 'invalid') {
+      add('SCORE_INVALID', score.reason === 'QUARTER'
+        ? CM.scoring.QUARTER_MESSAGE
+        : 'بارم سؤال باید عددی بین ۰٫۲۵ و ۱۰۰ باشد.');
+    }
+
+    const optionsList = (Array.isArray(q.options) ? q.options : [])
+      .map((option) => (option && typeof option === 'object' ? option.text : option))
+      .map((text) => U.safeText(text == null ? '' : String(text), 400))
+      .filter(Boolean);
+    if (type === 'mcq' || type === 'multi') {
+      const seen = new Set();
+      const duplicated = [];
+      optionsList.forEach((text) => {
+        const key = U.normalizeAnswer(text);
+        if (seen.has(key) && duplicated.indexOf(text) < 0) duplicated.push(text);
+        seen.add(key);
+      });
+      if (duplicated.length) {
+        add('OPTION_DUPLICATE', 'گزینهٔ تکراری در این سؤال هست: «' + U.safeText(duplicated[0], 60) + '».');
+      }
+    }
+
+    if (type === 'mcq') {
+      if (strict) {
+        if (optionsList.length !== 4) {
+          add('MCQ_OPTION_COUNT', 'سؤال چهارگزینه‌ای باید دقیقاً چهار گزینه داشته باشد (اکنون ' + U.faNum(optionsList.length) + ').');
+        }
+      } else if (optionsList.length < 2) {
+        add('OPTIONS_INVALID', 'سؤال گزینه‌ای باید دست‌کم دو گزینه داشته باشد.');
+      }
+      if (optionsList.length > LIMITS.maxOptions) add('OPTIONS_INVALID', 'تعداد گزینه‌ها بیش از حد مجاز است.');
+      if (!Number.isInteger(q.correct) || q.correct < 0 || q.correct >= optionsList.length) {
+        add('MCQ_ANSWER_INVALID', 'گزینهٔ صحیح این سؤال مشخص نیست.');
+      }
+    }
+
+    if (type === 'multi') {
+      if (strict) {
+        if (optionsList.length !== 4 && optionsList.length !== 5) {
+          add('MULTI_OPTION_COUNT', 'سؤال چندگزینه‌ای باید چهار یا پنج گزینه داشته باشد (اکنون ' + U.faNum(optionsList.length) + ').');
+        }
+      } else if (optionsList.length < 2) {
+        add('OPTIONS_INVALID', 'سؤال چندگزینه‌ای باید دست‌کم دو گزینه داشته باشد.');
+      }
+      const indexes = Array.isArray(q.correctIndexes) ? q.correctIndexes : [];
+      const unique = Array.from(new Set(indexes));
+      if (unique.length < 2) {
+        add('MULTI_ANSWER_COUNT', 'سؤال چندگزینه‌ای باید دست‌کم دو پاسخ صحیح داشته باشد.');
+      }
+      if (unique.some((index) => !Number.isInteger(index) || index < 0 || index >= optionsList.length)) {
+        add('MULTI_ANSWER_INVALID', 'یکی از پاسخ‌های صحیح این سؤال معتبر نیست.');
+      }
+      if (optionsList.length && unique.length >= optionsList.length) {
+        add('MULTI_NO_INCORRECT', 'سؤال چندگزینه‌ای باید دست‌کم یک گزینهٔ نادرست داشته باشد.');
+      }
+    }
+
+    if (type === 'tf') {
+      const statements = Array.isArray(q.statements) ? q.statements : [];
+      if (statements.length) {
+        let sum = 0;
+        const seenText = new Set();
+        statements.forEach((statement, index) => {
+          const label = U.faNum(index + 1);
+          const text = U.safeText(statement && statement.text, 1000);
+          if (!text) add('STATEMENT_TEXT_MISSING', 'متن گزارهٔ ' + label + ' خالی است.');
+          else {
+            const key = U.normalizeAnswer(text);
+            if (seenText.has(key)) add('STATEMENT_DUPLICATE', 'گزارهٔ ' + label + ' تکراری است.');
+            seenText.add(key);
+          }
+          if (!statement || (statement.correct !== true && statement.correct !== false)) {
+            add('STATEMENT_ANSWER_MISSING', 'پاسخ درست یا نادرست گزارهٔ ' + label + ' مشخص نیست.');
+          }
+          const value = Number(statement && statement.points);
+          if (!(value > 0)) add('STATEMENT_SCORE_INVALID', 'بارم گزارهٔ ' + label + ' باید بزرگ‌تر از صفر باشد.');
+          else if (!CM.scoring.isQuarter(value)) add('STATEMENT_SCORE_INVALID', 'بارم گزارهٔ ' + label + ' باید مضربی از ۰٫۲۵ باشد.');
+          else sum += value;
+        });
+        if (sum > 0 && Number.isFinite(Number(q.points)) && Math.abs(sum - Number(q.points)) > 0.001) {
+          add('STATEMENT_SCORE_TOTAL', 'مجموع بارم گزاره‌ها (' + U.faNum(sum) + ') با بارم سؤال (' + U.faNum(q.points) + ') برابر نیست.');
+        }
+      } else if (q.correct !== true && q.correct !== false) {
+        add('TF_ANSWER_MISSING', 'پاسخ درست یا نادرست این سؤال مشخص نیست.');
+      }
+    }
+
+    if (type === 'matching') {
+      const pairs = (Array.isArray(q.pairs) ? q.pairs : []).filter((pair) => pair && U.safeText(pair.left, 400) && U.safeText(pair.right, 400));
+      if (pairs.length < 2) add('MATCHING_PAIRS', 'سؤال جورکردنی باید دست‌کم دو جفت کامل داشته باشد.');
+    }
+
+    if (type === 'numeric' && (q.numericAnswer == null || !Number.isFinite(Number(q.numericAnswer)))) {
+      add('NUMERIC_ANSWER_MISSING', 'پاسخ عددی این سؤال مشخص نیست.');
+    }
+
+    if (type === 'short' || type === 'fill') {
+      const accepted = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).filter((value) => U.safeText(value, 300));
+      if (!accepted.length) add('ACCEPTED_ANSWER_MISSING', 'برای این سؤال دست‌کم یک پاسخ پذیرفته‌شده لازم است.');
+    }
+
+    return issues;
+  }
+
+  /**
+   * The 20-point policy of a CMQ package, measured rather than trusted.
+   *
+   * When the package states a total (`manifest.totalScore`) — every 3.0 package
+   * does — that total must be exactly 20 and the question marks must add up to
+   * it. A package that states another total, leaves marks missing, or carries a
+   * fractional mark that is not a quarter is refused: it can never quietly
+   * become an exam worth a different number of points.
+   */
+  function packageScoreIssues(drafts, manifestTotal) {
+    const rows = Array.isArray(drafts) ? drafts : [];
+    const issues = [];
+    const add = (code, message) => issues.push({ code: code, message: message, severity: 'error' });
+    const summary = scoreSummary(rows);
+    if (summary.missing) add('SCORE_MISSING', U.faNum(summary.missing) + ' سؤال بارم ندارد؛ بارم کل باید دقیقاً ۲۰ باشد.');
+    if (summary.invalid) add('SCORE_INVALID', U.faNum(summary.invalid) + ' سؤال بارم نامعتبر دارد (هر بارم باید مضربی از ۰٫۲۵ باشد).');
+    const total = CM.scoring.DEFAULT_TOTAL;
+    if (manifestTotal != null && Math.abs(Number(manifestTotal) - total) > 1e-9) {
+      add('TOTAL_SCORE_POLICY', 'بارم کل اعلام‌شدهٔ بسته باید دقیقاً ۲۰ باشد (اکنون ' + U.faNum(manifestTotal) + ').');
+    }
+    if (Math.abs(summary.sum - total) > 1e-9) {
+      add('TOTAL_SCORE_MISMATCH', 'مجموع بارم سؤال‌ها باید دقیقاً ۲۰ باشد (اکنون ' + U.faNum(summary.sum) + ').');
+    }
+    return issues;
+  }
+
 
   /**
    * Three review states, deliberately never inferred from "the AI said so":
@@ -841,24 +1062,10 @@
     // teacher must set it or confirm a suggestion first.
     if (draft.scoreState === 'invalid' || draft.scoreState === 'missing') return 'invalid';
     if (!(Number(draft.points) > 0)) return 'invalid';
-    if (draft.type === 'mcq') {
-      if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
-      if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= draft.options.length) return 'invalid';
-    }
-    if (draft.type === 'multi') {
-      if (!Array.isArray(draft.options) || draft.options.length < 2) return 'invalid';
-      const indexes = Array.isArray(draft.correctIndexes) ? draft.correctIndexes : [];
-      if (!indexes.length) return 'invalid';
-      if (indexes.some((index) => !Number.isInteger(index) || index < 0 || index >= draft.options.length)) return 'invalid';
-    }
-    if (draft.type === 'matching') {
-      const pairs = Array.isArray(draft.pairs) ? draft.pairs : [];
-      if (pairs.length < 2) return 'invalid';
-      if (pairs.some((pair) => !pair || !pair.left || !pair.right)) return 'invalid';
-    }
-    if (draft.type === 'numeric' && (draft.numericAnswer == null || !Number.isFinite(Number(draft.numericAnswer)))) return 'invalid';
-    if (draft.type === 'tf' && typeof draft.correct !== 'boolean') return 'invalid';
-    if ((draft.type === 'short' || draft.type === 'fill') && !(draft.acceptedAnswers || []).length) return 'invalid';
+    // Every structural rule of the question (option counts, answer references,
+    // sub-statement integrity, quarter-point marks) is decided in one place and
+    // applies to the review state, the approval gate and the package report.
+    if (structureIssues(draft).length) return 'invalid';
     if ((draft.warnings || []).some((w) => w.severity === 'error')) return 'invalid';
 
     const c = draft.confidence || {};
@@ -998,7 +1205,9 @@
     if (!trimmed(q.text)) add('text', 'متن سؤال خالی است.');
     const score = CM.scoring.readScore(q.points);
     if (score.state !== 'ok' || !(Number(score.value) > 0)) {
-      add('points', 'بارم سؤال باید عددی و بزرگ‌تر از صفر باشد.');
+      add('points', score.reason === 'QUARTER'
+        ? CM.scoring.QUARTER_MESSAGE
+        : 'بارم سؤال باید عددی و بزرگ‌تر از صفر باشد.');
     }
     const options = Array.isArray(q.options) ? q.options : [];
     const usableOptions = options.filter(hasOptionText);
@@ -1014,7 +1223,10 @@
         add('answer', 'پاسخ‌های صحیح این سؤال مشخص نیست.');
       }
     } else if (q.type === 'tf') {
-      if (q.correct !== true && q.correct !== false) add('answer', 'پاسخ درست یا نادرست این سؤال مشخص نیست.');
+      const statements = Array.isArray(q.statements) ? q.statements : [];
+      if (!statements.length && q.correct !== true && q.correct !== false) {
+        add('answer', 'پاسخ درست یا نادرست این سؤال مشخص نیست.');
+      }
     } else if (q.type === 'matching') {
       const pairs = (Array.isArray(q.pairs) ? q.pairs : []).filter((pair) => pair && trimmed(pair.left) && trimmed(pair.right));
       if (pairs.length < 2) add('answer', 'سؤال تطبیق باید دست‌کم دو جفت کامل داشته باشد.');
@@ -1024,6 +1236,19 @@
       const answers = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).filter((value) => trimmed(value));
       if (!answers.length) add('answer', 'برای این سؤال دست‌کم یک پاسخ پذیرفته‌شده لازم است.');
     }
+    // The remaining structural rules (the strict option counts, duplicate
+    // options, statement integrity, sub-score totals) are appended from the one
+    // shared validator, so the approval gate can never drift from it. Codes the
+    // blocks above already reported are skipped to avoid a duplicate message.
+    const covered = [
+      'TYPE_UNSUPPORTED', 'OPTIONS_INVALID', 'MCQ_ANSWER_INVALID', 'MULTI_ANSWER_INVALID', 'TF_ANSWER_MISSING',
+      'MATCHING_PAIRS', 'NUMERIC_ANSWER_MISSING', 'ACCEPTED_ANSWER_MISSING', 'SCORE_MISSING', 'SCORE_INVALID'
+    ];
+    structureIssues(q).forEach((row) => {
+      if (covered.indexOf(row.code) >= 0) return;
+      const field = /SCORE/.test(row.code) ? 'points' : /OPTION/.test(row.code) ? 'options' : 'answer';
+      add(field, row.message);
+    });
     return missing;
   }
 
@@ -1587,6 +1812,9 @@
       assets: assets,
       seenIds: new Set(),
       thresholds: thresholds,
+      // The CMQ 3.0 contract (schema 1.1.0+) is the strict one; a package that
+      // declares an older schema keeps the wider legacy option rule.
+      structureStrict: packageDeclaresContract(manifest),
       // The workspace's standard subject list; without one the catalog decides.
       subjects: Array.isArray(opts.subjects) ? opts.subjects : null
     };
@@ -1598,6 +1826,25 @@
 
     if (manifest.questionCount != null && manifest.questionCount !== drafts.length) {
       warnings.push(issue('COUNT_MISMATCH', 'تعداد سؤال اعلام‌شده در manifest با محتوای بسته یکسان نیست.', 'warn'));
+    }
+    // The CMQ 3.0 contract, measured rather than trusted. Every question is
+    // checked against the structural rules (option counts, answer references,
+    // sub-statement integrity, quarter-point marks); a package that declares
+    // the contract must also add up to exactly 20 points. A failure is a
+    // package error there, so an invalid package can never quietly become an
+    // exam. A legacy package keeps its question-level verdicts and its old
+    // "review item, not rejection" total warning.
+    const strictPackage = !!ctx.structureStrict;
+    drafts.forEach((draft) => {
+      draft.structure = structureIssues(draft);
+      if (strictPackage) {
+        draft.structure.forEach((row) => {
+          errors.push(issue(row.code, 'سؤال ' + U.faNum(draft.order + 1) + ': ' + row.message));
+        });
+      }
+    });
+    if (strictPackage || manifest.totalScore != null) {
+      packageScoreIssues(drafts, manifest.totalScore).forEach((row) => errors.push(issue(row.code, row.message)));
     }
     const referenced = new Set();
     drafts.forEach((d) => d.assets.forEach((path) => referenced.add(path)));
@@ -1649,6 +1896,7 @@
     stats.score = score;
     stats.totalScore = manifest.totalScore;
     stats.content = contentSummary(drafts);
+    stats.structure = drafts.reduce((sum, draft) => sum + ((draft && draft.structure) || []).length, 0);
     return report(errors, warnings, manifest, drafts, assets, ignored, stats, assetBytes);
   }
 
@@ -1902,9 +2150,12 @@
       originalType: data.originalType || 'manual',
       text: U.safeText(data.text || '', LIMITS.maxQuestionText),
       options: Array.isArray(data.options) ? data.options.map((o) => U.safeText(o, 400)).filter(Boolean) : [],
-      correct: type === 'tf' ? data.correct === true : (Number.isInteger(Number(data.correct)) ? Number(data.correct) : null),
+      correct: type === 'tf' ? (Array.isArray(data.statements) && data.statements.length ? null : data.correct === true) : (Number.isInteger(Number(data.correct)) ? Number(data.correct) : null),
       correctIndexes: CM.schema.normalizeCorrectIndexes(data.correctIndexes, (Array.isArray(data.options) ? data.options : []).length),
       pairs: CM.schema.normalizeMatchingPairs(data.pairs),
+      statements: type === 'tf'
+        ? CM.schema.normalizeStatements(data.statements, { points: scored.state === 'ok' ? scored.value : 1 })
+        : [],
       shuffleRight: data.shuffleRight === true,
       numericAnswer: data.numericAnswer != null && String(data.numericAnswer).trim() !== '' && Number.isFinite(Number(data.numericAnswer))
         ? Number(data.numericAnswer)
@@ -1969,6 +2220,7 @@
       next.correct = null;
       next.correctIndexes = [];
       next.pairs = [];
+      next.statements = [];
       next.numericAnswer = null;
       next.tolerance = 0;
       next.acceptedAnswers = [];
@@ -2018,8 +2270,22 @@
       if (scored.state === 'missing') {
         next.warnings.push(issue('SCORE_MISSING', 'بارم سؤال مشخص نشده است؛ بارم را تعیین کنید.', 'warn'));
       } else if (scored.state === 'invalid') {
-        next.warnings.push(issue('SCORE_INVALID', 'بارم واردشده معتبر نیست (باید بیشتر از صفر و حداکثر ۱۰۰ باشد).', 'warn'));
+        next.warnings.push(issue(
+          'SCORE_INVALID',
+          scored.reason === 'QUARTER'
+            ? CM.scoring.QUARTER_MESSAGE
+            : 'بارم واردشده معتبر نیست (باید بیشتر از صفر و حداکثر ۱۰۰ باشد).',
+          'warn'
+        ));
       }
+    }
+    // A grouped true/false question is edited statement by statement: each
+    // statement keeps its own text, answer and mark, and its id is preserved so
+    // a saved student answer still points at the same statement.
+    if (p.statements != null && next.type === 'tf') {
+      next.statements = CM.schema.normalizeStatements(p.statements, { points: next.points });
+      next.correct = next.statements.length ? null : next.correct;
+      next.warnings = (next.warnings || []).filter((w) => !/^STATEMENT_/.test(w.code));
     }
     // The package's grade can be corrected during review; an unsupported value
     // is ignored instead of being stored.
@@ -2047,7 +2313,7 @@
     }
 
     const answerTouched = p.correct != null || p.acceptedAnswers != null || p.correctIndexes != null ||
-      p.pairs != null || p.numericAnswer != null || p.tolerance != null;
+      p.pairs != null || p.numericAnswer != null || p.tolerance != null || p.statements != null;
     if (answerTouched) next.provenance = 'teacher_confirmed';
     // A rewritten key starts unconfirmed: the confirmation belongs to the key
     // that was confirmed, so an edit clears it and the teacher confirms the new
@@ -2118,6 +2384,15 @@
       options: draft.options || [],
       correct: draft.correct,
       correctIndexes: draft.correctIndexes || [],
+      // A grouped true/false question travels with its statements — each one's
+      // text, answer and mark — so the server stores, snapshots and grades the
+      // same statements the teacher reviewed.
+      statements: (draft.statements || []).map((statement) => ({
+        id: statement.id,
+        text: statement.text,
+        correct: statement.correct,
+        points: statement.points
+      })),
       pairs: draft.pairs || [],
       shuffleRight: draft.shuffleRight === true,
       numericAnswer: draft.numericAnswer,
@@ -2142,7 +2417,10 @@
         page: draft.page == null ? null : draft.page,
         extraction: manifest.extraction || null,
         provenance: draft.provenance || 'unknown',
-        confidence: draft.confidence || null
+        confidence: draft.confidence || null,
+        // Which question contract this draft was reviewed under, so the server
+        // applies the same strict option counts the package was held to.
+        contract: draft.structureStrict ? '3.0' : '1.0'
       }
     };
   }
@@ -2163,6 +2441,9 @@
     validatePackage,
     optimizeAssets,
     deriveStatus,
+    structureIssues,
+    packageScoreIssues,
+    packageDeclaresContract,
     evaluateContent,
     contentSummary,
     isContentRejected,

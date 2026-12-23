@@ -17,8 +17,15 @@ function sum(rows) {
 test('scoring — a stated score is read exactly and missing stays distinct from invalid', () => {
   setup();
   const S = scoring();
-  assert.deepEqual(S.readScore(1.333), { state: 'ok', value: 1.333, raw: 1.333 });
+  assert.deepEqual(S.readScore(2.75), { state: 'ok', value: 2.75, raw: 2.75 });
   assert.deepEqual(S.readScore('2.75'), { state: 'ok', value: 2.75, raw: '2.75' });
+  assert.deepEqual(S.readScore('0.25'), { state: 'ok', value: 0.25, raw: '0.25' });
+  // CMQ 3.0: the smallest increment is a quarter, so a mark between two
+  // quarters is refused with a reason instead of being rounded to something
+  // the teacher never wrote.
+  assert.equal(S.readScore(1.333).state, 'invalid');
+  assert.equal(S.readScore(1.333).reason, 'QUARTER');
+  assert.equal(S.readScore(0.78).state, 'invalid');
   assert.equal(S.readScore(undefined).state, 'missing');
   assert.equal(S.readScore('').state, 'missing');
   assert.equal(S.readScore(0).state, 'invalid');
@@ -81,7 +88,7 @@ test('scoring — rebalancing spreads proportionally over the adjustable questio
   assert.ok(result.rows[1].points > result.rows[2].points, 'the larger question keeps the larger share');
 });
 
-test('scoring — rebalancing keeps the exact total when a PDF score has three decimals', () => {
+test('scoring — a legacy PDF score that is not a quarter value refuses the rebalance', () => {
   setup();
   const rows = [
     { points: 1.333, locked: true },
@@ -91,14 +98,16 @@ test('scoring — rebalancing keeps the exact total when a PDF score has three d
     { points: 1, locked: false }
   ];
   const result = scoring().rebalance(rows, 3, 20);
-  assert.equal(result.ok, true);
-  assert.equal(result.rows[0].points, 1.333, 'the locked PDF score keeps every digit');
-  assert.equal(scoring().totalOf(result.rows), 20, 'the displayed total lands on the target');
+  // The remainder after the locked values is not a whole quarter, so no set of
+  // quarter marks can reach the target. Nothing is changed and the caller is
+  // told why, instead of a fractional mark being invented.
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, 'TARGET_NOT_QUARTER');
 });
 
 test('scoring — rebalancing never drops a question below the minimum', () => {
   setup();
-  const result = scoring().rebalance([{ points: 19.9 }, { points: 0.25 }], 0, 20);
+  const result = scoring().rebalance([{ points: 20 }, { points: 0.25 }], 0, 20);
   assert.equal(result.ok, false);
   assert.equal(result.reason, 'TARGET_TOO_LOW');
 });
@@ -114,7 +123,8 @@ test('scoring — rebalancing keeps every value inside the maximum', () => {
 test('scoring — an unreachable target changes nothing and says why', () => {
   setup();
   const S = scoring();
-  assert.equal(S.rebalance([{ points: 1 }, { points: 1 }], 0, 0.1).reason, 'TARGET_TOO_LOW');
+  assert.equal(S.rebalance([{ points: 1 }, { points: 1 }], 0, 0.1).reason, 'TARGET_NOT_QUARTER');
+  assert.equal(S.rebalance([{ points: 1 }, { points: 1 }, { points: 1 }], 0, 0.25).reason, 'TARGET_TOO_LOW');
   assert.equal(S.rebalance([{ points: 1 }, { points: 1 }], 0, 1000).reason, 'TARGET_TOO_HIGH');
   assert.equal(S.rebalance([{ points: 4, locked: true }], 0, 20).reason, 'NO_ADJUSTABLE');
   assert.equal(S.rebalance([{ points: 1 }, { points: 1 }], 0, 0).reason, 'TARGET_INVALID');

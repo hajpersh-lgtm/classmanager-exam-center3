@@ -385,7 +385,7 @@
           )
         )));
       }
-      if (payload.type === 'tf') rows.push(h('p', { class: 'sub', text: 'پاسخ: ' + (payload.correct ? 'درست' : 'نادرست') }));
+      if (payload.type === 'tf') rows.push(h('p', { class: 'sub', text: 'پاسخ: ' + (CM.schema.tfAnswerSummary(payload) || '—') }));
       if (payload.type === 'matching' && Array.isArray(payload.pairs) && payload.pairs.length) {
         rows.push(D.dataTable({
           columns: [

@@ -18,6 +18,40 @@
   const MIN_POINTS = 0.25;
   const MAX_POINTS = 100;
   const DEFAULT_TOTAL = 20;
+  // The smallest permitted grading increment (CMQ 3.0). Every score — a
+  // question's mark, a sub-question's mark, an automatic or manual grade and a
+  // final total — is a whole number of quarters, so 0.78 or 1.13 is refused
+  // instead of being rounded to something the teacher never wrote.
+  const QUARTER = 0.25;
+  const QUARTER_MESSAGE = 'بارم باید مضربی از ۰٫۲۵ باشد (مثلاً ۰٫۲۵، ۰٫۵۰، ۰٫۷۵، ۱٫۰۰).';
+
+  /** Whole quarter units of a score, or null when it is not a quarter value. */
+  function toQuarters(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return null;
+    const units = number / QUARTER;
+    const rounded = Math.round(units);
+    // A value a hair off a quarter (floating-point noise from a sum) is still
+    // that quarter; anything genuinely between two quarters is not.
+    if (Math.abs(units - rounded) > 1e-9) return null;
+    return rounded;
+  }
+
+  function fromQuarters(units) {
+    return Math.round(Number(units) || 0) / 4;
+  }
+
+  /** True when `value` is a whole number of quarter points. */
+  function isQuarter(value) {
+    return toQuarters(value) != null;
+  }
+
+  /** The nearest quarter, for a computed value such as a proportional credit. */
+  function roundToQuarter(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return 0;
+    return Math.round(number / QUARTER) / 4;
+  }
 
   /**
    * How a question's score was decided. Only `pdf` is locked: a value the
@@ -34,7 +68,12 @@
     if (value === null || value === undefined || value === '') return { state: 'missing', value: null, raw: value };
     const number = Number(value);
     if (!Number.isFinite(number) || number < MIN_POINTS || number > MAX_POINTS) {
-      return { state: 'invalid', value: null, raw: value };
+      return { state: 'invalid', value: null, raw: value, reason: 'RANGE' };
+    }
+    // A score between two quarters is refused, never rounded: the teacher (or
+    // the package) wrote a mark the grader cannot honour exactly.
+    if (!isQuarter(number)) {
+      return { state: 'invalid', value: null, raw: value, reason: 'QUARTER' };
     }
     return { state: 'ok', value: number, raw: value };
   }
@@ -71,27 +110,27 @@
   }
 
   /**
-   * Distributes `totalCents` over the adjustable rows in proportion to their
-   * current points, keeping every value inside [MIN_POINTS, MAX_POINTS] and
-   * making the sum exact to the cent.
+   * Distributes `totalUnits` quarter points over the adjustable rows in
+   * proportion to their current points, keeping every value inside
+   * [minUnits, maxUnits] and making the sum exact.
    */
-  function distribute(totalCents, weights, minCents, maxCents) {
+  function distribute(totalUnits, weights, minUnits, maxUnits) {
     const count = weights.length;
     const weightSum = weights.reduce((sum, weight) => sum + weight, 0) || count;
-    const shares = weights.map((weight) => (totalCents * weight) / weightSum);
-    const alloc = shares.map((share) => Math.min(maxCents, Math.max(minCents, Math.round(share))));
-    let diff = totalCents - alloc.reduce((sum, value) => sum + value, 0);
+    const shares = weights.map((weight) => (totalUnits * weight) / weightSum);
+    const alloc = shares.map((share) => Math.min(maxUnits, Math.max(minUnits, Math.round(share))));
+    let diff = totalUnits - alloc.reduce((sum, value) => sum + value, 0);
     let guard = 0;
     while (diff !== 0 && guard < 200000) {
       guard += 1;
       let pick = -1;
       let best = -Infinity;
       alloc.forEach((value, index) => {
-        const room = diff > 0 ? maxCents - value : value - minCents;
+        const room = diff > 0 ? maxUnits - value : value - minUnits;
         if (room <= 0) return;
         // Prefer the largest fractional share, then the row with most room.
         const fraction = shares[index] - Math.floor(shares[index]);
-        const score = (diff > 0 ? fraction : 1 - fraction) + room / (maxCents || 1);
+        const score = (diff > 0 ? fraction : 1 - fraction) + room / (maxUnits || 1);
         if (score > best) {
           best = score;
           pick = index;
@@ -133,23 +172,23 @@
     });
     if (!adjustable.length) return { ok: false, reason: 'NO_ADJUSTABLE' };
 
-    const minCents = toCents(MIN_POINTS);
-    const maxCents = toCents(MAX_POINTS);
-    // Fixed rows keep their exact value, so the adjustable cents are measured
-    // against the exact remainder. Rounding each fixed score to cents first
-    // would let the final total drift from the target by up to half a cent per
-    // locked (PDF) score.
-    const remaining = Math.round((total - fixedPoints) * 100);
-    if (remaining < minCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_LOW' };
-    if (remaining > maxCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_HIGH' };
+    const minUnits = 1;
+    const maxUnits = Math.round(MAX_POINTS / QUARTER);
+    // Fixed rows keep their exact value, so the adjustable quarters are measured
+    // against the exact remainder. Every value is a whole quarter, so the
+    // remainder is one too — a target that is not a quarter value is refused.
+    const remainingUnits = toQuarters(total - fixedPoints);
+    if (remainingUnits == null) return { ok: false, reason: 'TARGET_NOT_QUARTER' };
+    if (remainingUnits < minUnits * adjustable.length) return { ok: false, reason: 'TARGET_TOO_LOW' };
+    if (remainingUnits > maxUnits * adjustable.length) return { ok: false, reason: 'TARGET_TOO_HIGH' };
 
-    const weights = adjustable.map((rowIndex) => Math.max(toCents(list[rowIndex].points), minCents));
-    const alloc = distribute(remaining, weights, minCents, maxCents);
+    const weights = adjustable.map((rowIndex) => Math.max(toCents(list[rowIndex].points), toCents(MIN_POINTS)));
+    const alloc = distribute(remainingUnits, weights, minUnits, maxUnits);
     if (!alloc) return { ok: false, reason: 'TARGET_TOO_LOW' };
 
     const out = list.map((row) => Object.assign({}, row));
     adjustable.forEach((rowIndex, position) => {
-      out[rowIndex].points = alloc[position] / 100;
+      out[rowIndex].points = fromQuarters(alloc[position]);
     });
     return { ok: true, rows: out };
   }
@@ -218,21 +257,22 @@
     });
     if (!adjustable.length) return { ok: false, reason: 'NO_ADJUSTABLE' };
 
-    const minCents = toCents(MIN_POINTS);
-    const maxCents = toCents(MAX_POINTS);
-    // Locked values keep their exact score, so the adjustable cents are measured
-    // against the exact remainder instead of a rounded one.
-    const remaining = Math.round((total - fixedPoints) * 100);
-    if (remaining < minCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_LOW' };
-    if (remaining > maxCents * adjustable.length) return { ok: false, reason: 'TARGET_TOO_HIGH' };
+    const minUnits = 1;
+    const maxUnits = Math.round(MAX_POINTS / QUARTER);
+    // Locked values keep their exact score, so the adjustable quarters are
+    // measured against the exact remainder instead of a rounded one.
+    const remainingUnits = toQuarters(total - fixedPoints);
+    if (remainingUnits == null) return { ok: false, reason: 'TARGET_NOT_QUARTER' };
+    if (remainingUnits < minUnits * adjustable.length) return { ok: false, reason: 'TARGET_TOO_LOW' };
+    if (remainingUnits > maxUnits * adjustable.length) return { ok: false, reason: 'TARGET_TOO_HIGH' };
 
     const weights = adjustable.map((index) => Math.max(Number(weightOf(list[index])) || 0, 0.01));
-    const alloc = distribute(remaining, weights, minCents, maxCents);
+    const alloc = distribute(remainingUnits, weights, minUnits, maxUnits);
     if (!alloc) return { ok: false, reason: 'TARGET_TOO_LOW' };
 
     const out = list.map((row) => Object.assign({}, row));
     adjustable.forEach((index, position) => {
-      out[index].points = alloc[position] / 100;
+      out[index].points = fromQuarters(alloc[position]);
     });
     return { ok: true, rows: out, total: U.roundTo(total, 2), adjustable: adjustable.length, fixed: list.length - adjustable.length };
   }
@@ -331,7 +371,13 @@
     MIN_POINTS,
     MAX_POINTS,
     DEFAULT_TOTAL,
+    QUARTER,
+    QUARTER_MESSAGE,
     SCORE_STATES,
+    toQuarters,
+    fromQuarters,
+    isQuarter,
+    roundToQuarter,
     readScore,
     totalOf,
     evenSplit,

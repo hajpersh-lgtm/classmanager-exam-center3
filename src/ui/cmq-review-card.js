@@ -73,7 +73,18 @@
       if (indexes.length > 1) label = 'پاسخ‌های صحیح';
       indexes.forEach((index) => lines.push('گزینهٔ «' + optionLetter(index) + '» — ' + options[index]));
     } else if (type === 'tf') {
-      if (q.correct === true) lines.push('درست');
+      // A grouped true/false question states its answer statement by statement;
+      // a legacy one keeps its single boolean.
+      const statements = Array.isArray(q.statements) ? q.statements.filter((row) => row && row.text) : [];
+      if (statements.length) {
+        label = 'پاسخ گزاره‌ها';
+        statements.forEach((row, index) => {
+          const answer = row.correct === true ? 'درست' : row.correct === false ? 'نادرست' : null;
+          if (answer == null) state = 'missing';
+          lines.push(U.faNum(index + 1) + '. ' + row.text + ' — ' + (answer || 'نامشخص')
+            + ' (' + U.faNum(Number(row.points) || 0) + ' نمره)');
+        });
+      } else if (q.correct === true) lines.push('درست');
       else if (q.correct === false) lines.push('نادرست');
       else state = 'missing';
     } else if (type === 'short' || type === 'fill') {
@@ -269,7 +280,7 @@
    * Renders one review card.
    *
    * options: draft, index, total, locked, excluded, approved, autoGradeOnly,
-   *          answerConfirmed, gradeOptions (array), onSave(patch),
+   *          answerConfirmed, unsaved, gradeOptions (array), onSave(patch),
    *          onApprove(boolean), onConfirmAnswer(), onMove(delta),
    *          onExclude(boolean), onDirty()
    */
@@ -360,7 +371,10 @@
             q.chapter || q.topic ? D.badge(String(q.chapter || q.topic), 'gray') : null,
             D.badge('بارم ' + (q.points == null ? '—' : U.faNum(q.points)), 'gray'),
             q.number ? D.badge('شماره ' + q.number, 'gray') : null,
-            teacherChip({ draft: q, approved: opts.approved, excluded: opts.excluded })
+            teacherChip({ draft: q, approved: opts.approved, excluded: opts.excluded }),
+            // An edit that is not saved yet is shown as its own state: the
+            // draft on screen is not the question the server holds.
+            opts.unsaved ? D.badge('ذخیره‌نشده', 'orange') : null
           )
         )
       ),
@@ -448,6 +462,38 @@
     const caseSensitive = h('input', { type: 'checkbox', checked: q.caseSensitive === true });
     const tfCorrect = D.select([{ value: '', label: '— انتخاب نشده —' }, { value: 'true', label: 'درست' }, { value: 'false', label: 'نادرست' }],
       q.correct === true ? 'true' : q.correct === false ? 'false' : '');
+    // A grouped true/false question is edited statement by statement: each line
+    // is its text, its own درست/نادرست answer and its own mark.
+    const groupedStatements = Array.isArray(q.statements) && q.statements.length > 0;
+    const statements = D.textarea({
+      rows: Math.max(2, (q.statements || []).length),
+      value: (q.statements || []).map((row) => row.text + ' | '
+        + (row.correct === true ? 'درست' : row.correct === false ? 'نادرست' : '') + ' | '
+        + String(Number(row.points) || 0)).join('\n'),
+      placeholder: 'هر گزاره در یک خط: متن | درست یا نادرست | بارم'
+    });
+
+    function statementLines(text) {
+      return String(text || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line, index) => {
+          const parts = line.split('|').map((part) => part.trim());
+          const answer = U.toLatinDigits(parts[1] || '').toLowerCase();
+          const rawPoints = U.toLatinDigits(parts[2] || '').replace(/[،,]/g, '').replace(/٫/g, '.');
+          const points = Number(rawPoints);
+          const original = (q.statements || [])[index];
+          return {
+            // The statement id is kept by position, so a saved student answer and
+            // a stored grading row keep pointing at the same statement.
+            id: original && original.id ? original.id : undefined,
+            text: parts[0] || '',
+            correct: answer === 'درست' || answer === 'true' ? true : answer === 'نادرست' || answer === 'false' ? false : null,
+            points: Number.isFinite(points) ? points : null
+          };
+        });
+    }
     let correctIndexes = Array.isArray(q.correctIndexes) ? q.correctIndexes.slice() : [];
     const multiCorrectHost = h('div', { class: 'cmq-field-block' });
     const pairs = D.textarea({
@@ -514,7 +560,14 @@
         h('span', { text: 'مقایسه به بزرگی و کوچکی حروف حساس باشد.' })
       )
     );
-    const tfBlock = h('div', { class: 'cmq-field-block' }, D.field('پاسخ درست/نادرست', tfCorrect));
+    const tfBlock = h('div', { class: 'cmq-field-block' },
+      D.field('پاسخ درست/نادرست', tfCorrect,
+        groupedStatements ? 'برای سؤال گروهی، پاسخ هر گزاره در فهرست گزاره‌ها ثبت می‌شود.' : null),
+      groupedStatements
+        ? D.field('گزاره‌ها *', statements,
+            'هر گزاره در یک خط: متن | درست یا نادرست | بارم. مجموع بارم گزاره‌ها باید برابر بارم سؤال باشد.')
+        : null
+    );
     const matchingBlock = h('div', { class: 'cmq-field-block' },
       D.field('جفت‌های تطبیق', pairs, null, 'هر خط یک جفت: مورد ستون اول | پاسخ ستون دوم. حداقل دو جفت لازم است.'),
       h('label', { class: 'inline tiny', style: { gap: '6px', minHeight: '44px' } }, shuffle,
@@ -597,6 +650,74 @@
     fields.addEventListener('input', dirty);
     fields.addEventListener('change', dirty);
 
+    /**
+     * The answer fields this save really changes.
+     *
+     * Every answer control is pre-filled from the draft, so a field equal to the
+     * draft's own value is left out of the patch. `applyDraftPatch` reads an
+     * answer field in the patch as "the teacher rewrote this key": it moves the
+     * provenance to `teacher_confirmed` and clears the answer confirmation. An
+     * untouched key must not travel, or correcting a question's text would report
+     * a rewrite that never happened and demand a confirmation for an answer
+     * nobody changed.
+     */
+    function answerPatch(type) {
+      const out = {};
+      const typeChanged = type !== q.type;
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const statementsOf = (rows) =>
+        (rows || []).map((row) => [
+          String(row.text || ''),
+          row.correct === true ? true : row.correct === false ? false : null,
+          Number(row.points) || 0
+        ]);
+      if (type === 'mcq') {
+        const next = correct.value === '' ? null : Number(correct.value);
+        if (typeChanged || next !== (q.correct == null ? null : Number(q.correct))) out.correct = next;
+      } else if (type === 'multi') {
+        const next = correctIndexes.slice().sort();
+        const current = (Array.isArray(q.correctIndexes) ? q.correctIndexes : []).slice().sort();
+        if (typeChanged || !same(next, current)) out.correctIndexes = correctIndexes.slice();
+      } else if (type === 'tf') {
+        const rows = statementLines(statements.value);
+        if (rows.length) {
+          if (typeChanged || !same(statementsOf(rows), statementsOf(q.statements))) out.statements = rows;
+        } else if (groupedStatements) {
+          // Clearing every statement turns the question back into the legacy
+          // single-answer form, so the boolean control is what gets saved.
+          out.statements = [];
+        } else {
+          const next = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
+          const current = q.correct === true ? true : q.correct === false ? false : null;
+          if (typeChanged || next !== current) out.correct = next;
+        }
+      } else if (type === 'matching') {
+        const next = pairLines(pairs.value);
+        const current = (Array.isArray(q.pairs) ? q.pairs : []).map((row) => [String(row.left || ''), String(row.right || '')]);
+        if (typeChanged || !same(next.map((row) => [row.left, row.right]), current)) out.pairs = next;
+        if (typeChanged || shuffle.checked !== (q.shuffleRight === true)) out.shuffleRight = shuffle.checked;
+      } else if (type === 'numeric') {
+        const next = numericAnswer.value === '' ? null : Number(numericAnswer.value);
+        const current = q.numericAnswer == null || q.numericAnswer === '' ? null : Number(q.numericAnswer);
+        if (typeChanged || next !== current) out.numericAnswer = next;
+        const tolerance = Number(tolerance.value) || 0;
+        if (typeChanged || tolerance !== (Number(q.tolerance) || 0)) out.tolerance = tolerance;
+      } else if (type === 'short' || type === 'fill') {
+        const next = optionLines(accepted.value);
+        const current = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).map((row) => String(row));
+        if (typeChanged || !same(next, current)) out.acceptedAnswers = next;
+        if (typeChanged || caseSensitive.checked !== (q.caseSensitive === true)) out.caseSensitive = caseSensitive.checked;
+      } else if (type === 'essay' && typeChanged) {
+        // Converting to a descriptive question drops the key it had.
+        out.correct = null;
+        out.correctIndexes = [];
+        out.pairs = [];
+        out.numericAnswer = null;
+        out.acceptedAnswers = [];
+      }
+      return out;
+    }
+
     function buildPatch() {
       const type = typeSelect.value;
       const patch = {
@@ -613,31 +734,9 @@
         formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())
       };
       if (grade) patch.grade = grade.value;
-      if (type === 'mcq') {
-        patch.options = optionLines(optionsArea.value);
-        patch.correct = correct.value === '' ? null : Number(correct.value);
-      } else if (type === 'multi') {
-        patch.options = optionLines(optionsArea.value);
-        patch.correctIndexes = correctIndexes.slice();
-      } else if (type === 'tf') {
-        patch.correct = tfCorrect.value === '' ? null : tfCorrect.value === 'true';
-      } else if (type === 'matching') {
-        patch.pairs = pairLines(pairs.value);
-        patch.shuffleRight = shuffle.checked;
-      } else if (type === 'numeric') {
-        patch.numericAnswer = numericAnswer.value === '' ? null : Number(numericAnswer.value);
-        patch.tolerance = Number(tolerance.value) || 0;
-      } else if (type === 'short' || type === 'fill') {
-        patch.acceptedAnswers = optionLines(accepted.value);
-        patch.caseSensitive = caseSensitive.checked;
-      } else if (type === 'essay') {
-        patch.options = [];
-        patch.correct = null;
-        patch.correctIndexes = [];
-        patch.pairs = [];
-        patch.numericAnswer = null;
-        patch.acceptedAnswers = [];
-      }
+      if (type === 'mcq' || type === 'multi') patch.options = optionLines(optionsArea.value);
+      if (type === 'essay' && type !== q.type) patch.options = [];
+      Object.assign(patch, answerPatch(type));
       return patch;
     }
 

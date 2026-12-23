@@ -65,6 +65,12 @@
   const VIEWS = NAV_GROUPS.reduce((all, group) => all.concat(group.items), []);
   const PRIMARY_MOBILE = ['overview', 'exams', 'assignments', 'grading'];
   const COLLAPSE_KEY = 'cmec_server_nav_collapsed';
+  /**
+   * The longest teacher note the API stores. The dialog refuses a longer note
+   * with its own message instead of letting the server drop it, so nothing the
+   * teacher wrote disappears without being said.
+   */
+  const FEEDBACK_MAX_LENGTH = 2000;
   const DRAWER_ID = 'server-nav-drawer';
   const shellState = { drawerTrigger: null };
 
@@ -98,8 +104,43 @@
     return '/workspaces/' + workspaceId() + (suffix || '');
   }
 
-  function refresh(view) {
-    return ctx().renderTeacher(view || state().view);
+  /**
+   * A screen that holds unsaved edits registers itself here, so leaving it — for
+   * another panel, a reload or a closed tab — asks first instead of dropping the
+   * work silently. `dirtyCount` is read at the moment of leaving, so the guard
+   * can never go stale.
+   */
+  let leaveGuard = null;
+
+  async function refresh(view) {
+    const target = view || state().view;
+    if (leaveGuard) {
+      const count = leaveGuard.dirtyCount();
+      if (count > 0) {
+        const ok = await D.confirmDialog({
+          title: 'تغییرات ذخیره‌نشده',
+          message: U.faNum(count) + ' سؤال تغییر ذخیره‌نشده دارد.',
+          detail: 'با خروج، این تغییرات از دست می‌رود. برای نگه‌داشتن آن‌ها ابتدا «ذخیره و بستن» را بزنید.',
+          danger: true,
+          confirmText: 'خروج بدون ذخیره'
+        });
+        if (!ok) return;
+      }
+      leaveGuard = null;
+    }
+    return ctx().renderTeacher(target);
+  }
+
+  // A reload or a closed tab is not a screen change the app can intercept, so
+  // the browser itself asks while unsaved edits are open.
+  if (root.addEventListener) {
+    root.addEventListener('beforeunload', (event) => {
+      if (!leaveGuard || leaveGuard.dirtyCount() === 0) return;
+      event.preventDefault();
+      // Some browsers need returnValue set to show their own prompt.
+      event.returnValue = '';
+      return '';
+    });
   }
 
   /** Page size of every server-paged teacher list. */
@@ -2694,23 +2735,18 @@
       icon: 'exam',
       onclick: (event) => startDirectExam(event.currentTarget)
     });
+    // Leaving the review goes through `refresh`, which asks about unsaved edits
+    // itself; the button only names the destination.
     const backButton = D.button('بازگشت', {
       variant: 'ghost',
       icon: 'arrowRight',
-      onclick: async () => {
-        if (dirty.size) {
-          const ok = await D.confirmDialog({
-            title: 'تغییرات ذخیره‌نشده',
-            message: U.faNum(dirty.size) + ' سؤال تغییر ذخیره‌نشده دارد.',
-            detail: 'با بازگشت، این تغییرات از دست می‌رود. برای نگه‌داشتن آن‌ها ابتدا «ذخیره تغییرات» را بزنید.',
-            danger: true,
-            confirmText: 'بازگشت بدون ذخیره'
-          });
-          if (!ok) return;
-        }
-        refresh('import');
-      }
+      onclick: () => refresh('import')
     });
+
+    // While this screen holds unsaved edits, any exit asks first. The guard is
+    // dropped as soon as the screen is replaced, so it never blocks another
+    // screen or another review session.
+    leaveGuard = { dirtyCount: () => dirty.size };
 
     function itemByKey(key) {
       return session.items.find((row) => row.key === key);
@@ -2736,7 +2772,8 @@
         D.badge(U.faNum(counts.incomplete) + ' نیازمند تکمیل', counts.incomplete ? 'orange' : 'gray'),
         D.badge(U.faNum(counts.approved) + ' تأییدشده', counts.approved ? 'green' : 'gray'),
         D.badge(U.faNum(counts.excluded) + ' کنارگذاشته', 'gray'),
-        counts.imported ? D.badge(U.faNum(counts.imported) + ' منتقل‌شده', 'violet') : null
+        counts.imported ? D.badge(U.faNum(counts.imported) + ' منتقل‌شده', 'violet') : null,
+        dirty.size ? D.badge(U.faNum(dirty.size) + ' ذخیره‌نشده', 'orange') : null
       ]);
       progressHost.textContent = counts.total
         ? 'پیشرفت بازبینی: ' + U.faNum(counts.approved + counts.excluded + counts.imported) + ' از ' + U.faNum(counts.total) +
@@ -2771,14 +2808,37 @@
         // A key the teacher rewrote is confirmed through its own action, and the
         // card shows whether that confirmation is already on record.
         answerConfirmed: item.draft && item.draft.answerConfirmed === true,
+        // A card with an edit that is not saved yet says so, so a draft is never
+        // mistaken for the question the server holds.
+        unsaved: dirty.has(item.key),
         gradeOptions: S.GRADES,
-        onDirty: () => dirty.add(item.key),
+        onDirty: () => markDirty(item),
         onSave: (patch) => saveItem(item, patch),
         onConfirmAnswer: () => confirmAnswerItem(item),
         onApprove: (approved) => (approved ? approveItem(item) : revokeItem(item)),
         onExclude: (excluded) => excludeItem(item, excluded),
         onMove: (delta) => moveItem(item, delta)
       });
+    }
+
+    /**
+     * Marks one card as holding unsaved edits.
+     *
+     * The badge is added to the card already on screen instead of rebuilding it,
+     * so the field the teacher is typing in keeps its focus; a rebuilt card
+     * carries the same badge through its `unsaved` option.
+     */
+    function markDirty(item) {
+      if (dirty.has(item.key)) return;
+      dirty.add(item.key);
+      const node = cardByKey.get(item.key);
+      const chips = node && node.querySelector('.cmq-compact-chips');
+      if (chips && !chips.querySelector('.cmq-unsaved')) {
+        const badge = D.badge('ذخیره‌نشده', 'orange');
+        badge.classList.add('cmq-unsaved');
+        chips.appendChild(badge);
+      }
+      updateSummary();
     }
 
     function refreshCard(item) {
@@ -2868,6 +2928,25 @@
       if (node && node.scrollIntoView) node.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
 
+    /**
+     * Re-reads this session's approvals from the server and reconciles the
+     * session with them.
+     *
+     * After a save or a withdrawal the screen must not trust its own memory:
+     * the approval list and the content hash the import will check are the
+     * server's facts, so they are read back and the cards that changed are
+     * repainted.
+     */
+    async function refreshServerApprovals() {
+      const state = await client().get(wsPath('/cmq-reviews/' + review.id));
+      const result = CM.CMQReview.reconcile(session, state.approvals || []);
+      result.changed.forEach((key) => {
+        const item = itemByKey(key);
+        if (item) refreshCard(item);
+      });
+      return result;
+    }
+
     async function revokeItem(item) {
       try {
         await client().del(wsPath('/cmq-reviews/' + review.id + '/approvals/' + encodeURIComponent(item.key)));
@@ -2876,6 +2955,12 @@
         return;
       }
       CM.CMQReview.revoke(session, item.key);
+      // The approval is the server's record; it is read back, not assumed.
+      try {
+        await refreshServerApprovals();
+      } catch (error) {
+        D.toast('وضعیت تأیید از سرور خوانده نشد: ' + (error.message || ''), 'error');
+      }
       D.toast('تأیید سؤال لغو شد.', 'success');
       refreshCard(item);
     }
@@ -2893,6 +2978,13 @@
         } catch (error) {
           D.toast('تأیید قبلی لغو نشد: ' + (error.message || ''), 'error');
         }
+      }
+      // The approval state and the content hash the import will check are the
+      // server's facts; the screen reads them back after the save.
+      try {
+        await refreshServerApprovals();
+      } catch (error) {
+        D.toast('وضعیت تأیید از سرور خوانده نشد: ' + (error.message || ''), 'error');
       }
       D.toast(
         wasApproved ? 'تغییرات ذخیره شد؛ این سؤال برای انتقال باید دوباره تأیید شود.' : 'تغییرات سؤال ذخیره شد.',
@@ -3064,7 +3156,7 @@
         if (question.type === 'multi' && Array.isArray(question.correctIndexes)) {
           return question.correctIndexes.map((i) => String((question.options || [])[i] || '')).join('، ');
         }
-        if (question.type === 'tf') return question.correct === true ? 'درست' : question.correct === false ? 'نادرست' : '';
+        if (question.type === 'tf') return CM.schema.tfAnswerSummary(question);
         if (question.type === 'numeric') return question.numericAnswer == null ? '' : String(question.numericAnswer);
         if (Array.isArray(question.acceptedAnswers)) return question.acceptedAnswers.join('، ');
         if (Array.isArray(question.pairs)) return question.pairs.map((pair) => pair.left + ' → ' + pair.right).join('، ');
@@ -3655,7 +3747,7 @@
 
   function answerKeyText(key) {
     if (!key || !key.type) return '—';
-    if (key.type === 'tf') return key.correct === true || key.correct === 'true' ? 'درست' : 'نادرست';
+    if (key.type === 'tf') return CM.schema.tfAnswerSummary(key) || '—';
     if (key.type === 'mcq') return key.options && typeof key.correct === 'number' ? key.options[key.correct] : String(key.correct);
     if (key.type === 'multi') return (key.correctIndexes || []).map((index) => (key.options || [])[index]).join(' / ') || '—';
     if (key.type === 'numeric') return U.faNum(key.numericAnswer) + (key.tolerance ? ' ± ' + U.faNum(key.tolerance) : '');
@@ -4100,7 +4192,17 @@
 
     async function openSubmission(attemptId) {
       const submission = await client().get('/submissions/' + attemptId);
+      // Every question is adjustable — an automatically graded one included —
+      // and a grouped true/false question is adjusted statement by statement.
       const scoreInputs = [];
+      const statementInputs = [];
+      // The teacher's own note travels with the released result, so it is
+      // written once for the whole sheet, never per question.
+      const feedback = D.textarea({
+        rows: 3,
+        value: (submission.questions || []).map((row) => row.feedback).find((value) => value) || '',
+        placeholder: 'بازخورد برای دانش‌آموز (اختیاری)…'
+      });
       const m = D.modal({ title: 'تصحیح ' + submission.studentName, subtitle: submission.examTitle, wide: true });
       (submission.questions || []).forEach((question, index) => {
         // The server sends the wording the student saw (option text, درست/نادرست,
@@ -4111,16 +4213,39 @@
             : typeof question.answer === 'string'
               ? question.answer
               : JSON.stringify(question.answer == null ? '' : question.answer);
-        const score = question.requiresManual
-          ? D.input({
-              type: 'number',
-              min: '0',
-              max: String(question.points),
-              step: '0.25',
-              value: question.teacherScore == null ? '' : String(question.teacherScore)
-            })
-          : null;
-        if (score) scoreInputs.push({ index: index, input: score });
+        const statements = Array.isArray(question.statements) ? question.statements : [];
+        const autoMark = question.autoEarned != null ? question.autoEarned : question.earned;
+        let score = null;
+        if (!statements.length) {
+          score = D.input({
+            type: 'number',
+            min: '0',
+            max: String(question.points),
+            step: '0.25',
+            value: question.teacherScore == null ? '' : String(question.teacherScore),
+            placeholder: U.faNum(autoMark)
+          });
+          scoreInputs.push({ index: index, input: score });
+        }
+        const statementRows = statements.map((statement) => {
+          const input = D.input({
+            type: 'number',
+            min: '0',
+            max: String(statement.points),
+            step: '0.25',
+            value: statement.teacherScore == null ? '' : String(statement.teacherScore),
+            placeholder: U.faNum(statement.autoEarned != null ? statement.autoEarned : statement.earned)
+          });
+          statementInputs.push({ index: index, id: statement.id, input: input });
+          const given = statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : '—';
+          return h('div', { class: 'field-row' },
+            h('span', { text: statement.text }),
+            h('span', { class: 'inline' },
+              D.badge('پاسخ: ' + given, statement.isCorrect ? 'green' : 'red'),
+              D.badge(U.faNum(statement.points) + ' نمره', 'violet')),
+            input
+          );
+        });
         m.body.appendChild(
           h(
             'div',
@@ -4135,10 +4260,26 @@
             D.formulas(question),
             h('p', { class: 'muted', text: 'پاسخ دانش‌آموز: ' + (answerText || '—') }),
             h('p', { class: 'muted', text: 'کلید: ' + (question.correctAnswer || '—') }),
-            score ? D.field('نمره دستی (۰ تا ' + U.faNum(question.points) + ')', score) : h('p', { text: 'نمره خودکار: ' + U.faNum(question.earned) })
+            statements.length
+              ? h('div', {},
+                  h('p', { class: 'muted', text: 'این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمره خودکار: ' + U.faNum(autoMark) }),
+                  statementRows)
+              : D.field('نمره (۰ تا ' + U.faNum(question.points) + ')', score,
+                  'نمره خودکار: ' + U.faNum(autoMark) + ' — هر مقدار مضربی از ۰٫۲۵ باشد.')
           )
         );
       });
+      // The note is saved with the marks and reaches the student only with the
+      // released result, never before the teacher publishes it.
+      m.body.appendChild(
+        D.field(
+          'بازخورد برای دانش‌آموز',
+          feedback,
+          'این متن همراه نتیجه، پس از انتشار، به دانش‌آموز نشان داده می‌شود؛ حداکثر ' +
+            U.faNum(FEEDBACK_MAX_LENGTH) +
+            ' نویسه.'
+        )
+      );
       m.footer.appendChild(
         D.button('ذخیره نمره‌ها', {
           variant: 'secondary',
@@ -4148,7 +4289,25 @@
               scoreInputs.forEach((entry) => {
                 scores[entry.index] = entry.input.value === '' ? null : Number(entry.input.value);
               });
-              await client().patch('/submissions/' + attemptId + '/grade', { scores: scores });
+              // A grouped true/false question is saved as one statement map, so
+              // the server recomputes its mark from the statements themselves.
+              statementInputs.forEach((entry) => {
+                const bucket = scores[entry.index] && typeof scores[entry.index] === 'object'
+                  ? scores[entry.index]
+                  : { statements: {} };
+                bucket.statements[entry.id] = entry.input.value === '' ? '' : Number(entry.input.value);
+                scores[entry.index] = bucket;
+              });
+              // The note is refused here as well as by the API: a value the
+              // server would reject is reported in Persian, never cut short.
+              if (feedback.value.length > FEEDBACK_MAX_LENGTH) {
+                D.toast(
+                  'بازخورد حداکثر ' + U.faNum(FEEDBACK_MAX_LENGTH) + ' نویسه می‌تواند باشد؛ متن بلندتر پذیرفته نمی‌شود.',
+                  'error'
+                );
+                return;
+              }
+              await client().patch('/submissions/' + attemptId + '/grade', { scores: scores, feedback: feedback.value });
               D.toast('نمره‌ها ذخیره شد.', 'success');
               m.close();
               load();

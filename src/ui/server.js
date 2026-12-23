@@ -818,7 +818,38 @@
       D.statCard('نمره', U.faNum(result.result.score) + ' از ' + U.faNum(result.result.total)),
       D.statCard('درصد', U.faNum(result.result.percentage) + '٪')
     ));
-    (result.result.answers || []).forEach((answer, index) => {
+    const answers = result.result.answers || [];
+    // A note written for the whole sheet (the teacher's feedback box) is the
+    // same on every answer, so it is shown once above the questions; a note
+    // that belongs to one answer stays beside that answer.
+    const notes = answers.map((answer) => String(answer.feedback || ''));
+    const sheetNote = notes.length && notes.every((note) => note && note === notes[0]) ? notes[0] : '';
+    if (sheetNote) modal.body.appendChild(h('p', { class: 'muted', text: 'نظر معلم: ' + sheetNote }));
+    // A grouped true/false question is shown statement by statement: what the
+    // student said about each statement, whether it was right, and the mark it
+    // earned on its own, so the question's total is readable from its parts.
+    const statementBlock = (answer) => {
+      const statements = Array.isArray(answer.statements) ? answer.statements : [];
+      if (!statements.length) return null;
+      const box = h('div', { class: 'result-statements' });
+      statements.forEach((statement, sIndex) => {
+        const given = statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : 'بدون پاسخ';
+        const verdict = statement.isCorrect === true ? 'درست' : statement.isCorrect === false ? 'نادرست' : 'بدون داوری';
+        box.appendChild(h('div', { class: 'result-statement' },
+          h('p', { text: U.faNum(sIndex + 1) + '. ' + (statement.text || '') }),
+          h('div', { class: 'inline' },
+            D.badge('پاسخ شما: ' + given, statement.answer == null ? 'gray' : 'violet'),
+            D.badge('وضعیت: ' + verdict, statement.isCorrect ? 'green' : 'red'),
+            D.badge(
+              'نمره: ' + U.faNum(statement.earned) + ' از ' + U.faNum(statement.points),
+              Number(statement.earned) > 0 ? 'green' : 'red'
+            )
+          )
+        ));
+      });
+      return box;
+    };
+    answers.forEach((answer, index) => {
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
@@ -833,7 +864,11 @@
                 ? answer.answer
                 : JSON.stringify(answer.answer == null ? '' : answer.answer))
         }),
+        statementBlock(answer),
         answer.correctAnswer ? h('p', { class: 'muted', text: 'پاسخ صحیح: ' + answer.correctAnswer }) : null,
+        // A note that belongs to this answer alone (an adjusted question) stays
+        // with it; the note written for the whole sheet was already shown above.
+        answer.feedback && answer.feedback !== sheetNote ? h('p', { class: 'muted', text: 'نظر معلم: ' + answer.feedback }) : null,
         answer.explanation ? h('p', { class: 'muted', text: 'توضیح: ' + answer.explanation }) : null
       ));
     });
@@ -954,7 +989,39 @@
       const questionAssets = D.assetGallery(question.assets, { alt: 'تصویر سؤال' });
       if (questionAssets) body.appendChild(questionAssets);
 
-      if (question.type === 'mcq' || question.type === 'tf') {
+      // A grouped true/false question is answered statement by statement: each
+      // statement keeps its own درست/نادرست choice, and the saved answer maps
+      // every statement id to the boolean the student chose.
+      const statements = question.type === 'tf' && Array.isArray(question.statements) ? question.statements : [];
+      if (statements.length) {
+        const saved = answers[question.id];
+        const savedMap = saved && typeof saved === 'object' && !Array.isArray(saved)
+          ? (saved.statements && typeof saved.statements === 'object' && !Array.isArray(saved.statements) ? saved.statements : saved)
+          : {};
+        statements.forEach((statement) => {
+          const row = h('div', { class: 'field-row' },
+            h('span', { text: statement.text }),
+            h('div', { class: 'inline' }, [true, false].map((value) => {
+              const input = h('input', {
+                type: 'radio',
+                name: 'q-' + question.id + '-' + statement.id,
+                checked: savedMap[statement.id] === value,
+                onchange: () => {
+                  const live = answers[question.id];
+                  const currentMap = live && typeof live === 'object' && !Array.isArray(live)
+                    ? (live.statements && typeof live.statements === 'object' && !Array.isArray(live.statements) ? live.statements : live)
+                    : {};
+                  const next = Object.assign({}, currentMap);
+                  next[statement.id] = value;
+                  save(question.id, { statements: next });
+                }
+              });
+              return h('label', { class: 'check' }, input, h('span', { text: value ? 'درست' : 'نادرست' }));
+            }))
+          );
+          body.appendChild(row);
+        });
+      } else if (question.type === 'mcq' || question.type === 'tf') {
         const options = question.type === 'tf' ? ['درست', 'نادرست'] : question.options;
         options.forEach((option, index) => {
           const value = question.type === 'tf' ? index === 0 : index;

@@ -15,7 +15,12 @@
     if (typeof value === 'number') return Number.isFinite(value);
     if (Array.isArray(value)) return value.length > 0;
     if (typeof value === 'object') {
-      return Object.keys(value).some((key) => value[key] != null && String(value[key]).trim() !== '');
+      // A grouped true/false answer is a statement map: an empty map, or one
+      // holding only blanks, is an unanswered question.
+      const nested = value.statements && typeof value.statements === 'object' && !Array.isArray(value.statements)
+        ? value.statements
+        : value;
+      return Object.keys(nested).some((key) => nested[key] != null && String(nested[key]).trim() !== '');
     }
     return false;
   }
@@ -66,6 +71,60 @@
   }
 
   /**
+   * A true/false answer the student gave for one statement: `true`, `false` or
+   * null when the statement was left blank.
+   */
+  function statementValue(value) {
+    if (value === true || value === 'true' || value === 'درست') return true;
+    if (value === false || value === 'false' || value === 'نادرست') return false;
+    return null;
+  }
+
+  /**
+   * Grouped true/false: every statement is answered, scored and reported on its
+   * own, and the question earns the sum of its statements' marks. A statement
+   * the student left blank earns nothing but never removes another statement's
+   * credit, so partial knowledge is scored honestly.
+   */
+  function gradeStatements(question, answer) {
+    const statements = (Array.isArray(question.statements) ? question.statements : [])
+      .filter((statement) => statement && statement.id);
+    if (!statements.length) return null;
+    const source = answer && typeof answer === 'object' && !Array.isArray(answer) ? answer : {};
+    const map = source.statements && typeof source.statements === 'object' && !Array.isArray(source.statements)
+      ? source.statements
+      : source;
+    let earned = 0;
+    let answered = 0;
+    let allCorrect = true;
+    const rows = statements.map((statement) => {
+      const points = Number(statement.points) || 0;
+      const given = statementValue(map[statement.id]);
+      const ok = given != null && (statement.correct === true) === given;
+      if (given != null) answered += 1;
+      if (!ok) allCorrect = false;
+      const statementEarned = ok ? points : 0;
+      earned += statementEarned;
+      return {
+        id: statement.id,
+        points: U.roundTo(points, 2),
+        answer: given,
+        isCorrect: ok,
+        earned: U.roundTo(statementEarned, 2)
+      };
+    });
+    return {
+      auto: true,
+      isCorrect: allCorrect && answered > 0,
+      // Every statement mark is a whole quarter, so their sum is one too; the
+      // rounding here only protects a legacy snapshot with a stray decimal.
+      earned: Math.min(U.roundTo(Number(question.points) || 0, 2), U.roundTo(CM.scoring.roundToQuarter(earned), 2)),
+      requiresManual: false,
+      statements: rows
+    };
+  }
+
+  /**
    * Grades one answer. Returns:
    *   { auto:boolean, isCorrect:boolean|null, earned:number, requiresManual:boolean }
    */
@@ -74,6 +133,10 @@
     const points = Number(question.points) || 0;
     if (question.type === 'essay') {
       return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
+    }
+    if (question.type === 'tf') {
+      const grouped = gradeStatements(question, answer);
+      if (grouped) return grouped;
     }
     if (!isAnswered(answer)) {
       return { auto: true, isCorrect: false, earned: 0, requiresManual: false };
@@ -111,7 +174,9 @@
         // of the row, so a guess that echoes it back never scores.
         if (given[pair.id] === S.matchingRightId(pair)) correctPairs += 1;
       });
-      const earned = U.roundTo((points * correctPairs) / pairs.length, 2);
+      // Proportional credit is rounded to the smallest permitted increment so
+      // every stored mark is a quarter value.
+      const earned = CM.scoring.roundToQuarter((points * correctPairs) / pairs.length);
       return {
         auto: true,
         isCorrect: correctPairs === pairs.length,
@@ -157,10 +222,16 @@
         points: U.roundTo(Number(q.points) || 0, 2),
         answer: answer === undefined || answer === null ? '' : answer,
         isCorrect: result.isCorrect,
+        // `earned` is the mark the attempt currently carries; `autoEarned` is
+        // what the automatic grader produced and is never overwritten, so a
+        // teacher adjustment can always be told apart from the machine's mark.
         earned: result.earned,
+        autoEarned: result.earned,
         teacherScore: null,
         feedback: '',
         requiresManual: result.requiresManual,
+        // Grouped true/false: the per-statement result the teacher reviews.
+        statements: result.statements || null,
         order: index
       };
     });
@@ -187,36 +258,89 @@
   }
 
   /**
-   * Applies teacher scores atomically: every provided score is validated before
-   * any value is changed. Returns a new answers array.
+   * Applies teacher score adjustments atomically: every provided score is
+   * validated before any value is changed. Returns a new answers array.
+   *
+   * Any question may be adjusted — an automatically graded one included — as
+   * long as the value is a whole quarter between zero and the question's own
+   * mark. The automatic mark stays on `autoEarned`; `teacherScore` holds the
+   * adjustment and `earned` (the mark the attempt totals) follows it, so the
+   * original and the adjusted score are always both readable. A grouped
+   * true/false question accepts a per-statement map and recomputes its own mark
+   * from the statements the teacher adjusted.
    */
-  function applyManualScores(answers, scores, feedback) {
+  function applyManualScores(answers, scores, feedback, options) {
+    const opts = options || {};
     const list = (answers || []).map((a) => Object.assign({}, a));
-    const byIndex = new Map();
-    list.forEach((a, i) => byIndex.set(String(i), a));
     const map = scores || {};
-    Object.keys(map).forEach((key) => {
-      const answer = byIndex.get(String(key));
-      if (!answer) return;
-      if (answer.type !== 'essay' && answer.requiresManual !== true) return;
-      const raw = map[key];
-      if (raw === '' || raw == null) {
-        answer.teacherScore = null;
-        answer.earned = 0;
-        return;
-      }
+    const at = opts.at || U.nowIso();
+    const by = opts.by || null;
+    const label = (answer) => String(answer.questionText || '').slice(0, 40);
+
+    function readValue(raw, max, what) {
       const value = Number(raw);
       if (!Number.isFinite(value)) {
-        U.fail('INVALID_SCORE', 'نمره واردشده برای سؤال «' + answer.questionText.slice(0, 40) + '» عددی نیست.');
+        U.fail('INVALID_SCORE', 'نمره واردشده برای ' + what + ' عددی نیست.');
       }
-      if (value < 0 || value > Number(answer.points)) {
-        U.fail(
-          'INVALID_SCORE',
-          'نمره سؤال «' + answer.questionText.slice(0, 40) + '» باید بین صفر و ' + U.faNum(answer.points) + ' باشد.'
-        );
+      if (value < 0 || value > max + 1e-9) {
+        U.fail('INVALID_SCORE', 'نمره ' + what + ' باید بین صفر و ' + U.faNum(max) + ' باشد.');
       }
-      answer.teacherScore = U.roundTo(value, 2);
-      answer.earned = answer.teacherScore;
+      if (!CM.scoring.isQuarter(value)) {
+        U.fail('INVALID_SCORE', CM.scoring.QUARTER_MESSAGE + ' (' + what + ')');
+      }
+      return value;
+    }
+
+    Object.keys(map).forEach((key) => {
+      const answer = list[Number(key)];
+      if (!answer) return;
+      const raw = map[key];
+      const statements = Array.isArray(answer.statements) ? answer.statements : [];
+      const isStatementMap = raw && typeof raw === 'object' && !Array.isArray(raw);
+
+      if (statements.length && (isStatementMap || raw === '' || raw == null)) {
+        // A grouped question is adjusted statement by statement; its own mark
+        // is the sum of the statements the teacher left adjusted.
+        const wanted = isStatementMap ? (raw.statements && typeof raw.statements === 'object' ? raw.statements : raw) : {};
+        let adjusted = false;
+        answer.statements = statements.map((statement) => {
+          const row = Object.assign({}, statement);
+          if (!Object.prototype.hasOwnProperty.call(wanted, statement.id)) return row;
+          const value = wanted[statement.id];
+          if (value === '' || value == null) {
+            row.teacherScore = null;
+            row.earned = row.autoEarned != null ? row.autoEarned : row.earned;
+            return row;
+          }
+          const score = readValue(value, Number(statement.points) || 0, 'گزاره «' + label(answer) + '»');
+          if (row.autoEarned == null) row.autoEarned = Number(row.earned) || 0;
+          row.teacherScore = score;
+          row.earned = score;
+          adjusted = true;
+          return row;
+        });
+        const total = answer.statements.reduce((sum, row) => sum + (Number(row.earned) || 0), 0);
+        if (answer.autoEarned == null) answer.autoEarned = Number(answer.earned) || 0;
+        answer.earned = CM.scoring.roundToQuarter(total);
+        answer.teacherScore = adjusted ? answer.earned : null;
+        if (adjusted) {
+          answer.adjustedAt = at;
+          answer.adjustedBy = by;
+        }
+        return;
+      }
+
+      if (raw === '' || raw == null) {
+        answer.teacherScore = null;
+        answer.earned = answer.autoEarned != null ? answer.autoEarned : answer.earned;
+        return;
+      }
+      const value = readValue(raw, Number(answer.points) || 0, 'سؤال «' + label(answer) + '»');
+      if (answer.autoEarned == null) answer.autoEarned = Number(answer.earned) || 0;
+      answer.teacherScore = value;
+      answer.earned = value;
+      answer.adjustedAt = at;
+      answer.adjustedBy = by;
     });
     if (typeof feedback === 'string') {
       list.forEach((a) => {
@@ -229,6 +353,8 @@
   CM.grading = {
     isAnswered,
     parseNumericAnswer,
+    statementValue,
+    gradeStatements,
     gradeAnswer,
     gradeAttemptQuestions,
     summarizeAnswers,

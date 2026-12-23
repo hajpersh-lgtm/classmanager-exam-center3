@@ -295,6 +295,10 @@ test('teacher and student workflow — end to end over the running API', async (
     );
     assert.equal(again.duplicate, true, 'the second submit reports a duplicate');
     assert.equal(again.status, 'submitted', 'the attempt keeps the state the first submit gave it');
+    // The mark is the teacher's to publish: a repeated submit answers in the
+    // student's own shape and carries no score before the result is released.
+    assert.equal(again.submission.score, undefined, 'no score leaks on a duplicate submit');
+    assert.equal(again.submission.total, undefined, 'no total leaks on a duplicate submit');
     const rows = await context.db.query('SELECT count(*)::int AS n FROM grading_records WHERE attempt_id = $1', [
       attemptId
     ]);

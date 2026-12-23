@@ -2968,6 +2968,15 @@ input.runner-answer { min-height: 48px; }
 }
 .cmq-answer-line.is-empty { color: var(--orange); font-weight: 600; }
 .cmq-answer.is-manual .cmq-answer-line.is-empty { color: var(--violet); }
+
+/* A released grouped true/false answer: one row per statement, each with its
+   own answer, verdict and mark, under the question's own total. */
+.result-statements { display: grid; gap: 6px; margin-top: 8px; }
+.result-statement {
+  display: grid; gap: 4px; padding: 8px 10px; border-radius: var(--radius-sm);
+  background: var(--surface); border: 1px solid var(--line);
+}
+.result-statement p { margin: 0; }
 .cmq-answer-note { margin: 0; font-size: 10.5px; line-height: 1.8; color: var(--muted); }
 .cmq-compact-reason-box {
   display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;

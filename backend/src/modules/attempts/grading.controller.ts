@@ -38,6 +38,25 @@ export class GradingController {
     return this.service.grade(teacherId(principal), attemptId, body?.scores || {}, body?.feedback);
   }
 
+  /**
+   * One question's mark, adjusted on its own. Any question may be adjusted —
+   * an automatically graded one included — and a grouped true/false question
+   * takes a per-statement map. The whole-sheet route above stays the batch path.
+   */
+  @Patch('submissions/:attemptId/questions/:questionId/score')
+  adjustQuestion(
+    @CurrentPrincipal() principal: Principal,
+    @Param('attemptId') attemptId: string,
+    @Param('questionId') questionId: string,
+    @Body() body: any
+  ) {
+    return this.service.adjustQuestionScore(teacherId(principal), attemptId, questionId, {
+      score: body?.score,
+      statements: body?.statements,
+      feedback: body?.feedback
+    });
+  }
+
   @Post('submissions/:attemptId/finalize')
   finalize(@CurrentPrincipal() principal: Principal, @Param('attemptId') attemptId: string) {
     return this.service.finalize(teacherId(principal), attemptId);

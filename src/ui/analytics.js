@@ -320,6 +320,7 @@
             levelBadge(question.difficulty),
             question.ambiguous ? D.badge('احتمال ابهام', 'orange') : null,
             question.requiresManual ? D.badge('تصحیح دستی', 'gray') : null,
+            question.adjusted ? D.badge('اصلاح دستی: ' + U.faNum(question.adjusted), 'violet') : null,
             chips.length ? h('span', { class: 'small muted', text: chips.join(' · ') }) : h('span', { class: 'small muted', text: 'مبحث ثبت نشده' })
           )
         ),
@@ -336,6 +337,13 @@
         h('span', { text: 'میانگین نمره: ' + fa(question.averageEarned) + ' از ' + fa(question.points) }),
         question.discrimination == null ? null : h('span', { text: 'تمایز: ' + U.faNum(question.discrimination) })
       ),
+      // A grouped true/false question is reported statement by statement.
+      Array.isArray(question.statements) && question.statements.length
+        ? h('div', { class: 'analytics-wrong' },
+            h('span', { class: 'small muted', text: 'دقت گزاره‌ها: ' }),
+            h('span', { class: 'small', text: question.statements.map((row) => row.text + ' (' + pct(row.accuracy) + ')').join(' · ') })
+          )
+        : null,
       question.topWrong.length
         ? h('div', { class: 'analytics-wrong' },
             h('span', { class: 'small muted', text: 'گزینه‌های اشتباه پرتکرار: ' }),

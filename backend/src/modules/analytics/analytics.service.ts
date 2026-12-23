@@ -251,6 +251,11 @@ export class AnalyticsService {
         isCorrect: answer.isCorrect === true,
         requiresManual: answer.requiresManual === true,
         earned: Number(answer.earned) || 0,
+        // The machine's mark and any teacher adjustment stay readable beside the
+        // mark the sheet carries, and a grouped question lists its statements.
+        autoEarned: answer.autoEarned != null ? Number(answer.autoEarned) : null,
+        teacherScore: answer.teacherScore != null ? Number(answer.teacherScore) : null,
+        statements: Array.isArray(answer.statements) ? answer.statements : null,
         taxonomy: this.taxonomyOf(question)
       };
     });
@@ -400,16 +405,41 @@ export class AnalyticsService {
             incorrect: 0,
             requiresManual: false,
             earnedTotal: 0,
+            autoEarnedTotal: 0,
+            adjusted: 0,
+            // One row per statement of a grouped true/false question.
+            statements: new Map<string, any>(),
             rows: [],
             choices: [],
             cells: []
           });
         }
         const entry = byQuestion.get(key);
-        const answered = answer.answer !== undefined && answer.answer !== null && String(answer.answer).trim() !== '';
+        const answered = this.answerPresent(answer.answer);
         if (answered) entry.answered += 1;
         entry.requiresManual = entry.requiresManual || answer.requiresManual === true;
         entry.earnedTotal += Number(answer.earned) || 0;
+        entry.autoEarnedTotal += Number(answer.autoEarned != null ? answer.autoEarned : answer.earned) || 0;
+        if (answer.teacherScore != null) entry.adjusted += 1;
+        (Array.isArray(answer.statements) ? answer.statements : []).forEach((statement: any) => {
+          const statementId = String((statement && statement.id) || '');
+          if (!statementId) return;
+          if (!entry.statements.has(statementId)) {
+            entry.statements.set(statementId, {
+              id: statementId,
+              text: statement.text || '',
+              points: Number(statement.points) || 0,
+              answered: 0,
+              correct: 0,
+              incorrect: 0
+            });
+          }
+          const row = entry.statements.get(statementId);
+          const given = statement.answer === true || statement.answer === false;
+          if (given) row.answered += 1;
+          if (statement.isCorrect === true) row.correct += 1;
+          else if (given) row.incorrect += 1;
+        });
         entry.cells.push({
           studentId: attempt.studentId,
           answered: answered,
@@ -449,6 +479,15 @@ export class AnalyticsService {
           requiresManual: entry.requiresManual,
           accuracy: accuracy,
           averageEarned: attempts.length ? U.roundTo(entry.earnedTotal / attempts.length, 2) : null,
+          // The machine's own average and how many sheets the teacher adjusted,
+          // so a grouped (or any adjusted) question shows both marks.
+          averageAutoEarned: attempts.length ? U.roundTo(entry.autoEarnedTotal / attempts.length, 2) : null,
+          adjusted: entry.adjusted,
+          statements: Array.from((entry.statements as Map<string, any>).values()).map((row: any) =>
+            Object.assign(row, {
+              accuracy: row.answered > 0 ? U.roundTo((row.correct / row.answered) * 100, 1) : null
+            })
+          ),
           difficulty: A.difficultyOf(accuracy, autoGraded),
           discrimination: A.discrimination(entry.rows),
           options: options,
@@ -497,6 +536,9 @@ export class AnalyticsService {
       labels = (question.options || []).map(String);
       correctIndexes = question.type === 'mcq' ? [Number(question.correct)] : (question.correctIndexes || []).map(Number);
     } else if (question.type === 'tf') {
+      // A grouped true/false question has no single answer to distribute: each
+      // statement is reported on its own instead.
+      if (this.isGroupedTf(question)) return [];
       labels = ['درست', 'نادرست'];
       correctIndexes = [question.correct ? 0 : 1];
     } else {
@@ -524,10 +566,34 @@ export class AnalyticsService {
       return Array.isArray(answer) ? answer.map(Number).filter((value) => Number.isInteger(value)) : null;
     }
     if (question.type === 'tf') {
+      // A grouped answer is a statement map, not one درست/نادرست choice.
+      if (this.isGroupedTf(question)) return null;
       const value = answer === true || answer === 'true';
       return [value ? 0 : 1];
     }
     return null;
+  }
+
+  /** True when a true/false question is the grouped (statement-by-statement) form. */
+  private isGroupedTf(question: SnapshotQuestion | null): boolean {
+    return !!question && Array.isArray(question.statements) && question.statements.some((row: any) => row && row.id);
+  }
+
+  /**
+   * Whether a stored answer carries a real choice. A grouped true/false answer is
+   * a statement map, so an empty map is unanswered rather than answered.
+   */
+  private answerPresent(value: unknown): boolean {
+    if (value === undefined || value === null || value === '') return false;
+    if (typeof value === 'object' && !Array.isArray(value)) {
+      const nested = (value as any).statements;
+      const map = nested && typeof nested === 'object' && !Array.isArray(nested) ? nested : value;
+      return Object.keys(map as Record<string, unknown>).some((key) => {
+        const given = (map as Record<string, unknown>)[key];
+        return given != null && String(given).trim() !== '';
+      });
+    }
+    return String(value).trim() !== '';
   }
 
   private taxonomyOf(question: SnapshotQuestion | null) {

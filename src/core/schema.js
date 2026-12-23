@@ -38,12 +38,12 @@
   };
 
   const QUESTION_TYPES = {
-    mcq: { label: 'تک‌گزینه‌ای', auto: true },
-    multi: { label: 'چندگزینه‌ای (چند پاسخ)', auto: true },
-    tf: { label: 'درست / نادرست', auto: true },
+    mcq: { label: 'چهارگزینه‌ای (تک‌پاسخ)', auto: true },
+    multi: { label: 'چندگزینه‌ای (چندپاسخ)', auto: true },
+    tf: { label: 'درست و نادرست', auto: true },
     essay: { label: 'تشریحی', auto: false },
-    fill: { label: 'جای خالی', auto: true },
-    matching: { label: 'تطبیق / جفت‌سازی', auto: true },
+    fill: { label: 'جای‌خالی', auto: true },
+    matching: { label: 'جورکردنی', auto: true },
     numeric: { label: 'پاسخ عددی', auto: true },
     short: { label: 'پاسخ کوتاه', auto: true }
   };
@@ -303,6 +303,72 @@
   }
 
   /**
+   * A grouped true/false question is a list of statements, each with its own
+   * text, its own true/false answer and its own mark (CMQ 3.0). The statement
+   * ids are stable: a student's answer map and the grading snapshot refer to
+   * them, never to display order, so a statement can never be lost between
+   * import, delivery and grading.
+   *
+   * A statement list whose marks are all missing shares the question's mark in
+   * quarter steps; a partly scored list keeps the missing marks visible so the
+   * structural check can refuse it instead of inventing numbers.
+   */
+  function normalizeStatements(input, options) {
+    const list = Array.isArray(input) ? input : [];
+    const opts = options || {};
+    const total = Number(opts.points);
+    const seen = new Set();
+    const rows = list.map((raw) => {
+      const row = raw && typeof raw === 'object' ? raw : {};
+      let id = U.safeId(row.id);
+      if (!id || seen.has(id)) id = newId('stmt');
+      seen.add(id);
+      const text = U.safeText(row.text != null ? row.text : row.statement, 1000);
+      const value = row.correct != null ? row.correct : row.answer;
+      let correct = null;
+      if (value === true || value === 'true' || value === 'درست') correct = true;
+      else if (value === false || value === 'false' || value === 'نادرست') correct = false;
+      const scored = CM.scoring.readScore(row.points != null ? row.points : row.score);
+      return {
+        id: id,
+        text: text,
+        correct: correct,
+        points: scored.state === 'ok' ? scored.value : null,
+        scoreState: scored.state
+      };
+    });
+    if (rows.length && rows.every((row) => row.points == null) && Number.isFinite(total) && total > 0) {
+      const split = CM.scoring.evenSplit(total, rows.length);
+      if (split.ok) {
+        rows.forEach((row, index) => {
+          row.points = split.points[index];
+          row.scoreState = 'teacher';
+        });
+      }
+    }
+    return rows;
+  }
+
+  /**
+   * A true/false question's answer, read as a whole. A grouped question lists
+   * every statement with its own answer; a legacy one is a single word. Shared
+   * by every screen that shows a question's key, so a grouped question never
+   * reads as an unanswered single boolean.
+   */
+  function tfAnswerSummary(question) {
+    const q = question || {};
+    const statements = Array.isArray(q.statements) ? q.statements.filter((row) => row && row.text) : [];
+    if (statements.length) {
+      return statements
+        .map((row) => row.text + ' ← ' + (row.correct === true ? 'درست' : row.correct === false ? 'نادرست' : '—'))
+        .join('؛ ');
+    }
+    if (q.correct === true) return 'درست';
+    if (q.correct === false) return 'نادرست';
+    return '';
+  }
+
+  /**
    * Normalizes a question draft coming from a form or an imported backup.
    * Unknown fields are preserved by the caller through mergeKeepUnknown.
    */
@@ -310,6 +376,7 @@
     const data = input || {};
     const type = cleanQuestionType(data.type);
     const lessonRange = normalizeLessonRange(data);
+    const points = normalizePoints(data.points);
     const draft = {
       text: U.safeText(data.text, LIMITS.maxQuestionText),
       type: type,
@@ -329,7 +396,7 @@
         ? data.difficulty
         // A legacy value outside the standard list is preserved, never rewritten.
         : (U.safeText(data.difficulty || '', 20) || 'آسان'),
-      points: normalizePoints(data.points),
+      points: points,
       // How the score was decided: `pdf` (stated by the source document) is
       // never rebalanced; a teacher value or an accepted suggestion may be.
       scoreState: CM.scoring.SCORE_STATES.indexOf(data.scoreState) >= 0 ? data.scoreState : 'teacher',
@@ -343,6 +410,7 @@
       correct: null,
       correctIndexes: [],
       pairs: [],
+      statements: [],
       shuffleRight: data.shuffleRight === true,
       numericAnswer: null,
       tolerance: 0,
@@ -363,7 +431,10 @@
         draft.correctIndexes = normalizeCorrectIndexes(rawCorrect, draft.options.length);
       }
     } else if (type === 'tf') {
-      draft.correct = data.correct === true || data.correct === 'true';
+      // A grouped true/false question keeps each statement's own text, answer
+      // and mark; a legacy single-statement question keeps its boolean key.
+      draft.statements = normalizeStatements(data.statements, { points: points });
+      draft.correct = draft.statements.length ? null : (data.correct === true || data.correct === 'true');
     } else if (type === 'matching') {
       draft.pairs = normalizeMatchingPairs(data.pairs);
     } else if (type === 'numeric') {
@@ -389,9 +460,33 @@
     if (draft.text.length > LIMITS.maxQuestionText) errors.push('متن سؤال بیش از حد طولانی است.');
     if (!Number.isFinite(Number(draft.points)) || Number(draft.points) <= 0 || Number(draft.points) > 100) {
       errors.push('بارم سؤال باید عددی بین ۰ و ۱۰۰ باشد.');
+    } else if (!CM.scoring.isQuarter(draft.points)) {
+      errors.push(CM.scoring.QUARTER_MESSAGE);
     }
     if (draft.lesson != null && draft.lessonTo != null && draft.lessonTo < draft.lesson) {
       errors.push('بازه شماره درس معتبر نیست.');
+    }
+    if (draft.type === 'tf') {
+      const statements = Array.isArray(draft.statements) ? draft.statements : [];
+      if (statements.length) {
+        let sum = 0;
+        statements.forEach((statement, index) => {
+          const label = 'گزاره ' + U.faNum(index + 1);
+          if (!statement || !statement.text) errors.push(label + ' باید متن داشته باشد.');
+          if (statement && statement.correct !== true && statement.correct !== false) {
+            errors.push('پاسخ ' + label + ' (درست یا نادرست) مشخص نیست.');
+          }
+          const value = Number(statement && statement.points);
+          if (!(value > 0)) errors.push('بارم ' + label + ' باید بزرگ‌تر از صفر باشد.');
+          else if (!CM.scoring.isQuarter(value)) errors.push('بارم ' + label + ' باید مضربی از ۰٫۲۵ باشد.');
+          else sum += value;
+        });
+        if (sum > 0 && Math.abs(sum - Number(draft.points)) > 0.001) {
+          errors.push('مجموع بارم گزاره‌ها با بارم سؤال برابر نیست.');
+        }
+      } else if (draft.correct !== true && draft.correct !== false) {
+        errors.push('پاسخ درست یا نادرست این سؤال مشخص نیست.');
+      }
     }
     if (draft.type === 'mcq') {
       if (draft.options.length < 2) errors.push('سؤال تک‌گزینه‌ای باید حداقل دو گزینه داشته باشد.');
@@ -479,6 +574,10 @@
       correct: base.correct,
       correctIndexes: base.correctIndexes,
       pairs: base.pairs,
+      // A grouped true/false question is frozen with its statements — their
+      // texts, their marks and their answers — so the snapshot the student
+      // receives and the grading record can never disagree about them.
+      statements: base.statements,
       shuffleRight: base.shuffleRight,
       numericAnswer: base.numericAnswer,
       tolerance: base.tolerance,
@@ -685,6 +784,8 @@
     normalizeLessonRange,
     normalizeCorrectIndexes,
     normalizeMatchingPairs,
+    normalizeStatements,
+    tfAnswerSummary,
     matchingRightId,
     ensureMatchingRightIds,
     snapshotFromBankQuestion

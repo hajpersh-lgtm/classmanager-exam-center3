@@ -124,22 +124,27 @@ test('an unknown level value is reported instead of being mapped to a real one',
 });
 
 // ---------------------------------------------------------------------- marks
-test('the package total is compared with the sum of the marks', async () => {
+test('a package that states its total must add up to exactly 20 points', async () => {
   const matching = await CM.CMQ.validatePackage(pack([
-    question({ id: 'q-1', score: 1.5 }),
-    question({ id: 'q-2', score: 0.5 })
-  ], { totalScore: 2 }));
-  assert.equal(matching.manifest.totalScore, 2);
-  assert.equal(matching.stats.score.sum, 2);
-  assert.equal(warningCodes(matching.warnings).indexOf('SCORE_TOTAL_MISMATCH'), -1);
+    question({ id: 'q-1', score: 12.5 }),
+    question({ id: 'q-2', score: 7.5 })
+  ], { totalScore: 20 }));
+  assert.equal(matching.manifest.totalScore, 20);
+  assert.equal(matching.stats.score.sum, 20);
+  assert.equal(matching.ok, true, 'a package whose marks add up to 20 is valid');
+  assert.equal(warningCodes(matching.errors).indexOf('TOTAL_SCORE_MISMATCH'), -1);
 
   const mismatched = await CM.CMQ.validatePackage(pack([
     question({ id: 'q-1', score: 1.5 }),
     question({ id: 'q-2', score: 0.5 })
   ], { totalScore: 5 }));
-  assert.equal(mismatched.ok, true, 'a mismatched total is a review item, not a rejection');
-  assert.ok(warningCodes(mismatched.warnings).indexOf('SCORE_TOTAL_MISMATCH') >= 0);
-  assert.equal(mismatched.stats.totalScore, 5, 'the stated total is kept exactly');
+  // CMQ 3.0: the total is a policy, not a review item. A package that states a
+  // total other than 20, or whose marks do not add up to it, is refused so it
+  // can never quietly become an exam worth a different number of points.
+  assert.equal(mismatched.ok, false);
+  assert.ok(warningCodes(mismatched.errors).indexOf('TOTAL_SCORE_POLICY') >= 0);
+  assert.ok(warningCodes(mismatched.errors).indexOf('TOTAL_SCORE_MISMATCH') >= 0);
+  assert.equal(mismatched.stats.totalScore, 5, 'the stated total is still reported exactly');
   assert.equal(mismatched.stats.score.sum, 2);
 });
 

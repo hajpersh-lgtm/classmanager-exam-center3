@@ -123,6 +123,21 @@ function contentPart(draft: any): Record<string, unknown> {
     left: String((pair && pair.left) || ''),
     right: String((pair && pair.right) || '')
   }));
+  // A grouped true/false question is reviewed statement by statement: each
+  // statement's own text, answer and mark are part of the reviewed content, so
+  // editing one voids the approval. The statement ids are generated per row and
+  // are therefore left out. A question with no statements adds no key at all, so
+  // every hash stored before grouped true/false existed still verifies.
+  const statements = (Array.isArray(draft && draft.statements) ? draft.statements : []).filter(
+    (statement: any) => statement && typeof statement === 'object'
+  );
+  if (statements.length) {
+    content.statements = statements.map((statement: any) => ({
+      text: String(statement.text || ''),
+      correct: statement.correct === true ? true : statement.correct === false ? false : null,
+      points: Number(statement.points) || 0
+    }));
+  }
   return content;
 }
 
@@ -201,6 +216,19 @@ export function answerKeyFingerprint(draft: any): string {
     left: String((pair && pair.left) || ''),
     right: String((pair && pair.right) || '')
   }));
+  // A grouped true/false answer key is the set of statements with their own
+  // answers: a statement's text is what its correct flag answers, so both are
+  // part of the key and either one changing voids a confirmation. A question
+  // with no statements adds no key, leaving every earlier fingerprint intact.
+  const statements = (Array.isArray(draft && draft.statements) ? draft.statements : []).filter(
+    (statement: any) => statement && typeof statement === 'object'
+  );
+  if (statements.length) {
+    key.statements = statements.map((statement: any) => ({
+      text: String(statement.text || ''),
+      correct: statement.correct === true
+    }));
+  }
   return sha256(canonicalJson(key));
 }
 

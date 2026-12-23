@@ -29,7 +29,7 @@
       const texts = (q.correctIndexes || []).map((index) => (q.options || [])[index]).filter(Boolean);
       return 'پاسخ‌های صحیح: ' + (texts.join(' / ') || '—');
     }
-    if (q.type === 'tf') return 'پاسخ صحیح: ' + (q.correct ? 'درست' : 'نادرست');
+    if (q.type === 'tf') return 'پاسخ صحیح: ' + (CM.schema.tfAnswerSummary(q) || '—');
     if (q.type === 'matching') {
       return 'جفت‌ها: ' + ((q.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—');
     }

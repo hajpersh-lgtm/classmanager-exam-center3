@@ -267,7 +267,7 @@
     if (!row || !row.type) return '—';
     if (row.type === 'mcq') return (row.options || [])[Number(row.correct)] || '—';
     if (row.type === 'multi') return (row.correctIndexes || []).map((index) => (row.options || [])[index]).filter(Boolean).join(' / ') || '—';
-    if (row.type === 'tf') return row.correct ? 'درست' : 'نادرست';
+    if (row.type === 'tf') return CM.schema.tfAnswerSummary(row) || '—';
     if (row.type === 'matching') return (row.pairs || []).map((pair) => pair.left + ' ← ' + pair.right).join('؛ ') || '—';
     if (row.type === 'numeric') {
       const tolerance = Number(row.tolerance) || 0;

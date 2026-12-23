@@ -71,7 +71,7 @@
   /** The answer key of one previewed question, worded like the exam preview. */
   function answerKeyText(key) {
     if (!key || !key.type) return '—';
-    if (key.type === 'tf') return key.correct === true || key.correct === 'true' ? 'درست' : 'نادرست';
+    if (key.type === 'tf') return CM.schema.tfAnswerSummary(key) || '—';
     if (key.type === 'mcq') return (key.options || [])[Number(key.correct)] || '—';
     if (key.type === 'multi') return (key.correctIndexes || []).map((index) => (key.options || [])[index]).filter(Boolean).join(' / ') || '—';
     if (key.type === 'numeric') return U.faNum(key.numericAnswer) + (key.tolerance ? ' ± ' + U.faNum(key.tolerance) : '');
