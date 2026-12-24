@@ -922,6 +922,134 @@
   }
 
   /**
+   * A fill-in-the-blank question is a real sentence with the removed part
+   * replaced by one blank marker, and its answer is exactly that removed part.
+   * The prompt asks for it; these helpers measure it, so a package that copied
+   * the rest of the source sentence into its key is caught here instead of
+   * being stored as a "correct answer".
+   */
+  // The blank the prompt asks for is a run of underscores. An ellipsis counts as
+  // a blank only when the question carries no underscore blank at all, so a
+  // sentence that simply ends with «…» is punctuation, not a second blank.
+  const FILL_BLANK_UNDERSCORES = /_{2,}/g;
+  const FILL_BLANK_ELLIPSES = /\.{3,}|…/g;
+  // A phrase longer than this is not refused — a genuinely long removed part is
+  // allowed — but its boundary has to be looked at by the teacher.
+  const FILL_ANSWER_MAX_WORDS = 12;
+
+  function fillBlankPattern(text) {
+    return String(text == null ? '' : text).match(FILL_BLANK_UNDERSCORES)
+      ? FILL_BLANK_UNDERSCORES
+      : FILL_BLANK_ELLIPSES;
+  }
+
+  function fillBlankCount(text) {
+    const source = String(text == null ? '' : text);
+    const matches = source.match(fillBlankPattern(source));
+    return matches ? matches.length : 0;
+  }
+
+  function fillWordCount(value) {
+    return String(value == null ? '' : value).trim().split(/\s+/).filter(Boolean).length;
+  }
+
+  function fillSentenceCount(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return 0;
+    // A dot inside a number («۲٫۵», «1.5») is not the end of a sentence.
+    return text
+      .replace(/([0-9۰-۹])[.٫]([0-9۰-۹])/g, '$1$2')
+      .split(/[.؟!؛]+/)
+      .map((part) => part.trim())
+      .filter(Boolean).length;
+  }
+
+  /** The answer put back in its blank: the sentence the teacher will read. */
+  function fillCompletedSentence(text, answer) {
+    const source = String(text == null ? '' : text);
+    return source.replace(new RegExp(fillBlankPattern(source).source), String(answer == null ? '' : answer));
+  }
+
+  /** The words on each side of the blank, for the insertion test. */
+  function fillNeighbours(text) {
+    const source = String(text == null ? '' : text);
+    const match = source.match(new RegExp(fillBlankPattern(source).source));
+    if (!match) return { before: [], after: [] };
+    const before = source.slice(0, match.index).trim().split(/\s+/).filter(Boolean);
+    const after = source.slice(match.index + match[0].length).trim().split(/\s+/).filter(Boolean);
+    return { before: before.slice(-2), after: after.slice(0, 2) };
+  }
+
+  /**
+   * What the insertion test finds wrong with one fill question, as findings.
+   *
+   * `error` findings are wrong beyond doubt: the question has no blank, hides
+   * several blanks behind one answer, answers with more than one sentence, or
+   * answers with text that already stands next to the blank (so the completed
+   * sentence reads twice). `warn` findings are the boundary doubts only a
+   * teacher settles — an unusually long phrase is reported, never refused on
+   * its length alone.
+   */
+  function fillAnswerFindings(question) {
+    const q = question || {};
+    const text = String(q.text == null ? '' : q.text);
+    const answers = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : [])
+      .map((value) => String(value == null ? '' : value).trim())
+      .filter(Boolean);
+    const findings = [];
+    const push = (code, severity, message) => findings.push({ code: code, severity: severity, message: message });
+    const blanks = fillBlankCount(text);
+    if (!blanks) {
+      push(
+        'FILL_BLANK_MARKER_MISSING',
+        'error',
+        'صورت این سؤال هیچ جای خالی ندارد؛ سؤال جای خالی باید یک جملهٔ ناقص با یک جای خالی باشد، نه یک پرسش کامل.'
+      );
+    } else if (blanks > 1) {
+      push(
+        'FILL_BLANK_MULTIPLE',
+        'error',
+        'این سؤال ' + U.faNum(blanks) + ' جای خالی دارد؛ هر سؤال جای خالی فقط یک جای خالی دارد و هر جای خالی باید سؤال جداگانه با پاسخ مستقل خودش باشد.'
+      );
+    }
+    const neighbours = fillNeighbours(text);
+    const beforePhrase = U.normalizeAnswer(neighbours.before.join(' '));
+    const afterPhrase = U.normalizeAnswer(neighbours.after.join(' '));
+    answers.forEach((answer) => {
+      const label = '«' + U.safeText(answer, 60) + '»';
+      if (fillSentenceCount(answer) > 1) {
+        push(
+          'FILL_ANSWER_PARAGRAPH',
+          'error',
+          'پاسخ ' + label + ' بیش از یک جملهٔ مستقل دارد؛ پاسخ جای خالی فقط همان عبارت حذف‌شده است، نه ادامهٔ جملهٔ سند.'
+        );
+        return;
+      }
+      const normalized = U.normalizeAnswer(answer);
+      const repeatsBefore = !!beforePhrase && normalized.indexOf(beforePhrase) === 0;
+      const repeatsAfter = !!afterPhrase && normalized.length >= afterPhrase.length &&
+        normalized.lastIndexOf(afterPhrase) === normalized.length - afterPhrase.length;
+      if (repeatsBefore || repeatsAfter) {
+        push(
+          'FILL_ANSWER_REPEATS_CONTEXT',
+          'error',
+          'پاسخ ' + label + ' متنی را تکرار می‌کند که در صورت سؤال کنار جای خالی آمده است؛ جملهٔ کامل‌شده «' +
+            U.safeText(fillCompletedSentence(text, answer), 120) + '» دو بار خوانده می‌شود.'
+        );
+        return;
+      }
+      if (fillWordCount(answer) > FILL_ANSWER_MAX_WORDS || (/[.؟!؛]\s*$/.test(answer) && fillWordCount(answer) > 4)) {
+        push(
+          'FILL_ANSWER_TOO_LONG',
+          'warn',
+          'پاسخ ' + label + ' برای یک جای خالی غیرعادی بلند است؛ مرز عبارت حذف‌شده و آزمون جایگذاری باید بررسی شود.'
+        );
+      }
+    });
+    return findings;
+  }
+
+  /**
    * Every structural rule a question must satisfy before it may be approved,
    * imported or put in an exam — in one function, used by the review state, the
    * approval gate, the auto-grade gate and the package report. It is never
@@ -1104,6 +1232,16 @@
     if (type === 'short' || type === 'fill') {
       const accepted = (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).filter((value) => U.safeText(value, 300));
       if (!accepted.length) add('ACCEPTED_ANSWER_MISSING', 'برای این سؤال دست‌کم یک پاسخ پذیرفته‌شده لازم است.');
+      // The blank and its answer are measured, not trusted: a full question with
+      // no blank, several blanks behind one answer, a paragraph as the key, or a
+      // key that repeats the words around the blank. Only a package that
+      // declares the 3.0 contract is held to it, so a legacy 1.0.0 package and a
+      // hand-written bank question stay readable.
+      if (type === 'fill' && strict) {
+        fillAnswerFindings({ text: q.text, acceptedAnswers: accepted })
+          .filter((row) => row.severity === 'error')
+          .forEach((row) => add(row.code, row.message));
+      }
     }
 
     return issues;
@@ -1155,6 +1293,9 @@
     // applies to the review state, the approval gate and the package report.
     if (structureIssues(draft).length) return 'invalid';
     if ((draft.warnings || []).some((w) => w.severity === 'error')) return 'invalid';
+    // A fill answer the insertion test could not settle is never reported as a
+    // clean extraction: the question stays reviewable and the teacher decides.
+    if (draft.type === 'fill' && fillAnswerFindings(draft).some((row) => row.severity === 'warn')) return 'review';
 
     const c = draft.confidence || {};
     const overall = c.overall;
@@ -1334,7 +1475,13 @@
     ];
     structureIssues(q).forEach((row) => {
       if (covered.indexOf(row.code) >= 0) return;
-      const field = /SCORE/.test(row.code) ? 'points' : /OPTION/.test(row.code) ? 'options' : 'answer';
+      const field = /SCORE/.test(row.code)
+        ? 'points'
+        : /OPTION/.test(row.code)
+          ? 'options'
+          : /FILL_BLANK/.test(row.code)
+            ? 'text'
+            : 'answer';
       add(field, row.message);
     });
     return missing;
@@ -1526,6 +1673,16 @@
       }
     }
 
+    // A fill answer is the removed phrase itself. The insertion test is measured
+    // here so a suspicious key is never auto-verified — the reason reaches the
+    // teacher, and a package that declares the 3.0 contract is refused outright
+    // by the structural rule as well.
+    if (draft.type === 'fill') {
+      fillAnswerFindings(draft).forEach((row) => {
+        reasons.push(contentReason('CONTENT_' + row.code, row.message, 'warn'));
+      });
+    }
+
     if (!hasPage) {
       reasons.push(contentReason(
         'CONTENT_NO_LOCATION',
@@ -1690,6 +1847,17 @@
             evidence.answer = unmatched
               ? { state: unmatched.state, page: unmatched.page, excerpt: unmatched.excerpt }
               : { state: 'matched', page: found[0].page, excerpt: found[0].excerpt };
+            // A fill key has to be the phrase itself. Sharing most of its words
+            // with the page is not enough: a key extended with its neighbours or
+            // with an explanation still matches by coverage, so it stays a
+            // review item instead of being reported as a clean extraction.
+            if (draft.type === 'fill' && !values.some((value) => CM.cmqSource.containsPhrase(source, value))) {
+              reasons.push(contentReason(
+                'CONTENT_FILL_ANSWER_NOT_EXACT',
+                'پاسخ در سند فقط به‌صورت پراکنده پیدا شد، نه به‌عنوان همان عبارت پیوسته؛ پاسخ جای خالی باید عیناً همان عبارت حذف‌شده باشد.',
+                'warn'
+              ));
+            }
           }
         }
         if (evidence.answer && evidence.answer.state !== 'matched') {
@@ -1993,6 +2161,11 @@
       draft.structure = structureIssues(draft);
       if (strictPackage) {
         draft.structure.forEach((row) => {
+          // A fill question's key is checked per question: one answer that
+          // carries the rest of the sentence is a review item for that question
+          // (it can not be approved as-is), not a reason to refuse the package
+          // and the other questions with it.
+          if (row.code.indexOf('FILL_') === 0) return;
           errors.push(issue(row.code, 'سؤال ' + U.faNum(draft.order + 1) + ': ' + row.message));
         });
       }
