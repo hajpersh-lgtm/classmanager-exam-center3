@@ -172,6 +172,29 @@ test('the prompt keeps source-only constraints and transparent per-question repo
   }
 });
 
+test('batch input processes every PDF independently and emits one outer ZIP with separate CMQ packages', () => {
+  const text = prompt.build();
+  assert.match(text, /ورودی می‌تواند یک PDF مستقل، چند PDF پیوست‌شده یا یک فایل ZIP شامل چند PDF باشد/);
+  assert.match(text, /هر PDF را از ابتدا تا انتها، مستقل از بقیه تحلیل کن/);
+  assert.match(text, /هرگز سؤال‌ها، صفحات، پاسخ‌ها، تصاویر، توضیحات یا شواهد دو فایل را با یکدیگر ترکیب نکن/);
+  assert.match(text, /پرسش تکمیلی دسته‌ای/);
+  assert.match(text, /نام دقیق فایل و فیلد مربوط/);
+  assert.match(text, /اگر فقط یک PDF معتبر وجود دارد/);
+  assert.match(text, /exam-batch\.zip/);
+  assert.match(text, /batch-manifest\.json/);
+  assert.match(text, /batch-report\.md/);
+  assert.match(text, /هر آزمون مستقل باید بارم کل ۲۰ نمرهٔ خودش را داشته باشد/);
+  assert.match(text, /بدون تغییر ساختار یا نیاز به ویرایش دستی/);
+  assert.match(text, /فقط همان فایل را ناموفق یا نیازمند بررسی ثبت کن/);
+});
+
+test('teacher-supplied package information is not silently applied to every file in a batch', () => {
+  const text = prompt.build({ packageInfo: { grade: 'ششم', subject: 'ریاضی', chapter: 'فصل ۲ — کسرها' } });
+  assert.match(text, /اگر ورودی یک ZIP حاوی چند PDF مستقل است/);
+  assert.match(text, /این اطلاعات را خودکار به همهٔ PDFها تعمیم نده/);
+  assert.match(text, /نام فایل و فیلد نامشخص را در یک فهرست پرسش تکمیلی دسته‌ای از معلم بپرس/);
+});
+
 test('teacher-supplied package information is placed in the actual CMQ fields', () => {
   const stated = prompt.build({ packageInfo: { grade: 'ششم', subject: 'ریاضی', chapter: 'فصل ۲ — کسرها' } });
   assert.match(stated, /## اطلاعات قطعی این بسته \(از معلم\)/);
@@ -182,8 +205,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.0.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.0.1');
+test('prompt version 3.0.2 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.0.2');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
