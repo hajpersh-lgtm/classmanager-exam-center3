@@ -152,6 +152,22 @@
           D.badge(answer.isCorrect === true ? 'صحیح' : answer.isCorrect === false ? 'نادرست' : 'تصحیح دستی', answer.isCorrect === true ? 'green' : answer.isCorrect === false ? 'red' : 'gray'),
           h('span', { class: 'small muted', text: U.faNum(answer.earned) + ' از ' + U.faNum(answer.points) + ' نمره' })
         ),
+        // A grouped true/false question is marked statement by statement, so
+        // the result names each statement with its own verdict and mark.
+        (answer.statements || []).length
+          ? h('div', { class: 'result-statements' },
+            ...answer.statements.map((statement, sIndex) => h('div', { class: 'result-statement' },
+              h('p', { text: U.faNum(sIndex + 1) + '. ' + (statement.text || '') }),
+              h('div', { class: 'inline' },
+                D.badge('پاسخ شما: ' + (statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : 'بدون پاسخ'), statement.answer == null ? 'gray' : 'violet'),
+                // A blank statement has no verdict: «نادرست» would read as a
+                // wrong answer when the student simply left it empty.
+                D.badge('وضعیت: ' + (statement.answer == null ? 'بدون داوری' : statement.isCorrect === true ? 'درست' : 'نادرست'), statement.answer == null ? 'gray' : statement.isCorrect === true ? 'green' : 'red'),
+                D.badge('نمره: ' + U.faNum(statement.earned) + ' از ' + U.faNum(statement.points), Number(statement.earned) > 0 ? 'green' : 'red')
+              )
+            ))
+          )
+          : null,
         answer.feedback ? h('div', { class: 'notice', style: { marginTop: '8px' }, text: 'بازخورد: ' + answer.feedback }) : null,
         answer.explanation ? h('div', { class: 'notice', style: { marginTop: '8px' }, text: 'توضیح: ' + answer.explanation }) : null
       ))

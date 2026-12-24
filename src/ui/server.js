@@ -837,12 +837,14 @@
       const box = h('div', { class: 'result-statements' });
       statements.forEach((statement, sIndex) => {
         const given = statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : 'بدون پاسخ';
-        const verdict = statement.isCorrect === true ? 'درست' : statement.isCorrect === false ? 'نادرست' : 'بدون داوری';
+        // A blank statement has no verdict: «نادرست» would read as a wrong
+        // answer when the student simply left it empty.
+        const verdict = statement.answer == null ? 'بدون داوری' : statement.isCorrect === true ? 'درست' : 'نادرست';
         box.appendChild(h('div', { class: 'result-statement' },
           h('p', { text: U.faNum(sIndex + 1) + '. ' + (statement.text || '') }),
           h('div', { class: 'inline' },
             D.badge('پاسخ شما: ' + given, statement.answer == null ? 'gray' : 'violet'),
-            D.badge('وضعیت: ' + verdict, statement.isCorrect ? 'green' : 'red'),
+            D.badge('وضعیت: ' + verdict, statement.answer == null ? 'gray' : statement.isCorrect ? 'green' : 'red'),
             D.badge(
               'نمره: ' + U.faNum(statement.earned) + ' از ' + U.faNum(statement.points),
               Number(statement.earned) > 0 ? 'green' : 'red'

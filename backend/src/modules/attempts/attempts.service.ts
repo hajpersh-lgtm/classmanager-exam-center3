@@ -1445,7 +1445,14 @@ export class AttemptsService {
       // re-spread over that mark when the snapshot is frozen, so its sum is the
       // same number — the two paths agree without truncating a three-decimal
       // mark to two.
-      const autoEarned = result.isCorrect === true ? points : U.roundTo(result.earned, 2);
+      // A grouped question is scored by the sum of its statements, which the
+      // snapshot spread over the question's mark; awarding the full mark for a
+      // «correct» verdict would disagree with those rows.
+      const autoEarned = result.statements
+        ? Math.min(points, U.roundTo(result.earned, 2))
+        : result.isCorrect === true
+          ? points
+          : U.roundTo(result.earned, 2);
       return {
         questionId: question.id,
         text: question.text,

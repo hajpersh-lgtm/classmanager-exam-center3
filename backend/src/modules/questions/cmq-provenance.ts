@@ -754,6 +754,21 @@ export function sanitizeCmqProvenance(raw: unknown, options: CmqStampOptions = {
 const ANSWER_KEYS = ['correct', 'correctIndexes', 'pairs', 'numericAnswer', 'tolerance', 'acceptedAnswers'] as const;
 
 /**
+ * The claim and answer of a grouped true/false question, compared without the
+ * ids and marks a review may legitimately retouch: only rewriting a statement's
+ * text or its answer is a review of the answer itself.
+ */
+function statementsAnswerKey(value: unknown): string {
+  const list = Array.isArray(value) ? value : [];
+  return JSON.stringify(
+    list.map((row: any) => [
+      isPlainObject(row) ? String(row.text ?? '') : '',
+      isPlainObject(row) && typeof row.correct === 'boolean' ? row.correct : null
+    ])
+  );
+}
+
+/**
  * Whether an edit actually rewrote the answer.
  *
  * Both sides must already be normalized (`normalizeQuestionDraft`), so a legacy
@@ -764,7 +779,10 @@ const ANSWER_KEYS = ['correct', 'correctIndexes', 'pairs', 'numericAnswer', 'tol
 export function answerChanged(before: unknown, after: unknown): boolean {
   const a: Record<string, unknown> = isPlainObject(before) ? before : {};
   const b: Record<string, unknown> = isPlainObject(after) ? after : {};
-  return ANSWER_KEYS.some((key) => JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null));
+  if (ANSWER_KEYS.some((key) => JSON.stringify(a[key] ?? null) !== JSON.stringify(b[key] ?? null))) return true;
+  // A grouped question keeps its key inside `statements`, so a flipped statement
+  // answer is an answer rewrite even though `correct` itself stays null.
+  return statementsAnswerKey(a.statements) !== statementsAnswerKey(b.statements);
 }
 
 /**

@@ -253,3 +253,78 @@ test('a meta option is never a correct answer of a multiple-answer question', ()
   }, { strict: true });
   assert.ok(issues.some((row) => row.code === 'MULTI_META_ANSWER'));
 });
+
+// -------------------------------------------------------------------- results
+test('a released result breaks a grouped question down statement by statement', () => {
+  const { student, assignment, question } = scenario();
+  const started = CM.Service.startAttempt(assignment.id, student.id, now());
+  const asked = started.attempt.examSnapshot.questions[0];
+  // One statement right, one wrong, one left blank: the breakdown has to name
+  // all three, because the question's mark alone does not say where it went.
+  CM.Service.saveAttemptAnswer(started.attempt.id, asked.id, answerMap(asked, [true, true]), student.id, now());
+  const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: student.id });
+
+  const detail = CM.Service.getStudentSubmissionDetail(submitted.submission.id, student.id);
+  assert.equal(detail.locked, false);
+  const row = detail.answers[0];
+  assert.equal(row.earned, 0.5);
+  assert.equal(row.points, 1.5);
+  assert.deepEqual(row.statements.map((statement) => statement.text), question.statements.map((statement) => statement.text));
+  assert.deepEqual(row.statements.map((statement) => statement.answer), [true, true, null]);
+  assert.deepEqual(row.statements.map((statement) => statement.isCorrect), [true, false, false]);
+  assert.deepEqual(row.statements.map((statement) => statement.earned), [0.5, 0, 0]);
+  assert.equal(row.statements.reduce((sum, statement) => sum + statement.earned, 0), row.earned);
+  row.statements.forEach((statement) => {
+    assert.equal('correct' in statement, false, 'the breakdown never carries the answer key as a field');
+  });
+});
+
+test('a plain true/false result carries no statement breakdown', () => {
+  setup();
+  const classroom = CM.Service.createClass({ name: 'هشتم الف', grade: 'هشتم' });
+  const student = CM.Service.createStudent({ firstName: 'مریم', lastName: 'کریمی', classIds: [classroom.id] });
+  const plain = CM.Service.saveQuestion({
+    text: 'زمین مسطح است.', type: 'tf', subject: 'علوم', grade: 'هشتم', points: 1, correct: false
+  });
+  const exam = CM.Service.saveExam({
+    title: 'آزمون ساده', subject: 'علوم', grade: 'هشتم', type: 'graded', duration: 20, status: 'draft',
+    questions: [S.snapshotFromBankQuestion(plain, plain.points)]
+  });
+  CM.Service.setExamStatus(exam.id, 'published');
+  const assignment = CM.Service.createAssignment({
+    examId: exam.id, classId: classroom.id, type: 'graded', startsAt: now(-60000), dueAt: null, active: true
+  });
+  const started = CM.Service.startAttempt(assignment.id, student.id, now());
+  const asked = started.attempt.examSnapshot.questions[0];
+  CM.Service.saveAttemptAnswer(started.attempt.id, asked.id, false, student.id, now());
+  const submitted = CM.Service.submitAttempt(started.attempt.id, { studentId: student.id });
+
+  const detail = CM.Service.getStudentSubmissionDetail(submitted.submission.id, student.id);
+  assert.deepEqual(detail.answers[0].statements, [], 'a single-claim question has nothing to break down');
+  assert.equal(detail.answers[0].earned, 1);
+});
+
+// ---------------------------------------------------------------- duplicates
+test('two grouped questions with the same prompt but different statements are not duplicates', () => {
+  setup();
+  const saved = CM.Service.saveQuestion(groupedInput());
+  const draft = S.normalizeQuestionDraft(groupedInput());
+
+  const same = CM.Service.findDuplicateQuestion(draft);
+  assert.ok(same, 'the same prompt with the same statements is a duplicate');
+  assert.equal(same.id, saved.id);
+
+  const otherStatements = S.normalizeQuestionDraft(groupedInput({
+    statements: [
+      { text: 'نور خورشید به زمین می‌رسد.', correct: true, points: 0.5 },
+      { text: 'ماه خودش نور تولید می‌کند.', correct: false, points: 0.5 },
+      { text: 'زمین یک قمر دارد.', correct: true, points: 0.5 }
+    ]
+  }));
+  assert.ok(!CM.Service.findDuplicateQuestion(otherStatements), 'a different statement list is a different question');
+
+  const singleClaim = S.normalizeQuestionDraft({
+    text: groupedInput().text, type: 'tf', subject: 'علوم', grade: 'هشتم', points: 1, correct: true
+  });
+  assert.ok(!CM.Service.findDuplicateQuestion(singleClaim), 'a single claim is not the grouped question');
+});

@@ -359,9 +359,20 @@
               h('span', { class: 'mono', text: U.faNum(q.answers) }),
               h('span', { class: 'mono', text: q.correctRate == null ? '—' : U.faNum(q.correctRate) + '٪' }),
               h('span', { class: 'mono', text: q.averageEarned == null ? '—' : U.faNum(q.averageEarned) + ' / ' + U.faNum(q.points) }),
+              // A grouped true/false question is marked statement by statement:
+              // the class's answer rate and average mark for each statement, so
+              // the report names the statement the class got wrong.
+              h('div', { class: 'small' }, (q.statements || []).length
+                ? q.statements.map((statement, sIndex) => h('div', {
+                  class: 'sub',
+                  text: U.faNum(sIndex + 1) + '. ' + (statement.text || '').slice(0, 36) + ' — ' +
+                    (statement.correctRate == null ? 'بدون پاسخ' : U.faNum(statement.correctRate) + '٪ درست') + ' · ' +
+                    U.faNum(statement.averageEarned == null ? 0 : statement.averageEarned) + ' / ' + U.faNum(statement.points)
+                }))
+                : h('span', { class: 'muted', text: '—' })),
               q.pendingManual ? D.badge(U.faNum(q.pendingManual) + ' در انتظار', 'orange') : D.badge('کامل', 'green')
             ]);
-            questionHost.appendChild(D.dataTable(['سؤال', 'پاسخ', 'درصد صحیح', 'میانگین نمره', 'تصحیح دستی'], qRows));
+            questionHost.appendChild(D.dataTable(['سؤال', 'پاسخ', 'درصد صحیح', 'میانگین نمره', 'گزاره‌ها', 'تصحیح دستی'], qRows));
           }
         }
       }
