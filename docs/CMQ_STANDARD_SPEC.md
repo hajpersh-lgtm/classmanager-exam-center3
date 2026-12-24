@@ -257,6 +257,52 @@ same rule once, in the block both of its generation modes include
 | re-spread | when the question's mark — or the exam's own mark for the same question — changes, `rescaleStatements` re-spreads the statement marks over the new total: every statement keeps its share (one worth twice another stays worth twice as much), every mark lands on a whole quarter, no statement is left without a mark, and a list that already adds up is left exactly as the teacher wrote it. A total too small to give every statement one quarter is left unchanged for validation to refuse, never repaired silently |
 | ceiling | the question's own mark is the ceiling of a grouped question's score: a fully correct answer earns the statements' full marks, and neither the automatic grader nor a teacher adjustment can go past the question's mark (§15.1, §15.2). When an exam states a mark the statements cannot be re-spread over (a value that is not a whole quarter), the statements keep their own marks and their sum is the question's maximum — the snapshot never invents a mark to close the gap |
 
+### 5.3 Fill in the blank
+
+A `fill_blank` question is a **sentence of the source with the removed part replaced by one
+blank**, and its key is **exactly that removed part** — not the rest of the sentence. The prompt
+states this once, in the block both generation modes include
+(`src/core/cmq-prompt.js` → `fillBlankSection`):
+
+- the question text is the incomplete sentence (`مسجد شیخ لطف‌الله به فرمان ______ ساخته شد.`),
+  never a complete question with its answer written on the next line;
+- the answer is the shortest complete phrase that fills the blank — no continuation of the
+  sentence, no explanation, cause, result, example or neighbouring text, and never the words
+  already standing on either side of the blank;
+- the boundary comes from the sentence's own structure: the first complete phrase that completes
+  the blank ends the answer, and adjacency alone never extends it;
+- a **insertion test** runs before the question is finalized: the answer is put back in the
+  blank, the completed sentence must read grammatically, contain no duplicated word, and match
+  the sentence in the PDF. A key that fails the test is shortened, or the question is dropped and
+  reported;
+- a sentence with several removed parts becomes **one question per blank**, each with its own
+  exact answer — the bank stores one blank per question, so `answer.value` is the answer or the
+  equivalent spellings of that single answer;
+- when the source can not yield a natural incomplete sentence, the question is **not forced**
+  into `fill_blank`: a better type is chosen, or the question is dropped and reported.
+
+The reader measures the same rules instead of trusting the extractor (`fillAnswerFindings` in
+`src/core/cmq.js`). Under the CMQ 3.0 contract (`schemaVersion` `1.1.0` or later) these are
+question errors, so the question can not be approved as-is:
+
+| Code | Refused shape |
+| --- | --- |
+| `FILL_BLANK_MARKER_MISSING` | the text has no blank — it is a complete question, not a sentence with a gap |
+| `FILL_BLANK_MULTIPLE` | several blanks behind one answer; each blank is its own question |
+| `FILL_ANSWER_PARAGRAPH` | the key is more than one sentence — the continuation of the source sentence was copied in |
+| `FILL_ANSWER_REPEATS_CONTEXT` | inserting the key repeats the words already beside the blank, so the completed sentence reads twice |
+
+A key that is merely **long** is not refused on its word count: `FILL_ANSWER_TOO_LONG` is a
+review finding (12+ words, or a sentence-final mark on a multi-word phrase). It keeps the
+question out of the clean `high` state and the content verdict becomes `needs_review`
+(`CONTENT_FILL_ANSWER_TOO_LONG`), so the boundary is the teacher's decision — the answer stays
+editable and the fixed question verifies normally.
+
+A `1.0.0` package (and a question written by hand in the exam builder) keeps the wider rule it
+was written against: the structural fill codes are not applied to it, so old packages stay
+readable and no migration is needed. The content finding still applies, so an obviously wrong
+key in an old package is reported to the teacher rather than silently verified.
+
 ## 6. Answer provenance
 
 The format separates what the document says from what the model guessed:
