@@ -874,7 +874,7 @@
         // A note that belongs to this answer alone (an adjusted question) stays
         // with it; the note written for the whole sheet was already shown above.
         answer.feedback && answer.feedback !== sheetNote ? h('p', { class: 'muted', text: 'نظر معلم: ' + answer.feedback }) : null,
-        answer.explanation ? h('p', { class: 'muted', text: 'توضیح: ' + answer.explanation }) : null
+        studentExplanation(answer) ? h('p', { class: 'muted', text: 'توضیح: ' + studentExplanation(answer) }) : null
       ));
     });
   }
@@ -933,6 +933,35 @@
     return Math.max(0, Math.min(furthest, Math.max(0, total - 1)));
   }
 
+  /**
+   * What a forward move does when the question on screen may still be saving.
+   *
+   * `unsaved` is true when the server holds no answer for the question, and
+   * `savePending` when a save for it is still in flight — the state a click on
+   * «بعدی» leaves behind, because the click blurs the field and that blur starts
+   * the save. One click must save and advance, so a pending save is waited for;
+   * only a question that really has no answer asks the student to confirm.
+   */
+  function forwardMoveDecision(unsaved, savePending) {
+    if (!unsaved) return 'advance';
+    return savePending ? 'wait' : 'confirm';
+  }
+
+  /**
+   * The explanation a student's result may show.
+   *
+   * An extractor's own note about how it built the question (a conversion, where
+   * the answer was taken from) is review material, never feedback. The API
+   * already withholds it; this is the same rule at the surface, and it fails
+   * closed when the shared CMQ module is not loaded.
+   */
+  function studentExplanation(answer) {
+    if (!answer || !answer.explanation) return '';
+    return CM.CMQ && typeof CM.CMQ.releaseableExplanation === 'function'
+      ? CM.CMQ.releaseableExplanation(answer)
+      : '';
+  }
+
   function renderAttempt(attempt) {
     const host = app();
     const timerLabel = h('span', { class: 'badge badge-orange', text: '—' });
@@ -972,6 +1001,8 @@
     // answer. It waits for an explicit confirmation: opening a question, or an
     // optimistic local edit, is never treated as answering it.
     let pendingSkip = null;
+    // A forward move that is waiting for the save its own click started.
+    let moving = false;
 
     /** The question on screen has no answer the server stored. */
     function currentUnsaved() {
@@ -990,13 +1021,45 @@
      * no answer for asks first, so a blank question is left on purpose and never
      * by a stray click — and because the server keeps a blank question writable,
      * the student can still come back and answer it.
+     *
+     * A click on «بعدی» blurs the answer field first, and that blur starts the
+     * save of what the student just typed. The move waits for that very save
+     * instead of reading it as a blank question, so one click saves and
+     * advances; a save the server refused keeps the student where they are.
      */
     function moveTo(index) {
       if (index === active || index < 0 || index >= attempt.exam.questions.length) return;
-      if (index > active && currentUnsaved()) {
-        pendingSkip = index;
-        renderFooter();
-        return;
+      if (index > active) {
+        const questionId = attempt.exam.questions[active].id;
+        const decision = forwardMoveDecision(currentUnsaved(), savePromises.has(questionId));
+        if (decision === 'wait') {
+          // One move at a time: a second click while this save is still in
+          // flight must not queue a second navigation.
+          if (moving) return;
+          moving = true;
+          savePromises
+            .get(questionId)
+            .then(() => {
+              // A refused save stays put: the error is shown and the typed
+              // answer is still in the field.
+              if (saveFailed.has(questionId)) return;
+              if (currentUnsaved()) {
+                pendingSkip = index;
+                renderFooter();
+                return;
+              }
+              goTo(index);
+            })
+            .finally(() => {
+              moving = false;
+            });
+          return;
+        }
+        if (decision === 'confirm') {
+          pendingSkip = index;
+          renderFooter();
+          return;
+        }
       }
       goTo(index);
     }
@@ -1056,6 +1119,13 @@
     // Saves still in flight. Submitting waits for them, so the last typed
     // answer cannot be graded as blank.
     const inflight = new Set();
+    // The same saves by question. «بعدی» waits for the save its own click
+    // started (the click blurs the field, which fires `change`), so one click
+    // saves and advances instead of asking the student to confirm a skip.
+    const savePromises = new Map();
+    // Questions whose last save the server refused: the student stays on the
+    // question, with the typed answer still in the field.
+    const saveFailed = new Set();
     async function save(questionId, value) {
       // The local answer is updated first: a second gesture (the next checkbox
       // or the next matching row) must build on what the student just chose,
@@ -1064,6 +1134,7 @@
       // follow the confirmation, never this value.
       answers[questionId] = value;
       renderNav();
+      saveFailed.delete(questionId);
       const request = state.client
         .put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value })
         .then((result) => {
@@ -1084,6 +1155,9 @@
           renderFooter();
         })
         .catch((error) => {
+          // The answer is not stored: the move waits for nothing and the sheet
+          // keeps the student on this question with what they typed.
+          saveFailed.add(questionId);
           if (error && error.status === 409) {
             // The sheet was working from a stale picture (another tab moved past
             // this question, or the answer was already stored). The value is not
@@ -1094,8 +1168,12 @@
           }
           D.toast(error.message, 'error');
         })
-        .finally(() => inflight.delete(request));
+        .finally(() => {
+          inflight.delete(request);
+          if (savePromises.get(questionId) === request) savePromises.delete(questionId);
+        });
       inflight.add(request);
+      savePromises.set(questionId, request);
       return request;
     }
 
@@ -1417,6 +1495,8 @@
     // The «no going back» sheet rules, exported so the unit tests pin them to
     // the server's own contract instead of reading the source.
     questionIsOpen: questionIsOpen,
-    initialQuestionIndex: initialQuestionIndex
+    initialQuestionIndex: initialQuestionIndex,
+    // The one-click «بعدی» rule, exported for the same reason.
+    forwardMoveDecision: forwardMoveDecision
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -190,6 +190,21 @@
   }
 
   /**
+   * A question's position in the published exam, for the teacher's own views.
+   *
+   * A shuffled attempt renumbers the display order for the student; the server
+   * keeps the published position as `sourceOrder`, so the teacher still reads
+   * the exam in the order it was written. A sheet graded before that field
+   * existed falls back to its stored `order`, and null means "unknown".
+   */
+  function originalPosition(row) {
+    const source = row && row.sourceOrder != null ? Number(row.sourceOrder) : NaN;
+    if (Number.isFinite(source)) return source;
+    const order = row && row.order != null ? Number(row.order) : NaN;
+    return Number.isFinite(order) ? order : null;
+  }
+
+  /**
    * The grouped statements of a true/false question, exactly as stored. Their
    * text, answer and mark are owned by the CMQ review card, so the bank form
    * only shows them and passes the same rows back unchanged: a routine edit can
@@ -4246,6 +4261,29 @@
 
   // ---------------------------------------------------------------- results
 
+  /**
+   * A sheet card the teacher still has to decide: a near answer the grader
+   * flagged for review, or a manual answer with no mark yet.
+   */
+  function needsTeacherLook(row) {
+    return row.needsReview === true || (row.requiresManual === true && row.teacherScore == null);
+  }
+
+  /**
+   * What a score box starts with: the teacher's own mark, else the partial mark
+   * suggested for a near answer, else the automatic mark. The box stays
+   * editable and the value it holds when the sheet is saved is the final mark.
+   */
+  function prefillScore(row) {
+    if (!row) return '';
+    if (row.teacherScore != null) return String(row.teacherScore);
+    if (row.suggestedScore != null) return String(row.suggestedScore);
+    const auto = row.autoEarned != null ? row.autoEarned : row.earned;
+    // A legacy mark that is not a whole quarter cannot be saved as it stands, so
+    // it stays out of the box instead of blocking the teacher's save.
+    return auto == null || !CM.scoring.isQuarter(auto) ? '' : String(auto);
+  }
+
   async function renderGrading(body) {
     // The exam picker needs every exam (paged in the background); the answer
     // sheets below it are paged by the server.
@@ -4286,7 +4324,20 @@
         placeholder: 'بازخورد برای دانش‌آموز (اختیاری)…'
       });
       const m = D.modal({ title: 'تصحیح ' + submission.studentName, subtitle: submission.examTitle, wide: true });
-      (submission.questions || []).forEach((question, index) => {
+      // The sheet is reviewed in the original exam order, never the order this
+      // student's attempt was shuffled into. `index` stays the row's position in
+      // the sheet the API returned, because that is the key the grade route uses.
+      const sheetQuestions = (submission.questions || [])
+        .map((question, index) => ({ question: question, index: index, position: originalPosition(question) }))
+        .sort((a, b) => {
+          if (a.position == null && b.position == null) return a.index - b.index;
+          if (a.position == null) return 1;
+          if (b.position == null) return -1;
+          return a.position === b.position ? a.index - b.index : a.position - b.position;
+        });
+      sheetQuestions.forEach((entry, position) => {
+        const question = entry.question;
+        const index = entry.index;
         // The server sends the wording the student saw (option text, درست/نادرست,
         // pair matches); the raw stored value stays only as a last resort.
         const answerText =
@@ -4297,6 +4348,17 @@
               : JSON.stringify(question.answer == null ? '' : question.answer);
         const statements = Array.isArray(question.statements) ? question.statements : [];
         const autoMark = question.autoEarned != null ? question.autoEarned : question.earned;
+        // The three marks stay apart: the question's own mark, the machine's
+        // mark and the mark this answer will actually carry.
+        const finalBadge = D.badge('نمرهٔ نهایی: —', 'green');
+        const markInputs = [];
+        const updateMarks = () => {
+          const total = U.sum(markInputs, (entry) => {
+            const raw = entry.input.value.trim();
+            return raw === '' ? Number(entry.auto) || 0 : Number(raw) || 0;
+          });
+          finalBadge.textContent = 'نمرهٔ نهایی: ' + U.faNum(U.roundTo(total, 2));
+        };
         let score = null;
         if (!statements.length) {
           score = D.input({
@@ -4304,20 +4366,25 @@
             min: '0',
             max: String(question.points),
             step: '0.25',
-            value: question.teacherScore == null ? '' : String(question.teacherScore),
+            value: prefillScore(question),
             placeholder: U.faNum(autoMark)
           });
+          score.addEventListener('input', updateMarks);
+          markInputs.push({ input: score, auto: autoMark });
           scoreInputs.push({ index: index, input: score });
         }
         const statementRows = statements.map((statement) => {
+          const statementAuto = statement.autoEarned != null ? statement.autoEarned : statement.earned;
           const input = D.input({
             type: 'number',
             min: '0',
             max: String(statement.points),
             step: '0.25',
-            value: statement.teacherScore == null ? '' : String(statement.teacherScore),
-            placeholder: U.faNum(statement.autoEarned != null ? statement.autoEarned : statement.earned)
+            value: prefillScore(statement),
+            placeholder: U.faNum(statementAuto)
           });
+          input.addEventListener('input', updateMarks);
+          markInputs.push({ input: input, auto: statementAuto });
           statementInputs.push({ index: index, id: statement.id, input: input });
           const given = statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : '—';
           return h('div', { class: 'field-row' },
@@ -4331,25 +4398,33 @@
         m.body.appendChild(
           h(
             'div',
-            { class: 'card' },
+            { class: 'card' + (needsTeacherLook(question) ? ' is-review' : '') },
             h(
               'div',
               { class: 'card-head' },
-              h('h3', { text: 'سؤال ' + U.faNum(index + 1) + ' — ' + typeLabel(question.type) }),
-              D.badge(U.faNum(question.points) + ' نمره', 'violet')
+              h('h3', { text: 'سؤال ' + U.faNum(position + 1) + ' — ' + typeLabel(question.type) }),
+              h('div', { class: 'inline' },
+                D.badge('بارم سؤال: ' + U.faNum(question.points), 'violet'),
+                D.badge('نمرهٔ خودکار: ' + U.faNum(autoMark), 'gray'),
+                finalBadge)
             ),
             h('p', { text: question.text }),
             D.formulas(question),
             h('p', { class: 'muted', text: 'پاسخ دانش‌آموز: ' + (answerText || '—') }),
             h('p', { class: 'muted', text: 'کلید: ' + (question.correctAnswer || '—') }),
+            question.needsReview === true
+              ? h('p', { class: 'muted', text: question.reviewReason || 'پاسخ نزدیک به پاسخ صحیح' })
+              : null,
             statements.length
               ? h('div', {},
-                  h('p', { class: 'muted', text: 'این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمره خودکار: ' + U.faNum(autoMark) }),
+                  h('p', { class: 'muted', text: 'این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمرهٔ خودکار: ' + U.faNum(autoMark) }),
                   statementRows)
-              : D.field('نمره (۰ تا ' + U.faNum(question.points) + ')', score,
-                  'نمره خودکار: ' + U.faNum(autoMark) + ' — هر مقدار مضربی از ۰٫۲۵ باشد.')
+              : D.field('نمرهٔ نهایی (۰ تا ' + U.faNum(question.points) + ')', score,
+                  'بارم سؤال ' + U.faNum(question.points) + ' — نمرهٔ خودکار ' + U.faNum(autoMark) +
+                  ' — هر مقدار مضربی از ۰٫۲۵ باشد.')
           )
         );
+        updateMarks();
       });
       // The note is saved with the marks and reaches the student only with the
       // released result, never before the teacher publishes it.
@@ -4515,7 +4590,10 @@
         h('div', { class: 'card-head' }, h('h3', { text: 'تحلیل سؤال‌ها بر اساس پاسخ‌برگ‌های ثبت‌شده' })),
         h(
           'div',
-          { class: 'grid-2' },
+          // Two equal cards that may each shrink below their table's min-width:
+          // the table then scrolls inside its own .table-wrap instead of the
+          // left card running off the page on desktop.
+          { class: 'report-pair' },
           h(
             'div',
             null,

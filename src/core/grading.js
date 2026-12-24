@@ -137,9 +137,105 @@
     };
   }
 
+  /*
+   * A near answer is a short/fill answer that misses the exact match but covers
+   * enough of the accepted answer to be worth a teacher's look.
+   *
+   * The evidence has to be measurable and repeatable: the accepted answer is
+   * broken into its meaningful words (a stopword such as «و» or a suffix such
+   * as «های» decides nothing), and every one of those words is looked for in
+   * the student's answer — verbatim, inside a longer word («مکان» in «مکانه»),
+   * or as a close variant by character-bigram overlap. The share of covered
+   * words is the coverage; below `NEAR_COVERAGE` the answer is simply wrong and
+   * stays wrong, so an unrelated answer never raises a review flag.
+   */
+  const NEAR_STOPWORDS = new Set([
+    'و', 'از', 'به', 'در', 'با', 'که', 'را', 'یا', 'بر', 'تا', 'ها', 'های', 'می', 'این', 'آن', 'است', 'بود', 'هر', 'یک'
+  ]);
+  const NEAR_WORD_SIMILARITY = 0.55;
+  const NEAR_COVERAGE = 0.5;
+
+  function meaningfulWords(text) {
+    return String(text == null ? '' : text)
+      .split(' ')
+      .map((word) => word.trim())
+      .filter((word) => word.length >= 2 && !NEAR_STOPWORDS.has(word));
+  }
+
+  /** Dice coefficient over character bigrams: how much two words share, 0..1. */
+  function bigramSimilarity(a, b) {
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    if (a.length < 2 || b.length < 2) return 0;
+    const grams = new Map();
+    for (let i = 0; i < a.length - 1; i += 1) {
+      const gram = a.slice(i, i + 2);
+      grams.set(gram, (grams.get(gram) || 0) + 1);
+    }
+    let shared = 0;
+    for (let i = 0; i < b.length - 1; i += 1) {
+      const gram = b.slice(i, i + 2);
+      const left = grams.get(gram) || 0;
+      if (left > 0) {
+        grams.set(gram, left - 1);
+        shared += 1;
+      }
+    }
+    return (2 * shared) / (a.length - 1 + b.length - 1);
+  }
+
+  function wordMatches(target, said) {
+    if (!target || !said) return false;
+    if (target === said) return true;
+    if (target.length >= 3 && said.length >= 3 && (target.indexOf(said) >= 0 || said.indexOf(target) >= 0)) return true;
+    return bigramSimilarity(target, said) >= NEAR_WORD_SIMILARITY;
+  }
+
+  /** How much of the accepted answer the student's answer covers, 0..1. */
+  function nearCoverage(accepted, given) {
+    const target = meaningfulWords(accepted);
+    const said = meaningfulWords(given);
+    if (!target.length || !said.length) {
+      // Nothing but stopwords on one side: fall back to how much of the whole
+      // string the two share, so a one-word answer is still measured.
+      return bigramSimilarity(String(accepted).replace(/ /g, ''), String(given).replace(/ /g, ''));
+    }
+    const covered = target.filter((word) => said.some((candidate) => wordMatches(word, candidate))).length;
+    return covered / target.length;
+  }
+
+  /**
+   * The review fields a near answer carries: a flag, a partial mark in whole
+   * quarters strictly inside the question's mark, and a short reason. No flag
+   * and no mark when the answer is simply wrong or the question is too small to
+   * carry a partial mark. The automatic mark itself is never changed by this.
+   */
+  function nearAnswerSuggestion(accepted, given, points) {
+    const none = { needsReview: false, suggestedScore: null };
+    if (!(points >= 2 * CM.scoring.QUARTER)) return none;
+    let best = 0;
+    (accepted || []).forEach((candidate) => {
+      const coverage = nearCoverage(candidate, given);
+      if (coverage > best) best = coverage;
+    });
+    if (best < NEAR_COVERAGE) return none;
+    const ceiling = CM.scoring.roundToQuarter(points - CM.scoring.QUARTER);
+    const suggested = Math.min(ceiling, Math.max(CM.scoring.QUARTER, CM.scoring.roundToQuarter(best * points)));
+    // A suggestion that is not a real part of the mark (nothing, or all of it)
+    // is no suggestion at all.
+    if (!(suggested > 0) || !(suggested < points)) return none;
+    return {
+      needsReview: true,
+      suggestedScore: suggested,
+      reviewReason: 'پاسخ نزدیک به پاسخ صحیح؛ پوشش حدود ' + U.faNum(Math.round(best * 100)) + '٪'
+    };
+  }
+
   /**
    * Grades one answer. Returns:
    *   { auto:boolean, isCorrect:boolean|null, earned:number, requiresManual:boolean }
+   * plus, for a short/fill answer that is near the accepted one, the review
+   * fields `needsReview`, `suggestedScore` and `reviewReason`.
    */
   function gradeAnswer(question, answer, settings) {
     const cfg = normalizeSettings(settings);
@@ -216,7 +312,13 @@
       const rule = question.caseSensitive === true ? Object.assign({}, cfg, { caseInsensitive: false }) : cfg;
       const given = U.normalizeAnswer(answer, rule);
       const ok = accepted.some((candidate) => U.normalizeAnswer(candidate, rule) === given);
-      return { auto: true, isCorrect: ok, earned: ok ? U.roundTo(points, 2) : 0, requiresManual: false };
+      if (ok) return { auto: true, isCorrect: true, earned: U.roundTo(points, 2), requiresManual: false };
+      // The mark stays zero: a near answer only suggests a partial mark for the
+      // teacher to confirm, it never awards one by itself.
+      return Object.assign(
+        { auto: true, isCorrect: false, earned: 0, requiresManual: false },
+        nearAnswerSuggestion(accepted.map((candidate) => U.normalizeAnswer(candidate, rule)), given, points)
+      );
     }
     return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
   }
@@ -243,6 +345,11 @@
         teacherScore: null,
         feedback: '',
         requiresManual: result.requiresManual,
+        // A near short/fill answer travels with the partial mark it suggests,
+        // so the grading sheet can prefill it; the teacher still decides.
+        needsReview: result.needsReview === true,
+        suggestedScore: result.suggestedScore == null ? null : result.suggestedScore,
+        reviewReason: result.reviewReason || '',
         // Grouped true/false: the per-statement result the teacher reviews.
         statements: result.statements || null,
         order: index

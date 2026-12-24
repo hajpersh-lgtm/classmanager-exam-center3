@@ -399,6 +399,12 @@ body.nav-open { overflow: hidden; }
    widened the whole page at tablet widths instead of scrolling in .table-wrap. */
 .grid-2 { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+/* The two «بیشترین خطا» / «بیشترین پاسخ درست» report cards. Equal tracks whose
+   items may shrink below their table's own min-width (`min-width: 0`), so the
+   card never widens the page; the table wraps inside its card instead. */
+.report-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+.report-pair > * { min-width: 0; }
+.report-pair .table-wrap, .report-pair .data-table { min-width: 0; }
 .stats-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
 .stat-card {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
@@ -705,6 +711,13 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 /* ------------------------------------------------------------- grading */
 .grade-card { border: 1px solid var(--line); border-radius: 13px; padding: 14px; margin-bottom: 11px; }
 .grade-card h4 { font-size: 12px; line-height: 2; margin-bottom: 8px; }
+/* A mark the teacher still has to decide — a near answer flagged for review or a
+   manual answer with no mark yet — is tinted softly, never shown as an error.
+   A confirmed answer keeps its normal card. */
+.grade-card.is-review,
+.card.is-review { background: var(--red-soft); border-color: #ffd9e0; }
+/* The question's own mark, the machine's mark and the final mark, kept apart. */
+.grade-marks { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
 .grade-answer { background: #faf8ff; border-radius: 9px; padding: 9px 11px; font-size: 12px; line-height: 2; margin-bottom: 9px; white-space: pre-wrap; word-break: break-word; }
 .grade-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .grade-controls input { width: 100px; }
@@ -865,6 +878,7 @@ input.runner-answer { min-height: 48px; }
 @media (max-width: 900px) {
   .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .grid-3 { grid-template-columns: minmax(0, 1fr); }
+  .report-pair { grid-template-columns: minmax(0, 1fr); }
   .page-head h1 { font-size: 19px; }
   .form-grid, .form-grid-3 { grid-template-columns: 1fr; }
   .workspace-chip { display: none; }
