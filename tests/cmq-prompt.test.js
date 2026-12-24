@@ -54,7 +54,10 @@ test('the prompt evaluates all six types by their real structural requirements',
   assert.match(text, /دقیقاً یکی باید درست و تمام گزینه‌های دیگر باید به‌طور مستند نادرست باشند/);
   assert.match(text, /اگر همهٔ گزینه‌های منبع صحیح‌اند/);
   assert.match(text, /حداقل دو گزینهٔ صحیحِ مستقل و قابل اثبات و حداقل یک گزینهٔ انحرافیِ قطعاً نادرست/);
-  assert.match(text, /true_false: یک گزاره روشن و تک‌موضوعی/);
+  assert.match(text, /true_false: فقط به‌صورت گروهی مجاز است/);
+  assert.match(text, /هر سؤال true_false باید ۳ تا ۶ گزارهٔ مستقل/);
+  assert.match(text, /گزارهٔ نادرست نباید پرت، مضحک، بی‌معنی/);
+  assert.match(text, /نادرستی آن با همان سند قابل اثبات باشد/);
   assert.match(text, /fill_blank: فقط یک جای خالی در هر سؤال/);
   assert.match(text, /matching: فقط وقتی استفاده کن که دست‌کم دو جفت کامل و صریح/);
   assert.match(text, /numeric: فقط وقتی استفاده کن که داده‌ها و عملیات لازم/);
@@ -74,7 +77,9 @@ test('the answer structures match CMQ 1.0.0', () => {
   assert.match(text, /answer\.value رشته یا آرایه‌ای از پاسخ‌های دقیق پذیرفته‌شده/);
   assert.match(text, /فیلد acceptedAnswers جداگانه را به‌عنوان منبع پاسخ استفاده نکن/);
   assert.match(text, /answer\.value آرایه‌ای از اشیای \{left,right\}/);
-  assert.match(text, /answer\.value فقط true یا false واقعی/);
+  assert.match(text, /true_false: فقط به‌صورت گروهی و با ۳ تا ۶ گزاره مجاز است/);
+  assert.match(text, /answer\.provenance در سطح اصلی سؤال اجباری است/);
+  assert.match(text, /answer\.value در سطح سؤال وجود ندارد/);
   assert.match(text, /answer\.value عدد واقعی/);
   assert.match(text, /answer\.value نباید null باشد و provenance نباید unknown باشد/);
   assert.match(text, /provenance را inferred قرار بده/);
@@ -88,6 +93,19 @@ test('an impossible conversion drops only that question and reports the reason',
   assert.match(text, /سایر سؤال‌های معتبر را حفظ کن/);
   assert.match(text, /برای جبران سؤال حذف‌شده، سؤال جدید نساز/);
   assert.match(text, /اگر هیچ سؤال معتبری باقی نماند، ZIP تولید نکن/);
+});
+
+test('true/false remains grouped in both prompt modes, including original-type mode', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.match(text, /درست و نادرست تک‌گزاره‌ای مجاز نیست/);
+    assert.match(text, /۳ تا ۶ گزاره/);
+    assert.match(text, /گزارهٔ نادرست را با تغییر هدفمند/);
+    assert.match(text, /پرت، مضحک، بی‌معنی، مبهم/);
+    assert.match(text, /answer\.provenance/);
+  }
+  const keep = prompt.build({ autoGradeOnly: false });
+  assert.match(keep, /اگر مجموعهٔ معتبر ۳ تا ۶ گزاره‌ای شکل نمی‌گیرد، سؤال را به‌صورت تک‌گزاره‌ای خروجی نده/);
+  assert.match(keep, /اگر دست‌کم یکی از پاسخ‌ها با استدلال قطعی/);
 });
 
 test('the original-type mode still preserves essays and short answers', () => {
@@ -165,7 +183,7 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
 });
 
 test('prompt version 3.0.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.0.0');
+  assert.equal(prompt.version, '3.0.1');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
