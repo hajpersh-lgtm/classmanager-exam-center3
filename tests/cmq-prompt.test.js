@@ -57,6 +57,8 @@ test('the prompt evaluates all six types by their real structural requirements',
   assert.match(text, /true_false: فقط به‌صورت گروهی مجاز است/);
   assert.match(text, /هر سؤال true_false باید ۳ تا ۶ گزارهٔ مستقل/);
   assert.match(text, /گزارهٔ نادرست نباید پرت، مضحک، بی‌معنی/);
+  assert.match(text, /به‌صورت تصادفی یا شبه‌تصادفی تصمیم بگیر هر واقعیت را/);
+  assert.match(text, /برای ایجاد تنوع پاسخ‌ها را جابه‌جا یا تصادفی نکن/);
   assert.match(text, /نادرستی آن با همان سند قابل اثبات باشد/);
   assert.match(text, /fill_blank: فقط یک جای خالی در هر سؤال/);
   assert.match(text, /matching: فقط وقتی استفاده کن که دست‌کم دو جفت کامل و صریح/);
@@ -99,7 +101,8 @@ test('true/false remains grouped in both prompt modes, including original-type m
   for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
     assert.match(text, /درست و نادرست تک‌گزاره‌ای مجاز نیست/);
     assert.match(text, /۳ تا ۶ گزاره/);
-    assert.match(text, /گزارهٔ نادرست را با تغییر هدفمند/);
+    assert.match(text, /گزارهٔ نادرستِ ساخته‌شده در هر تبدیل مجاز باید با تغییر هدفمند/);
+    assert.match(text, /برای ایجاد تنوع، کلید آن‌ها را تغییر نده/);
     assert.match(text, /پرت، مضحک، بی‌معنی، مبهم/);
     assert.match(text, /answer\.provenance/);
   }
@@ -205,8 +208,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.0.2 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.0.2');
+test('prompt version 3.0.3 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.0.3');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
