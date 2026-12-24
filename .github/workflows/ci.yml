@@ -279,6 +279,7 @@ jobs:
         run: npm test
 
   e2e:
+    timeout-minutes: 15
     # The API-level suite (tests/e2e) is the only job that boots the real server
     # and drives it over HTTP, which is why it is its own job: a red run names
     # "API-level E2E" and not a unit suite. Everything it touches is created for
@@ -392,7 +393,7 @@ jobs:
           tail -n 200 /tmp/xdars-e2e-api.log
           exit 1
       - name: Run the API-level E2E suite
-        run: npm run test:e2e
+        run: node --test --test-timeout=30000 tests/e2e/*.test.js
       - name: Print the API server log on failure
         if: failure()
         run: tail -n 200 /tmp/xdars-e2e-api.log
