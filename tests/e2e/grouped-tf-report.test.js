@@ -103,6 +103,6 @@ test('the exam report breaks a grouped true/false question down statement by sta
       'the question total is the sum of its statements'
     );
   } finally {
-    await context.cleanup();
+    await H.cleanup(context);
   }
 });
