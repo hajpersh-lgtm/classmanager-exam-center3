@@ -10,7 +10,7 @@ Status of this document: describes **CMQ 3.0 as implemented** in this repository
 AI extraction system and Exam Center. Nothing in the format depends on ChatGPT or on any
 other vendor.
 
-The **prompt** (`CM.CMQ_PROMPT.version`) is `3.0.0` and produces a package whose
+The **prompt** (`CM.CMQ_PROMPT.version`) is `3.0.7` and produces a package whose
 `schemaVersion` is `1.1.0`. The two extensions 1.1.0 adds over 1.0.0 are the strict question
 contract (§5.1) and grouped true/false statements (§5.2). Both are additive: a `1.0.0`
 package is still read, with the wider option rule and the single-boolean true/false it was
@@ -86,7 +86,7 @@ Asset rules:
   "questionCount": 20,
   "assetCount": 3,
   "questionTypes": ["single_choice", "multiple_select", "true_false", "matching"],
-  "extraction": { "provider": "openai", "model": "…", "promptVersion": "3.0.0" },
+  "extraction": { "provider": "openai", "model": "…", "promptVersion": "3.0.7" },
   "integrity": { "algorithm": "sha256", "questionsSha256": "…" },
   "notes": "optional free text"
 }
@@ -851,9 +851,10 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - `PATCH` — documentation or clarification only.
 
 CMQ 1.0.0 is the original data contract. CMQ 3.0 is the current one: the prompt
-(`CM.CMQ_PROMPT.version`, `3.0.0`) produces a package that declares `schemaVersion` `1.1.0`,
+(`CM.CMQ_PROMPT.version`, `3.0.7`) produces a package that declares `schemaVersion` `1.1.0`,
 and `CM.CMQ.SCHEMA_VERSION` / `CM.CMQ_PROMPT.schemaVersion` are the single source of truth in
-code.
+code — the prompt reads the package version from the reader's constant, so the two can not
+disagree.
 
 | Version | Adds | Consumer behaviour |
 | --- | --- | --- |

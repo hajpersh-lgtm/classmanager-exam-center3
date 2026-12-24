@@ -274,6 +274,15 @@ test('prompt version 3.0.7 is carried into both built prompt modes', () => {
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
 
+test('the prompt declares the package version the reader exports', () => {
+  // One package-format version in code: the prompt reads it from the reader, so
+  // a built package can never declare a contract the reader does not know.
+  assert.equal(prompt.schemaVersion, '1.1.0');
+  assert.equal(prompt.schemaVersion, CM.CMQ.SCHEMA_VERSION);
+  assert.ok(prompt.build().includes('"schemaVersion": "' + prompt.schemaVersion + '"'));
+  assert.ok(prompt.build({ autoGradeOnly: false }).includes('"schemaVersion": "' + prompt.schemaVersion + '"'));
+});
+
 test('the production CMQ screen renders one builder for copy, download and preview', () => {
   const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'), 'utf8');
   const start = ui.indexOf('async function renderImport(body)');

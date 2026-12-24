@@ -21,7 +21,11 @@
   const U = CM.util;
 
   const FORMAT = 'classmanager-cmq';
-  const SCHEMA_VERSION = '1.0.0';
+  // The package contract this app's prompt produces, and the one the reader
+  // holds to the strict rules: grouped true/false statements and the strict
+  // option counts. A package that declares the older 1.0.0 keeps the wider
+  // legacy rule, so published packages and old bank data stay readable.
+  const SCHEMA_VERSION = '1.1.0';
   const SUPPORTED_MAJOR = 1;
 
   const LIMITS = {
@@ -1885,12 +1889,6 @@
       map.set(name, entry);
     });
 
-    // A batch ZIP (exam-batch.zip) is a container of independent CMQ packages,
-    // not a package itself: the prompt asks for `packages/*.cmq.zip` beside
-    // `batch-manifest.json`, and each of those imports on its own. Importing the
-    // container directly used to fail with a bare "manifest.json missing"; the
-    // report now says what the file is and names the packages inside, so the
-    // teacher imports each one instead of guessing.
     const manifestEntry = map.get('manifest.json');
     const questionsEntry = map.get('questions.json');
     if (!manifestEntry || !manifestEntry.data) {

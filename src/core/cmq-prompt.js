@@ -17,8 +17,10 @@
   // two explicit extensions: grouped true/false statements and the strict
   // option counts (four for a single-answer question, four or five for a
   // multiple-answer one). A 1.0.0 package keeps being read with the wider rule
-  // it was written against.
-  const SCHEMA_VERSION = '1.1.0';
+  // it was written against. The version comes from the package reader so the
+  // prompt can never declare a contract the reader does not know; the fallback
+  // keeps this module loadable on its own.
+  const SCHEMA_VERSION = (CM.CMQ && CM.CMQ.SCHEMA_VERSION) || '1.1.0';
 
   // The six package types the live Xdars grader scores on its own. They are the
   // only types the auto-grade mode may produce; `short_answer` and `essay` are
@@ -502,6 +504,9 @@
 
   CM.CMQ_PROMPT = {
     version: PROMPT_VERSION,
+    // The package-format version the built prompt tells the assistant to
+    // declare, exported so the docs and the reader name the same number.
+    schemaVersion: SCHEMA_VERSION,
     options: OPTIONS,
     autoGradeTypes: AUTO_GRADE_TYPES.slice(),
     build: build,
