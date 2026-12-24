@@ -903,19 +903,21 @@
   }
 
   /**
-   * The server refuses a write to a question behind the furthest one reached
-   * when an exam forbids going back (`saveAnswer` in attempts.service.ts), so
-   * the sheet never offers a question the server would refuse: the furthest
-   * question and the one right after it stay open, everything behind it is
-   * locked, not merely discouraged. The window is deliberately narrower than
-   * the server's rule — a question past the next one has not been reached yet,
-   * and writing to one straight from a crafted request would leave every
-   * question it skipped locked for good (docs/EXAM-CONTROLS.md, «دامنهٔ قفل»).
+   * Whether the sheet may open a question of a «no going back» exam.
+   *
+   * The rule is the server's own (`saveAnswer` in attempts.service.ts): a write
+   * before the furthest question reached is refused only when that question
+   * already carries a saved answer. A question the student left blank therefore
+   * stays open for good — opening a later one can never lock it permanently
+   * (docs/EXAM-CONTROLS.md, «قفل بازگشت») — while an answer the student already
+   * gave cannot be rewritten. The window is one step ahead of the furthest
+   * question: a question beyond it has not been reached yet.
    */
-  function questionIsOpen(allowPreviousQuestion, furthest, index) {
+  function questionIsOpen(allowPreviousQuestion, furthest, answeredAtIndex, index) {
     // Only an explicit `false` locks: a snapshot saved before the control
     // existed carries no key, and the API reports the permissive default for it.
     if (allowPreviousQuestion !== false) return true;
+    if (index < furthest) return answeredAtIndex !== true;
     return index >= furthest && index <= furthest + 1;
   }
 
@@ -941,6 +943,10 @@
     // from them, so it never offers a question the server would refuse.
     const controls = attempt.controls || { allowPreviousQuestion: true, proctoring: false };
     let furthest = Number(attempt.furthestIndex) || 0;
+    // The questions the server confirmed it holds a real answer for. A local
+    // edit enters this set only after its save succeeded, so an optimistic value
+    // — or one the server refused — never counts as a finished question.
+    const answered = new Set(attempt.answeredIds || []);
     // Resuming a «no going back» exam opens the question the student last
     // reached; behind it the server would refuse the write anyway.
     let active = initialQuestionIndex(
@@ -950,14 +956,47 @@
     );
     // Which questions the sheet may open. The decision is the server's own rule,
     // kept in one testable place.
-    function canOpen(index) {
-      return questionIsOpen(controls.allowPreviousQuestion, furthest, index);
+    function isAnswered(index) {
+      const question = attempt.exam.questions[index];
+      return Boolean(question) && answered.has(question.id);
     }
-    // The «بعدی» button of the question on screen, refreshed when the server
-    // reports progress instead of re-rendering the answer being read.
-    let nextButton = null;
-    function nextDisabled() {
-      return active >= attempt.exam.questions.length - 1 || !canOpen(active + 1);
+    function canOpen(index) {
+      return questionIsOpen(controls.allowPreviousQuestion, furthest, isAnswered(index), index);
+    }
+    // The footer of the question on screen, rendered on its own so a save can
+    // refresh the «بعدی» button without re-rendering the answer being read.
+    const footerHost = h('div');
+    // A move the student asked for while the question on screen has no saved
+    // answer. It waits for an explicit confirmation: opening a question, or an
+    // optimistic local edit, is never treated as answering it.
+    let pendingSkip = null;
+
+    /** The question on screen has no answer the server stored. */
+    function currentUnsaved() {
+      return !isAnswered(active);
+    }
+
+    function goTo(index) {
+      pendingSkip = null;
+      active = index;
+      renderQuestion();
+      renderNav();
+    }
+
+    /**
+     * A chip, «قبلی» or «بعدی». Moving forward past a question the server holds
+     * no answer for asks first, so a blank question is left on purpose and never
+     * by a stray click — and because the server keeps a blank question writable,
+     * the student can still come back and answer it.
+     */
+    function moveTo(index) {
+      if (index === active || index < 0 || index >= attempt.exam.questions.length) return;
+      if (index > active && currentUnsaved()) {
+        pendingSkip = index;
+        renderFooter();
+        return;
+      }
+      goTo(index);
     }
     // Countdown anchored to the server's own clock: a wrong device clock or a
     // throttled background tab cannot stretch the exam past its expiry.
@@ -982,17 +1021,20 @@
     }
 
     const navHost = h('div', { class: 'chip-row' });
-    // Why a chip is locked: a question already left behind cannot be reopened,
-    // and one beyond the next has not been reached yet.
+    // Why a chip is locked: an answer the student already gave and left behind
+    // cannot be rewritten, and a question beyond the next one has not been
+    // reached yet. A question left blank is never locked.
     function lockReason(index) {
       return index < furthest
-        ? 'در این آزمون بازگشت به سؤال‌های قبلی مجاز نیست.'
+        ? 'پاسخ این سؤال ثبت شده و در این آزمون قابل تغییر نیست.'
         : 'پس از پاسخ دادن به سؤال فعلی باز می‌شود.';
     }
     function renderNav() {
       navHost.textContent = '';
       attempt.exam.questions.forEach((question, index) => {
-        const answered = answers[question.id] !== undefined && answers[question.id] !== '' && answers[question.id] !== null;
+        // The answered mark follows the answers the server confirmed, never the
+        // value an unsaved local edit put in `answers`.
+        const saved = answered.has(question.id);
         // A question the sheet may not open is disabled, not hidden: the student
         // still sees how far the exam goes. A real `disabled` button takes no
         // click and no tab stop, so a locked chip can never send the write the
@@ -1003,8 +1045,8 @@
           disabled: !open,
           title: open ? null : lockReason(index),
           'aria-label': open ? null : 'سؤال ' + U.faNum(index + 1) + ' — قفل شده',
-          class: 'chip chip-btn' + (index === active ? ' active' : '') + (answered ? ' answered' : '') + (flags.has(question.id) ? ' flagged' : ''),
-          onclick: () => { active = index; renderQuestion(); renderNav(); }
+          class: 'chip chip-btn' + (index === active ? ' active' : '') + (saved ? ' answered' : '') + (flags.has(question.id) ? ' flagged' : ''),
+          onclick: () => moveTo(index)
         }, h('span', { text: U.faNum(index + 1) })));
       });
     }
@@ -1015,25 +1057,39 @@
     async function save(questionId, value) {
       // The local answer is updated first: a second gesture (the next checkbox
       // or the next matching row) must build on what the student just chose,
-      // not on the state captured when the question was rendered.
+      // not on the state captured when the question was rendered. It stays local
+      // until the server confirms it — the answered mark and the next question
+      // follow the confirmation, never this value.
       answers[questionId] = value;
       renderNav();
       const request = state.client
         .put('/student/attempts/' + attempt.id + '/answers/' + questionId, { answer: value })
         .then((result) => {
-          // The server owns the progress counter; the sheet follows what it
-          // reports rather than guessing, so the next question unlocks exactly
-          // when the server says it may be opened.
-          const reported = Number(result && result.furthestIndex);
-          if (Number.isFinite(reported) && reported > furthest) {
-            furthest = reported;
-            renderNav();
-            // The question on screen is untouched, only its «بعدی» control
-            // follows the progress the server just reported.
-            if (nextButton) nextButton.disabled = nextDisabled();
+          // The server owns both the stored answer and the progress counter, so
+          // the sheet takes from its response what it kept (`value`), whether
+          // that counts as an answer (`answered`) and how far the student moved.
+          if (result && Object.prototype.hasOwnProperty.call(result, 'value')) {
+            if (result.value === null || result.value === undefined) delete answers[questionId];
+            else answers[questionId] = result.value;
           }
+          if (result && result.answered === true) answered.add(questionId);
+          else answered.delete(questionId);
+          const reported = Number(result && result.furthestIndex);
+          if (Number.isFinite(reported) && reported > furthest) furthest = reported;
+          renderNav();
+          // The question on screen is untouched, only its footer follows the
+          // progress the server just reported.
+          renderFooter();
         })
         .catch((error) => {
+          if (error && error.status === 409) {
+            // The sheet was working from a stale picture (another tab moved past
+            // this question, or the answer was already stored). The value is not
+            // dropped silently: the student is told and the sheet re-reads what
+            // the server actually holds.
+            resync(error);
+            return;
+          }
           D.toast(error.message, 'error');
         })
         .finally(() => inflight.delete(request));
@@ -1041,9 +1097,42 @@
       return request;
     }
 
+    // One reload at a time: a burst of refused saves must not queue several
+    // copies of the same sheet.
+    let resyncing = null;
+    function resync(error) {
+      if (!resyncing) {
+        resyncing = state.client
+          .get('/student/attempts/' + attempt.id)
+          .then((fresh) => {
+            if (!fresh || fresh.expired) {
+              D.toast('زمان آزمون به پایان رسیده است.', 'error');
+              renderStudent();
+              return;
+            }
+            Object.keys(answers).forEach((key) => delete answers[key]);
+            Object.assign(answers, fresh.answers || {});
+            answered.clear();
+            (fresh.answeredIds || []).forEach((id) => answered.add(id));
+            flags.clear();
+            (fresh.flags || []).forEach((id) => flags.add(id));
+            furthest = Number(fresh.furthestIndex) || 0;
+            pendingSkip = null;
+            renderNav();
+            renderQuestion();
+          })
+          .catch(() => {})
+          .finally(() => {
+            resyncing = null;
+          });
+      }
+      return resyncing.then(() => {
+        D.toast(error.message + ' وضعیت آزمون از سرور به‌روزرسانی شد.', 'error');
+      });
+    }
+
     function renderQuestion() {
       const question = attempt.exam.questions[active];
-      nextButton = null;
       // An exam published without questions must not crash the sheet; the
       // student can still deliver it (the server grades it as it is).
       if (!question) {
@@ -1067,6 +1156,12 @@
             })
           }))
       ));
+      // A question whose answer the server already holds, and that is behind the
+      // furthest one, can no longer be rewritten: saying so on the card beats a
+      // refusal the student only discovers when the next edit is refused.
+      if (!canOpen(active)) {
+        body.appendChild(h('div', { class: 'notice notice-warn', role: 'alert' }, h('span', { text: lockReason(active) })));
+      }
       body.appendChild(h('p', { class: 'question-text', text: question.text }));
       // `formulas()` answers null when the question has none, so append through
       // the null-safe helper: a plain appendChild(null) failed the whole sheet.
@@ -1165,21 +1260,61 @@
         body.appendChild(input);
       }
 
+      setView(questionHost, [body, footerHost]);
+      renderFooter();
+    }
+
+    /**
+     * The confirmation a forward move needs while the question on screen has no
+     * saved answer. It is inline rather than a browser dialog: the student sees
+     * which question they are about to leave blank, and because the server keeps
+     * a blank question writable, they can still come back and answer it.
+     */
+    function skipNotice() {
+      const target = pendingSkip;
+      return h('div', { class: 'notice notice-warn', role: 'alert' },
+        h('span', { text: 'پاسخ سؤال ' + U.faNum(active + 1) + ' هنوز ثبت نشده است؛ می‌توانید بعداً به آن بازگردید و پاسخ دهید.' }),
+        h('div', { class: 'inline' },
+          D.button('بمانم و پاسخ دهم', {
+            variant: 'ghost',
+            small: true,
+            onclick: () => { pendingSkip = null; renderFooter(); }
+          }),
+          D.button('رد کردن و رفتن به سؤال ' + U.faNum(target + 1), {
+            variant: 'secondary',
+            small: true,
+            onclick: () => goTo(target)
+          })
+        )
+      );
+    }
+
+    /** «قبلی», «بعدی» and the skip confirmation of the question on screen. */
+    function renderFooter() {
+      const total = attempt.exam.questions.length;
+      if (!total) {
+        footerHost.textContent = '';
+        return;
+      }
+      // Answering the question the notice is about removes its reason to exist.
+      if (pendingSkip != null && isAnswered(active)) pendingSkip = null;
       // «قبلی» is absent, not merely disabled, when the exam forbids going back:
       // there is no gesture left that would reach an earlier question.
-      nextButton = D.button('بعدی', {
+      const next = D.button('بعدی', {
         variant: 'secondary',
-        disabled: nextDisabled(),
-        onclick: () => { active += 1; renderQuestion(); renderNav(); }
+        disabled: active >= total - 1 || !canOpen(active + 1),
+        title: currentUnsaved() ? 'پاسخ این سؤال هنوز ثبت نشده است.' : null,
+        onclick: () => moveTo(active + 1)
       });
-      const footer = h('div', { class: 'btn-row' },
-        controls.allowPreviousQuestion
-          ? D.button('قبلی', { variant: 'ghost', disabled: active === 0, onclick: () => { active -= 1; renderQuestion(); renderNav(); } })
-          : null,
-        nextButton
-      );
-      setView(questionHost, body);
-      questionHost.appendChild(footer);
+      setView(footerHost, [
+        pendingSkip == null ? null : skipNotice(),
+        h('div', { class: 'btn-row' },
+          controls.allowPreviousQuestion
+            ? D.button('قبلی', { variant: 'ghost', disabled: active === 0, onclick: () => moveTo(active - 1) })
+            : null,
+          next
+        )
+      ]);
     }
 
     let submitting = false;
