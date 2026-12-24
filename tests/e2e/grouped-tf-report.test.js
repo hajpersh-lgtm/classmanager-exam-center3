@@ -104,5 +104,6 @@ test('the exam report breaks a grouped true/false question down statement by sta
     );
   } finally {
     await H.cleanup(context);
+    await H.closeContext(context);
   }
 });
