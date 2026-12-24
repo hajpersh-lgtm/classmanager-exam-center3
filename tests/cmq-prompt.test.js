@@ -81,7 +81,7 @@ test('the answer structures match CMQ 1.0.0', () => {
   assert.match(text, /answer\.value آرایه‌ای از اشیای \{left,right\}/);
   assert.match(text, /true_false: فقط به‌صورت گروهی و با ۳ تا ۶ گزاره مجاز است/);
   assert.match(text, /answer\.provenance در سطح اصلی سؤال اجباری است/);
-  assert.match(text, /answer\.value در سطح سؤال وجود ندارد/);
+  assert.match(text, /answer\.value در سطح اصلی سؤال نباید وجود داشته باشد/);
   assert.match(text, /answer\.value عدد واقعی/);
   assert.match(text, /کلید پاسخ باید کامل و قابل‌ردیابی باشد و provenance نباید unknown باشد/);
   assert.match(text, /provenance را inferred قرار بده/);
