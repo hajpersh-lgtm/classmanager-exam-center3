@@ -1867,6 +1867,11 @@
         const manual = answers.filter((a) => a.requiresManual || a.type === 'essay');
         const pending = manual.filter((a) => a.teacherScore == null);
         const earned = U.sum(answers, (a) => a.earned);
+        // A grouped true/false question is marked statement by statement, so the
+        // report carries one row per statement: how many students answered it,
+        // how many got it right and the marks it earned, next to the question's
+        // own aggregate.
+        const statements = (Array.isArray(q.statements) ? q.statements : []).filter((row) => row && row.id);
         return {
           questionId: q.id,
           order: index,
@@ -1878,7 +1883,25 @@
           correct: correct.length,
           correctRate: answered.length ? U.roundTo((correct.length / answered.length) * 100, 1) : null,
           averageEarned: answers.length ? U.roundTo(earned / answers.length, 2) : null,
-          pendingManual: pending.length
+          pendingManual: pending.length,
+          statements: statements.map((statement) => {
+            const rows = answers
+              .map((a) => (Array.isArray(a.statements) ? a.statements : []).find((row) => row && row.id === statement.id))
+              .filter(Boolean);
+            const given = rows.filter((row) => row.answer === true || row.answer === false);
+            const right = rows.filter((row) => row.isCorrect === true);
+            return {
+              id: statement.id,
+              text: statement.text,
+              points: Number(statement.points) || 0,
+              answered: given.length,
+              // Not `correct`: that name is the answer key everywhere else, and
+              // a report row must never look like one.
+              correctCount: right.length,
+              correctRate: given.length ? U.roundTo((right.length / given.length) * 100, 1) : null,
+              averageEarned: rows.length ? U.roundTo(U.sum(rows, (row) => row.earned) / rows.length, 2) : null
+            };
+          })
         };
       });
     }

@@ -107,3 +107,38 @@ test('the exam report breaks a grouped true/false question down statement by sta
     await H.closeContext(context);
   }
 });
+
+test('a grouped question whose statements can not be spread over the exam mark is refused', async () => {
+  const context = await H.createContext();
+  try {
+    const teacher = await H.teacherFixture(context, { email: `${H.unique('report.teacher')}@xdars.test` });
+    const tf = await H.createQuestion(teacher, {
+      type: 'tf',
+      text: 'شش گزاره با بارم یک‌چهارم.',
+      points: 1.5,
+      statements: [1, 2, 3, 4, 5, 6].map((n) => ({
+        text: 'گزاره شماره ' + n + ' برای آزمون بارم.',
+        correct: n % 2 === 1,
+        points: 0.25
+      }))
+    });
+    context.track('questions', tf.id);
+    // Six statements need at least 1.5 marks. An exam mark of 0.5 can not carry
+    // them, and the published snapshot would show statement marks that do not
+    // add up to the question, so the attach itself is refused.
+    const response = await teacher.session.post(`/workspaces/${teacher.workspaceId}/exams`, {
+      title: H.unique('آزمون بارم ناکافی'),
+      grade: 'ششم',
+      subject: 'ریاضی',
+      durationMinutes: 30,
+      type: 'graded',
+      settings: {},
+      questions: [{ questionId: tf.id, points: 0.5 }]
+    });
+    assert.equal(response.status, 422, JSON.stringify(response.body));
+    assert.match(JSON.stringify(response.body), /مجموع بارم گزاره‌ها/, 'the refusal names the statement marks');
+  } finally {
+    await H.cleanup(context);
+    await H.closeContext(context);
+  }
+});

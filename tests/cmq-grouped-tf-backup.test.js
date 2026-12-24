@@ -208,3 +208,40 @@ test('a restored CMQ review keeps the statements of a grouped draft', async () =
     { id: 's-3', text: 'زمین به دور خورشید می‌گردد.', correct: true, points: 5 }
   ]);
 });
+
+test('a restore keeps an unfinished grouped answer statement by statement', () => {
+  setup();
+  const classroom = CM.Service.createClass({ name: 'هشتم ب', grade: 'هشتم' });
+  const student = CM.Service.createStudent({ firstName: 'سارا', lastName: 'احمدی', classIds: [classroom.id] });
+  const question = CM.Service.saveQuestion(groupedQuestion());
+  const exam = CM.Service.saveExam({
+    title: 'آزمون نیمه‌کاره',
+    subject: 'علوم',
+    grade: 'هشتم',
+    type: 'graded',
+    duration: 30,
+    status: 'draft',
+    questions: [S.snapshotFromBankQuestion(question, question.points)]
+  });
+  CM.Service.setExamStatus(exam.id, 'published');
+  const assignment = CM.Service.createAssignment({
+    examId: exam.id, classId: classroom.id, type: 'graded', startsAt: now(-60000), dueAt: null, active: true
+  });
+  const started = CM.Service.startAttempt(assignment.id, student.id, now());
+  const asked = started.attempt.examSnapshot.questions[0];
+  const map = {};
+  map[asked.statements[0].id] = true;
+  map[asked.statements[1].id] = false;
+  CM.Service.saveAttemptAnswer(started.attempt.id, asked.id, { statements: map }, student.id, now());
+
+  const file = backupJson();
+  setup();
+  CM.Service.importBackup(file);
+
+  const attempt = CM.store.getState().attempts.find((row) => row.id === started.attempt.id);
+  assert.ok(attempt, 'the unfinished attempt came back');
+  // A boolean is an answer, not a pair id: reading it as an id would restore
+  // every statement as «no answer» and the resumed sheet would look empty.
+  assert.deepEqual(attempt.answers[asked.id], map, 'each statement answer comes back as the boolean it was');
+  assert.equal(attempt.answers[asked.id][asked.statements[1].id], false, 'the «نادرست» answer stays a false, not the string');
+});

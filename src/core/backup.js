@@ -73,14 +73,24 @@
           .filter((item) => typeof item === 'number' || typeof item === 'string')
           .map((item) => (typeof item === 'string' ? U.safeText(item, 300) : item));
       } else if (U.isPlainObject(value)) {
-        // Matching answers: a map of left pair id -> right pair id.
+        // Two object answers exist: a matching answer (left pair id -> right
+        // pair id) and a grouped true/false answer (statement id -> boolean),
+        // stored either flat or under `statements`. A boolean value is kept as
+        // it is; reading it as an id would turn every statement into «no
+        // answer» when the backup is restored.
+        const source = U.isPlainObject(value.statements) ? value.statements : value;
         const map = {};
-        Object.keys(value).slice(0, S.LIMITS.maxOptions * 4).forEach((key) => {
+        Object.keys(source).slice(0, S.LIMITS.maxOptions * 4).forEach((key) => {
           const left = U.safeId(key);
-          const right = U.safeId(value[key]);
-          if (left && right) map[left] = right;
+          if (!left) return;
+          const right = source[key];
+          if (typeof right === 'boolean') map[left] = right;
+          else {
+            const pair = U.safeId(right);
+            if (pair) map[left] = pair;
+          }
         });
-        out[id] = map;
+        out[id] = source === value ? map : { statements: map };
       }
     });
     return out;

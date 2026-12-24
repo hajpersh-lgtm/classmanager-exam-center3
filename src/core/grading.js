@@ -90,6 +90,12 @@
     const listed = (Array.isArray(question.statements) ? question.statements : [])
       .filter((statement) => statement && typeof statement === 'object');
     const statements = listed.filter((statement) => statement.id);
+    // A statement with no boolean answer has no key to grade against; reading a
+    // missing key as «نادرست» would award the mark for the wrong answer, so the
+    // question waits for the teacher instead.
+    if (statements.some((statement) => typeof statement.correct !== 'boolean')) {
+      return { auto: false, isCorrect: null, earned: 0, requiresManual: true };
+    }
     if (!statements.length) {
       // A statement list whose rows carry no id is a corrupted question: it can
       // not be graded statement by statement, and reading it as one boolean

@@ -362,12 +362,23 @@ export class ExamsController {
       // the statements over it — but a question whose own marks do not add up, or
       // whose statement count is outside the rule, never joins an exam.
       const payload = (question.payload || {}) as any;
+      // Rows without an id are still statements: dropping them here would let a
+      // key-less list through as «no statements». The bank's own rules judge
+      // every row; ids are filled in when the snapshot is frozen.
       const statements = Array.isArray(payload.statements)
-        ? payload.statements.filter((statement: any) => statement && statement.id)
+        ? payload.statements.filter((statement: any) => statement && typeof statement === 'object')
         : [];
       if (statements.length) {
         const issues = shared.schema.statementIssues(statements, Number(payload.points)) as string[];
         if (issues.length) throw errors.validation(issues[0], { questionId: question.id, issues });
+        // The exam's own mark re-spreads the statements over itself. A mark that
+        // can not be spread into whole quarters leaves statement marks that do
+        // not add up to the question, so it is refused here, not at grading time.
+        const spread = shared.schema.rescaleStatements(statements, points) as any[];
+        const spreadIssues = shared.schema.statementIssues(spread, points) as string[];
+        if (spreadIssues.length) {
+          throw errors.validation(spreadIssues[0], { questionId: question.id, issues: spreadIssues });
+        }
       }
       // The score is stored exactly as entered: a value stated by the source
       // document must not be rounded on its way into the exam.

@@ -58,6 +58,18 @@ test('the server snapshot keeps the key and grades each statement on its own', (
   assert.deepEqual(partial.statements.map((row: any) => row.answer), [true, true, null]);
 });
 
+test('a statement with no answer key is left for the teacher, never graded as false', () => {
+  const question = snapshotFor().questions[0] as any;
+  const keyless = Object.assign({}, question, {
+    statements: question.statements.map((row: any, index: number) =>
+      index === 1 ? Object.assign({}, row, { correct: null }) : row
+    )
+  });
+  const result = shared.grading.gradeAnswer(keyless, { statements: { 's-1': true, 's-2': false, 's-3': true } }, {});
+  assert.equal(result.requiresManual, true, 'a missing key is the teacher’s call, not a «نادرست»');
+  assert.equal(result.earned, 0, 'no mark is invented for a question the engine can not grade');
+});
+
 test('a statement answer is read from the statement id, so a reorder never moves it', () => {
   const question = snapshotFor().questions[0] as any;
   const answer = { statements: { 's-1': true, 's-2': false, 's-3': true } };

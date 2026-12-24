@@ -4470,6 +4470,23 @@
     function questionAnalyticsCard(report) {
       const questions = report.questions || [];
       if (!questions.length) return null;
+      // One row per statement of every grouped true/false question: the API
+      // already aggregates them, and the teacher's report names the statement
+      // the class got wrong instead of one number for the whole question.
+      const statementRows = [];
+      questions.forEach((question) => {
+        (Array.isArray(question.statements) ? question.statements : []).forEach((statement, index) => {
+          statementRows.push({
+            questionText: question.text || '',
+            order: index + 1,
+            text: statement.text || '',
+            answered: statement.answered,
+            accuracy: statement.accuracy,
+            earnedTotal: statement.earnedTotal,
+            points: statement.points
+          });
+        });
+      });
       const table = (items, metricTitle, tone) =>
         D.dataTable({
           columns: [
@@ -4509,7 +4526,31 @@
               ? table(report.mostCorrect, 'تعداد درست', 'green')
               : D.emptyState('هنوز پاسخ خودکار تصحیح‌شده‌ای ثبت نشده است.')
           )
-        )
+        ),
+        statementRows.length
+          ? h(
+            'div',
+            { style: { marginTop: '14px' } },
+            h('h4', { text: 'گزاره‌های پرسش‌های چندعبارتی' }),
+            D.dataTable({
+              columns: [
+                { title: 'سؤال', render: (row) => row.questionText || '—' },
+                { title: 'گزاره', render: (row) => U.faNum(row.order) + '. ' + (row.text || '—') },
+                { title: 'پاسخ‌داده', render: (row) => U.faNum(row.answered) },
+                {
+                  title: 'دقت',
+                  render: (row) =>
+                    D.badge(
+                      row.accuracy == null ? 'بدون پاسخ' : U.faNum(row.accuracy) + '٪ دقت',
+                      row.accuracy == null ? 'gray' : row.accuracy >= 60 ? 'green' : 'red'
+                    )
+                },
+                { title: 'جمع نمره', render: (row) => U.faNum(row.earnedTotal) + ' از ' + U.faNum(row.points) }
+              ],
+              rows: statementRows
+            })
+          )
+          : null
       );
     }
 
