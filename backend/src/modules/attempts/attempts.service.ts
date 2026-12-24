@@ -243,13 +243,18 @@ export class AttemptsService {
     const question = findSnapshotQuestion(snapshot, questionId);
     if (!question) throw errors.validation('سؤال در این آزمون وجود ندارد.');
     // The "no going back" rule belongs to the server, not to the sheet: a reload,
-    // a second tab or a direct request must not reopen a question the student has
-    // already left. `furthest_index` is the furthest question reached, so a write
-    // to anything before it is refused while the control is off.
+    // a second tab or a direct request must not reopen an answer the student has
+    // already given and left behind. `furthest_index` is the furthest question
+    // reached, so a write before it is refused while the control is off — but
+    // only when that question actually carries an answer. A question left blank
+    // stays writable forever: opening the next one must never lock it for good
+    // (the F1 defect, docs/EXAM-CONTROLS.md «قفل بازگشت»).
     const index = (snapshot.questions || []).findIndex((row) => row && row.id === questionId);
     const furthest = Number(attempt.furthestIndex == null ? 0 : attempt.furthestIndex);
-    if (!attemptControls(snapshot.settings).allowPreviousQuestion && index >= 0 && index < furthest) {
-      throw errors.conflict('در این آزمون بازگشت به سؤال‌های قبلی مجاز نیست.');
+    const stored = await this.answers.findOne({ where: { attemptId, questionId } });
+    const alreadyAnswered = this.hasStudentAnswer(stored && stored.answer);
+    if (!attemptControls(snapshot.settings).allowPreviousQuestion && index >= 0 && index < furthest && alreadyAnswered) {
+      throw errors.conflict('پاسخ این سؤال ثبت شده و در این آزمون قابل تغییر نیست.');
     }
     const answer = this.validateAnswer(question as any, value);
 
@@ -276,7 +281,15 @@ export class AttemptsService {
       );
     });
 
-    return { savedAt: new Date().toISOString(), value: answer, furthestIndex: Math.max(furthest, Math.max(0, index)) };
+    // `answered` tells the sheet whether what the server stored is a real
+    // answer: only then may the next question open. A cleared field or an empty
+    // grouped answer is a successful save that still leaves the question blank.
+    return {
+      savedAt: new Date().toISOString(),
+      value: answer,
+      furthestIndex: Math.max(furthest, Math.max(0, index)),
+      answered: this.hasStudentAnswer(answer)
+    };
   }
 
   async setFlag(studentId: string, attemptId: string, questionId: string, flagged: boolean) {
@@ -1108,6 +1121,10 @@ export class AttemptsService {
       // these, so what it offers can never be wider than what the server allows.
       controls: attemptControls(snapshot.settings),
       furthestIndex: Number(attempt.furthestIndex == null ? 0 : attempt.furthestIndex),
+      // The questions the server holds a real answer for. The sheet unlocks the
+      // next question on this list only, so a reload, a second tab or an
+      // optimistic local edit can never be mistaken for a finished question.
+      answeredIds: answers.filter((row) => this.hasStudentAnswer(row.answer)).map((row) => row.questionId),
       exam: toStudentSnapshot(snapshot),
       answers: answers.reduce((acc: any, row) => {
         if (row.answer !== null && row.answer !== undefined) acc[row.questionId] = row.answer;

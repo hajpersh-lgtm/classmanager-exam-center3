@@ -126,31 +126,47 @@ test('exam controls — shuffle, previous-question lock and proctoring', async (
     );
   });
 
-  await t.test('3. a write behind the furthest question is refused', async () => {
+  await t.test('3. an answer already given behind the furthest question is refused', async () => {
     const third = expect(
       await student.put('/student/attempts/' + attemptId + '/answers/' + order[2], { answer: 0 }),
       200,
       'answer the third question'
     );
     assert.equal(third.furthestIndex, 2, 'the server records how far the student moved');
+    assert.equal(third.answered, true, 'the server reports the question as answered');
 
-    const back = await student.put('/student/attempts/' + attemptId + '/answers/' + order[0], { answer: 0 });
-    assert.equal(
-      back.status,
-      409,
-      'a write to an earlier question is refused, not silently accepted: ' + JSON.stringify(back.body)
+    // The two questions the student skipped are blank, so they stay writable:
+    // opening the third one must never lock them for good (the F1 defect).
+    const blankFirst = expect(
+      await student.put('/student/attempts/' + attemptId + '/answers/' + order[0], { answer: 1 }),
+      200,
+      'a blank question behind the furthest one still accepts an answer'
     );
+    assert.equal(blankFirst.furthestIndex, 2, 'answering it does not pull the counter back');
+    const blankSecond = expect(
+      await student.put('/student/attempts/' + attemptId + '/answers/' + order[1], { answer: 2 }),
+      200,
+      'and so does every other blank question behind it'
+    );
+    assert.equal(blankSecond.answered, true, 'the stored answer counts as an answer');
 
-    const behind = await student.put('/student/attempts/' + attemptId + '/answers/' + order[1], { answer: 0 });
+    // Now the first question carries an answer, so it is locked like any other
+    // answered question the student has left behind.
+    const rewrite = await student.put('/student/attempts/' + attemptId + '/answers/' + order[0], { answer: 3 });
     assert.equal(
-      behind.status,
+      rewrite.status,
       409,
-      'every question behind the furthest one is refused, not only the first: ' + JSON.stringify(behind.body)
+      'rewriting an answered question behind the furthest one is refused: ' + JSON.stringify(rewrite.body)
     );
 
     const after = expect(await student.get('/student/attempts/' + attemptId), 200, 'reload after the refusal');
-    assert.equal(after.answers[order[0]], undefined, 'the refused answer was not stored');
+    assert.equal(after.answers[order[0]], 1, 'the refused write left the stored answer untouched');
     assert.equal(after.furthestIndex, 2, 'a refused write does not move the counter');
+    assert.deepEqual(
+      after.answeredIds.slice().sort(),
+      [order[0], order[1], order[2]].sort(),
+      'the server reports exactly the questions it holds an answer for'
+    );
 
     const fourth = expect(
       await student.put('/student/attempts/' + attemptId + '/answers/' + order[3], { answer: 0 }),
@@ -161,7 +177,7 @@ test('exam controls — shuffle, previous-question lock and proctoring', async (
 
     const resumed = expect(await student.get('/student/attempts/' + attemptId), 200, 're-enter the attempt');
     assert.equal(resumed.furthestIndex, 3, 're-entering the exam reports the last question the student may open');
-    assert.equal(resumed.answers[order[0]], undefined, 'the refused answer is still absent after re-entering');
+    assert.equal(resumed.answers[order[0]], 1, 'the answer given later is still there after re-entering');
   });
 
   await t.test('4. a supervision event is recorded server-side and reaches the teacher', async () => {
