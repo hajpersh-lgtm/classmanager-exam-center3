@@ -509,7 +509,13 @@
     if (view === 'game-reports') return CM.gameAssignments.renderReports(body);
     if (view === 'support') return CM.supportCenter.render(body);
     if (view === 'settings') return renderSettings(body);
-    if (view === 'security') return CM.accountSecurity.render({ host: body, client: client(), scope: 'teacher' });
+    if (view === 'security') {
+      // The read-only history first, then the account's own controls, so the
+      // password can be changed from the security page itself.
+      const history = CM.accountSecurity.render({ host: body, client: client(), scope: 'teacher' });
+      body.appendChild(accountSecurityCard());
+      return history;
+    }
     return renderOverview(body);
   }
 
@@ -4752,6 +4758,89 @@
 
   // --------------------------------------------------------------- settings
 
+  /**
+   * The teacher's own account controls — change the password and end every
+   * session. Both endpoints are session-scoped: the identity is never sent, so
+   * this card cannot address another account, and the server keeps its own
+   * validation (the current password and the eight-character floor).
+   *
+   * The same card is drawn on «تنظیمات» and on «امنیت حساب».
+   */
+  function accountSecurityCard() {
+    const currentPassword = D.input({ type: 'password', autocomplete: 'current-password', dir: 'ltr', placeholder: 'رمز عبور فعلی' });
+    const newPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'رمز عبور جدید' });
+    const confirmPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'تکرار رمز عبور جدید' });
+    const errorHost = h('div');
+    const changeButton = D.button('تغییر رمز عبور', {
+      icon: 'shield',
+      onclick: async () => {
+        errorHost.textContent = '';
+        if (!currentPassword.value || !newPassword.value || !confirmPassword.value) {
+          errorHost.appendChild(D.notice('رمز عبور فعلی، رمز عبور جدید و تکرار آن را وارد کنید.', 'error'));
+          return;
+        }
+        if (newPassword.value.length < 8) {
+          errorHost.appendChild(D.notice('رمز عبور جدید باید حداقل ۸ نویسه باشد.', 'error'));
+          return;
+        }
+        if (newPassword.value !== confirmPassword.value) {
+          errorHost.appendChild(D.notice('تکرار رمز عبور جدید با رمز عبور جدید مطابقت ندارد.', 'error'));
+          return;
+        }
+        D.setBusy(changeButton, true);
+        try {
+          // The server checks the current password and revokes the other
+          // sessions; the one that made the change stays usable.
+          await client().post('/auth/password', { currentPassword: currentPassword.value, newPassword: newPassword.value });
+          currentPassword.value = '';
+          newPassword.value = '';
+          confirmPassword.value = '';
+          D.toast('رمز عبور با موفقیت تغییر کرد.', 'success');
+        } catch (error) {
+          errorHost.appendChild(D.notice((error && error.message) || 'تغییر رمز عبور ممکن نشد.', 'error'));
+        } finally {
+          D.setBusy(changeButton, false);
+        }
+      }
+    });
+    const logoutAllButton = D.button('خروج از همه دستگاه‌ها', {
+      variant: 'ghost',
+      icon: 'logout',
+      onclick: async () => {
+        const ok = await D.confirmDialog({
+          title: 'خروج از همه دستگاه‌ها',
+          message: 'همه نشست‌های این حساب، از جمله همین دستگاه، بسته می‌شوند.',
+          detail: 'برای ورود دوباره باید در همه دستگاه‌ها رمز عبور را وارد کنید.',
+          danger: true,
+          confirmText: 'خروج از همه'
+        });
+        if (!ok) return;
+        D.setBusy(logoutAllButton, true);
+        try {
+          await client().post('/auth/logout-all');
+          D.toast('همه نشست‌ها بسته شد.', 'success');
+          await ctx().logout();
+        } catch (error) {
+          errorHost.appendChild(D.notice((error && error.message) || 'خروج از همه دستگاه‌ها ممکن نشد.', 'error'));
+          D.setBusy(logoutAllButton, false);
+        }
+      }
+    });
+    return h(
+      'div',
+      { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'تغییر رمز عبور' })),
+      h('p', { class: 'muted small', text: 'رمز عبور خود را تغییر دهید یا همه نشست‌ها را ببندید. با تغییر رمز عبور، نشست‌های دیگر بسته می‌شوند و همین دستگاه باز می‌ماند. دکمه «نمایش» رمز را فقط هنگام نگه‌داشتن نشان می‌دهد.' }),
+      h('div', { class: 'form-grid' },
+        D.field('رمز عبور فعلی', D.passwordToggle(currentPassword)),
+        D.field('رمز عبور جدید', D.passwordToggle(newPassword), 'حداقل ۸ نویسه.'),
+        D.field('تکرار رمز عبور جدید', D.passwordToggle(confirmPassword))
+      ),
+      errorHost,
+      h('div', { class: 'btn-row' }, changeButton, logoutAllButton)
+    );
+  }
+
   async function renderSettings(body) {
     const workspace = await client().get('/workspaces/' + workspaceId());
     state().workspace = workspace;
@@ -4974,68 +5063,6 @@
       }
     }
 
-    // account security ------------------------------------------------------
-    // The teacher's own password and sessions: the same session-scoped
-    // endpoints the student portal uses, with the errors shown inline here.
-    const currentPassword = D.input({ type: 'password', autocomplete: 'current-password', dir: 'ltr', placeholder: 'گذرواژه فعلی' });
-    const newPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'گذرواژه جدید' });
-    const confirmPassword = D.input({ type: 'password', autocomplete: 'new-password', dir: 'ltr', placeholder: 'تکرار گذرواژه جدید' });
-    const securityErrorHost = h('div');
-    const changePasswordButton = D.button('تغییر گذرواژه', {
-      icon: 'shield',
-      onclick: async () => {
-        securityErrorHost.textContent = '';
-        if (!currentPassword.value || !newPassword.value || !confirmPassword.value) {
-          securityErrorHost.appendChild(D.notice('گذرواژه فعلی، گذرواژه جدید و تکرار آن را وارد کنید.', 'error'));
-          return;
-        }
-        if (newPassword.value.length < 8) {
-          securityErrorHost.appendChild(D.notice('گذرواژه جدید باید حداقل ۸ نویسه باشد.', 'error'));
-          return;
-        }
-        if (newPassword.value !== confirmPassword.value) {
-          securityErrorHost.appendChild(D.notice('تکرار گذرواژه جدید با گذرواژه جدید مطابقت ندارد.', 'error'));
-          return;
-        }
-        D.setBusy(changePasswordButton, true);
-        try {
-          // The server revokes the other sessions; this one stays usable.
-          await client().post('/auth/password', { currentPassword: currentPassword.value, newPassword: newPassword.value });
-          currentPassword.value = '';
-          newPassword.value = '';
-          confirmPassword.value = '';
-          D.toast('گذرواژه تغییر کرد و نشست‌های دیگر بسته شدند.', 'success');
-        } catch (error) {
-          securityErrorHost.appendChild(D.notice((error && error.message) || 'تغییر گذرواژه ممکن نشد.', 'error'));
-        } finally {
-          D.setBusy(changePasswordButton, false);
-        }
-      }
-    });
-    const logoutAllButton = D.button('خروج از همه دستگاه‌ها', {
-      variant: 'ghost',
-      icon: 'logout',
-      onclick: async () => {
-        const ok = await D.confirmDialog({
-          title: 'خروج از همه دستگاه‌ها',
-          message: 'همه نشست‌های این حساب، از جمله همین دستگاه، بسته می‌شوند.',
-          detail: 'برای ورود دوباره باید در همه دستگاه‌ها گذرواژه را وارد کنید.',
-          danger: true,
-          confirmText: 'خروج از همه'
-        });
-        if (!ok) return;
-        D.setBusy(logoutAllButton, true);
-        try {
-          await client().post('/auth/logout-all');
-          D.toast('همه نشست‌ها بسته شد.', 'success');
-          await ctx().logout();
-        } catch (error) {
-          securityErrorHost.appendChild(D.notice((error && error.message) || 'خروج از همه دستگاه‌ها ممکن نشد.', 'error'));
-          D.setBusy(logoutAllButton, false);
-        }
-      }
-    });
-
     const importInput = h('input', { type: 'file', accept: '.json,application/json', class: 'input' });
     const exportButton = D.button('دریافت پشتیبان JSON', {
       variant: 'secondary',
@@ -5116,19 +5143,7 @@
           h('div', { class: 'btn-row' }, inviteButton)
         )
       ),
-      h(
-        'div',
-        { class: 'card' },
-        h('div', { class: 'card-head' }, h('h3', { text: 'امنیت حساب' })),
-        h('p', { class: 'muted small', text: 'گذرواژهٔ خود را تغییر دهید یا همه نشست‌ها را ببندید. با تغییر گذرواژه، نشست‌های دیگر بسته می‌شوند و همین دستگاه باز می‌ماند.' }),
-        h('div', { class: 'form-grid' },
-          D.field('گذرواژه فعلی', currentPassword),
-          D.field('گذرواژه جدید', newPassword, 'حداقل ۸ نویسه.'),
-          D.field('تکرار گذرواژه جدید', confirmPassword)
-        ),
-        securityErrorHost,
-        h('div', { class: 'btn-row' }, changePasswordButton, logoutAllButton)
-      ),
+      accountSecurityCard(),
       h(
         'div',
         { class: 'card' },

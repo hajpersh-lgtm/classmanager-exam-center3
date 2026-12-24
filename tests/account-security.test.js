@@ -324,8 +324,13 @@ test('the teacher workspace offers the page and renders it from the shared modul
   assert.match(source, /\['security', 'امنیت حساب', 'shield'\]/, 'the sidebar lists the security page');
   assert.match(
     source,
-    /if \(view === 'security'\) return CM\.accountSecurity\.render\(\{ host: body, client: client\(\), scope: 'teacher' \}\)/,
+    /CM\.accountSecurity\.render\(\{ host: body, client: client\(\), scope: 'teacher' \}\)/,
     'the workspace renders the shared module'
+  );
+  assert.match(
+    source,
+    /body\.appendChild\(accountSecurityCard\(\)\)/,
+    'the security page also offers the account password card'
   );
 });
 
