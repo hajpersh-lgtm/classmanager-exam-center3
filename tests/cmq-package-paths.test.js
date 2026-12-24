@@ -163,3 +163,30 @@ test('an empty directory name is refused', async () => {
   assert.equal(result.ok, false);
   assert.ok(['BAD_PATH', 'ABSOLUTE_PATH'].indexOf(codes(result)[0]) >= 0, 'a bare slash is not a path');
 });
+
+// ------------------------------------------------------- the batch container
+test('a batch ZIP is recognised as a container and names the packages inside', async () => {
+  const inner = pack([]);
+  const outer = buildZip([
+    entry('packages/01-olum.cmq.zip', inner),
+    entry('packages/02-riazi.cmq.zip', inner),
+    entry('batch-manifest.json', JSON.stringify({ files: [] })),
+    entry('batch-report.md', '# گزارش')
+  ]);
+  const result = await CM.CMQ.validatePackage(outer);
+  assert.equal(result.ok, false);
+  // One clear message: the inner packages are not reported as executable
+  // content, because the container is recognised before its entries are read.
+  assert.deepEqual(codes(result), ['BATCH_CONTAINER']);
+  const message = result.errors.find((row) => row.code === 'BATCH_CONTAINER').message;
+  assert.match(message, /ZIP مادر دسته‌ای/);
+  assert.match(message, /packages\/01-olum\.cmq\.zip/);
+  assert.match(message, /packages\/02-riazi\.cmq\.zip/);
+});
+
+test('each package of a batch imports on its own', async () => {
+  const inner = pack([]);
+  const first = await CM.CMQ.validatePackage(inner);
+  assert.equal(first.ok, true, JSON.stringify(first.errors));
+  assert.equal(first.questions.length, 1);
+});

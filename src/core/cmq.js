@@ -752,6 +752,10 @@
         let statementCorrect = null;
         if (rawValue === true || rawValue === 'true' || rawValue === 'درست') statementCorrect = true;
         else if (rawValue === false || rawValue === 'false' || rawValue === 'نادرست') statementCorrect = false;
+        // Whether the package stated the answer as a real JSON boolean. A string
+        // or a 0/1 is still read (legacy packages), but a package that declares
+        // the CMQ 3.0 contract is held to the boolean rule it was written for.
+        const answerStated = rawValue === true || rawValue === false;
         const statementScore = CM.scoring.readScore(row.score != null ? row.score : row.points);
         if (!statementText) {
           warnings.push(issue('STATEMENT_TEXT_MISSING', 'متن گزارهٔ ' + label + ' در بسته نیامده است.', 'error'));
@@ -773,9 +777,27 @@
           text: statementText,
           correct: statementCorrect,
           points: statementScore.state === 'ok' ? statementScore.value : null,
-          scoreState: statementScore.state === 'ok' ? 'pdf' : statementScore.state
+          scoreState: statementScore.state === 'ok' ? 'pdf' : statementScore.state,
+          answerStated: answerStated
         });
       });
+    }
+
+    // A package that declares the CMQ 3.0 contract must state, at the question
+    // level, where the grouped answers came from. A missing or unknown origin is
+    // an error on the question — never a silent default — so the teacher can not
+    // approve an answer whose origin the package never stated. The check runs
+    // when the package is read: a teacher who later confirms or edits the answer
+    // legitimately moves the provenance to `teacher_confirmed`, and that is a
+    // reviewed state, not a package claim.
+    if (ctx.structureStrict && questionType === 'true_false' && statements.length) {
+      if (provenance !== 'explicit' && provenance !== 'inferred') {
+        invalid.push(issue(
+          'STATEMENT_PROVENANCE_REQUIRED',
+          'منشأ پاسخ سؤال درست و نادرست گروهی باید در answer.provenance سطح سؤال explicit یا inferred باشد.',
+          'error'
+        ));
+      }
     }
 
     const confidence = normalizeConfidence(q.confidence);
@@ -832,6 +854,11 @@
       text: text,
       options: options,
       correct: statements.length ? null : (normalized.correct == null ? null : normalized.correct),
+      // A grouped question states its answers on its statements. A top-level
+      // answer.value that actually carries a value is the shape the 3.0
+      // contract refuses; a null placeholder is tolerated, because it states
+      // no second answer.
+      answerValueStated: statements.length > 0 && answer.value !== undefined && answer.value !== null && answer.value !== '',
       correctIndexes: normalized.correctIndexes || [],
       statements: statements,
       pairs: normalized.pairs || [],
@@ -1000,10 +1027,33 @@
 
     if (type === 'tf') {
       const statements = Array.isArray(q.statements) ? q.statements : [];
+      // The product rule for a grouped question, read from the one place that
+      // states it, so a package can never carry a shape the bank refuses.
+      const limits = CM.schema.STATEMENT_LIMITS;
+      // A package that declares the CMQ 3.0 contract is held to the grouped
+      // rule the prompt states: no single-statement true/false, its answers on
+      // its statements only, a traceable origin, and a real boolean per
+      // statement. A legacy package and a hand-written question keep the wider
+      // rule they were written against, so old data stays readable.
+      if (strict) {
+        if (!statements.length) {
+          add(
+            'STATEMENT_GROUP_REQUIRED',
+            'در قرارداد ۳٫۰ سؤال درست و نادرست باید گروهی باشد و ' + U.faNum(limits.min) + ' تا ' + U.faNum(limits.max) +
+              ' گزارهٔ مستقل داشته باشد؛ سؤال درست و نادرست تک‌گزاره‌ای مجاز نیست.'
+          );
+        } else {
+          if (q.answerValueStated) {
+            add('STATEMENT_ANSWER_AT_QUESTION_LEVEL', 'پاسخ سؤال درست و نادرست گروهی فقط در statements[].answer قرار می‌گیرد؛ answer.value در سطح سؤال مجاز نیست.');
+          }
+          statements.forEach((statement, index) => {
+            if (statement && statement.answerStated === false) {
+              add('STATEMENT_ANSWER_NOT_BOOLEAN', 'پاسخ گزارهٔ ' + U.faNum(index + 1) + ' باید بولی واقعی true یا false باشد، نه رشته یا عدد.');
+            }
+          });
+        }
+      }
       if (statements.length) {
-        // The product rule for a grouped question, read from the one place that
-        // states it, so a package can never carry a shape the bank refuses.
-        const limits = CM.schema.STATEMENT_LIMITS;
         if (statements.length < limits.min || statements.length > limits.max) {
           add(
             'STATEMENT_COUNT',
@@ -1806,6 +1856,25 @@
     const ignored = [];
     const map = new Map();
 
+    // A batch ZIP (exam-batch.zip) is a container of independent CMQ packages,
+    // not a package itself: the prompt asks for `packages/*.cmq.zip` beside
+    // `batch-manifest.json`, and each of those imports on its own. Importing the
+    // container directly used to fail with a bare "manifest.json missing" (and
+    // an executable-content error per inner ZIP); the report now says what the
+    // file is and names the packages inside, so the teacher imports each one.
+    const rawNames = (entries || []).map((row) => String((row && row.name) || ''));
+    const innerPackages = rawNames.filter((name) => /^packages\/[^/]+\.cmq\.zip$/i.test(name));
+    const batchContainer = innerPackages.length > 0 || rawNames.indexOf('batch-manifest.json') >= 0;
+    const hasRootPackage = rawNames.indexOf('manifest.json') >= 0 && rawNames.indexOf('questions.json') >= 0;
+    if (batchContainer && !hasRootPackage) {
+      errors.push(issue(
+        'BATCH_CONTAINER',
+        'این فایل یک ZIP مادر دسته‌ای (exam-batch) است، نه یک بستهٔ CMQ. هر بستهٔ داخل packages/ را جداگانه در همین صفحه وارد کنید' +
+          (innerPackages.length ? ': ' + innerPackages.join('، ') : '.')
+      ));
+      return report(errors, warnings, null, [], new Map(), ignored);
+    }
+
     (entries || []).forEach((entry) => {
       const name = checkEntryName(entry.name, errors, warnings, ignored);
       if (!name) return;
@@ -1816,6 +1885,12 @@
       map.set(name, entry);
     });
 
+    // A batch ZIP (exam-batch.zip) is a container of independent CMQ packages,
+    // not a package itself: the prompt asks for `packages/*.cmq.zip` beside
+    // `batch-manifest.json`, and each of those imports on its own. Importing the
+    // container directly used to fail with a bare "manifest.json missing"; the
+    // report now says what the file is and names the packages inside, so the
+    // teacher imports each one instead of guessing.
     const manifestEntry = map.get('manifest.json');
     const questionsEntry = map.get('questions.json');
     if (!manifestEntry || !manifestEntry.data) {
