@@ -23,7 +23,7 @@ the views.
              "details": null, "requestId": "…" } }
 ```
 
-Codes: `VALIDATION`, `NOT_FOUND`, `DUPLICATE`, `IN_USE`, `FORBIDDEN`, `UNAUTHORIZED`,
+Codes: `VALIDATION_FAILED` (HTTP 422), `NOT_FOUND`, `DUPLICATE`, `IN_USE`, `FORBIDDEN`, `UNAUTHORIZED`,
 `CONFLICT`, `CONFIRM_REQUIRED`, `INVALID_BACKUP`, `STORAGE_QUOTA`, `RATE_LIMITED`, `INTERNAL`.
 
 ## 2. Authentication
@@ -88,13 +88,13 @@ All paths are scoped to the caller's workspace; authorization is re-checked serv
 | DELETE | `/questions/{id}` | Blocked when referenced? Snapshots survive regardless. |
 | GET | `/exams` | Teacher projection (includes key). |
 | POST | `/exams`, `PATCH /exams/{id}` | Questions are snapshots; `totalScore` recomputed server-side. |
-| POST | `/exams/{id}/publish`, `/archive` | Publish validates questions and score consistency: the total must be exactly 20 in whole 0.25 marks, otherwise 422 with the named issues. |
-| POST | `/exams/{id}/score-plan` | Read-only: the current total, the issues, and the question marks that would reach 20 (empty when the marks cannot be rescaled). The teacher applies the proposal through the normal exam update, then publishes. |
+| POST | `/exams/{id}/publish`, `/archive` | Publish validates questions and score consistency: the total must be exactly 20 in whole 0.25 marks, otherwise 422 with the named issues (§4.3). |
+| POST | `/exams/{id}/score-plan` | Read-only: the current total, the issues, and the question marks that would reach 20 (empty when the marks cannot be rescaled). The teacher applies the proposal through the normal exam update, then publishes (§4.3). |
 | GET | `/exams/{id}/preview` | **Student projection** (`toStudentExam`). |
 | GET | `/assignments` | Filters: `examId, classId, active`. |
-| POST | `/assignments`, `PATCH`, `DELETE` | Delete is a soft delete (`deleted: true`). |
+| POST | `/assignments`, `PATCH`, `DELETE` | Window, duration and navigation rules: §4.2. Delete deactivates an assignment that was attempted. |
 | GET | `/assignments/{id}/stats` | `{ studentCount, started, submitted, graded, pending, completion }`. |
-| POST | `/assignments/{id}/attempts` | Student starts or resumes; returns `{ attempt, resumed }`. |
+| POST | `/student/assignments/{id}/start` | Student starts or resumes; returns `{ attempt, resumed }`. Refused before `starts_at` and at or after `due_at`. |
 | GET | `/attempts/{id}` | Student projection + `remainingSeconds`. |
 | PUT | `/attempts/{id}/answers/{questionId}` | Idempotent save; returns `{ savedAt, value }`. |
 | POST | `/attempts/{id}/submit` | Idempotent; duplicate returns the same submission. |
@@ -143,6 +143,130 @@ looking at. Its `rows` field is kept for older clients but is now the first page
 only; `rowsPage`, `rowsPageSize`, `rowsTotal` and `rowsTotalPages` state that
 explicitly. The answer-sheet table itself reads `GET /exams/{id}/submissions`
 with paging, and the CSV export and "release all" walk every page.
+
+### 4.2 Assignments: window, duration and navigation rules
+
+An assignment carries its own window and rules, so the same exam can be given to
+two classes with different opening times, durations and navigation.
+
+`POST /workspaces/{id}/assignments`
+
+```json
+{
+  "examId": "…",
+  "classId": "…",
+  "studentId": null,
+  "startsAt": "2026-01-05T06:30:00.000Z",
+  "dueAt": "2026-01-05T07:15:00.000Z",
+  "durationMinutes": 45,
+  "settings": { "shuffleQuestions": false, "allowPreviousQuestion": true }
+}
+```
+
+- `examId` is required and the exam must be `published` in the caller's workspace
+  (otherwise `422 VALIDATION_FAILED`). Exactly one target is required: `classId`
+  or `studentId`; both are checked against the workspace.
+- `startsAt` / `dueAt` are ISO-8601 instants; `null`, `""` or an omitted key means
+  "not set". An unparsable value answers `422` (`زمان شروع واردشده معتبر نیست.` /
+  `مهلت واردشده معتبر نیست.`). A start that is not strictly before the end
+  answers `422` (`زمان شروع باید پیش از زمان پایان باشد.`); the same check runs
+  on update against the stored value of the field the patch does not touch, and
+  a database `CHECK` backs it.
+- `durationMinutes` is a whole number of minutes (floored). Negative or
+  non-numeric answers `422` (`مدت آزمون واردشده معتبر نیست.`); `null`/`""` means
+  "follow the exam's duration".
+- `settings` keeps only `shuffleQuestions` and `allowPreviousQuestion`; every
+  other key is dropped instead of stored. `shuffleQuestions` is stored as
+  `=== true`, `allowPreviousQuestion` as `!== false`, so both default to the
+  permissive value (no shuffle, going back allowed).
+
+`PATCH /assignments/{id}` is partial: an omitted field keeps its stored value, and
+an explicit `null` clears `startsAt`, `dueAt` or `durationMinutes`. `active` is a
+boolean. `DELETE /assignments/{id}` removes the row when nothing was attempted,
+and otherwise only deactivates it (`{ "ok": true, "deactivated": true }`), so a
+student's history is never lost; `DELETE /assignments/{id}/permanent` purges the
+assignment with its attempts, answers, grading records and results and is limited
+to the teacher who created it (or the platform admin).
+
+The view returned by create, update and list:
+
+```json
+{
+  "id": "…", "workspaceId": "…", "examId": "…", "examTitle": "…",
+  "examStatus": "published", "duration": 45,
+  "classId": "…", "className": "…", "studentId": null, "studentName": "",
+  "type": "graded", "startsAt": "…", "dueAt": "…",
+  "durationMinutes": 45, "durationMinutesOverride": 45,
+  "settings": { "shuffleQuestions": false, "allowPreviousQuestion": true },
+  "active": true, "attemptCount": 0, "canPurge": true, "createdAt": "…"
+}
+```
+
+`durationMinutes` is the effective value (the assignment's own, or the exam's when
+the override is `NULL`); `durationMinutesOverride` is the stored override and is
+`null` while the assignment follows the exam. `duration` is always the exam's own
+value, unchanged.
+
+**Older assignments and defaults.** The three columns are nullable or defaulted,
+so every assignment created before this contract keeps the behaviour it had:
+`starts_at IS NULL` means the exam is open as soon as the assignment is active,
+`due_at IS NULL` means no deadline, `duration_minutes IS NULL` means "use the
+exam's current duration", and an empty `settings` object means "inherit the
+exam's controls". On create, an omitted `durationMinutes` copies the exam's
+current duration into the assignment (stored as its own value, `NULL` when the
+exam's duration is 0), so editing the exam later never silently changes an
+existing assignment's length.
+
+**When the rules take effect.** `POST /student/assignments/{id}/start` resolves the
+effective controls — the assignment's two keys override the exam's, the rest come
+from the exam — and the effective duration (`duration_minutes ?? exam.duration`),
+then freezes both on that attempt. A start before `starts_at` is refused, a start
+at or after `due_at` is refused, and `due_at` stays a hard stop for a running
+attempt (`expiresAt = min(startedAt + duration, dueAt)`). The shuffled order, when
+enabled, is computed once at start and stored on the attempt, so a reload or a
+resume shows the same order and the teacher's answer sheet keeps the published
+order (`sourceOrder`). Answers and scores are keyed by the question id, never by
+its position.
+
+### 4.3 Score table, publish gate and `score-plan`
+
+The score table is a server rule, not a form hint: an exam is publishable only
+when its question marks are whole quarters (minimum 0.25), each grouped
+true/false question's statements add up to its own mark, and the total is exactly
+20. Draft create and update do **not** run this gate — a draft may be saved at
+any total, which is what lets a teacher fix the table before publishing.
+
+`POST /exams/{id}/publish` re-validates the attached questions and the score table
+inside one transaction. A failure answers `422 VALIDATION_FAILED` with the first
+issue as `message` and every issue in `details`:
+
+```json
+{ "error": { "code": "VALIDATION_FAILED",
+             "message": "مجموع بارم آزمون باید دقیقاً ۲۰ باشد (اکنون ۱۸٫۵).",
+             "details": { "code": "TOTAL_MISMATCH",
+                          "issues": [ { "code": "TOTAL_MISMATCH", "message": "…" } ] } } }
+```
+
+Issue codes: `TARGET_INVALID`, `NO_QUESTIONS`, `MARK_NOT_QUARTER`,
+`STATEMENT_NOT_QUARTER`, `STATEMENT_TOTAL`, `TOTAL_MISMATCH`. The exam stays a
+draft; nothing is written. Publishing an already-published exam that has attempts
+answers `409 CONFLICT`.
+
+`POST /exams/{id}/score-plan` is read-only — it never writes. It answers the
+current total, the reasons it is not publishable, and, when the marks can be
+rescaled, the question points that would make the total exactly 20:
+
+```json
+{ "total": 18.5, "target": 20, "issues": [ … ], "ok": true, "message": "",
+  "changes": [ { "questionId": "…", "from": 2, "to": 2.25 } ],
+  "items": [ { "questionId": "…", "points": 2.25 } ] }
+```
+
+`changes` and `items` are empty when the table cannot be rescaled (`ok: false`,
+`message` explains why). The teacher applies the proposal through the normal
+`PATCH /exams/{id}`, then publishes. A non-draft exam answers `409 CONFLICT`
+(the published snapshot never changes), and an exam without questions answers
+`422`.
 
 ## 5. Projection rules (must hold on the server too)
 
