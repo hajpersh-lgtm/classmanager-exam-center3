@@ -81,7 +81,7 @@ test('the answer structures match CMQ 1.0.0', () => {
   assert.match(text, /answer\.provenance در سطح اصلی سؤال اجباری است/);
   assert.match(text, /answer\.value در سطح سؤال وجود ندارد/);
   assert.match(text, /answer\.value عدد واقعی/);
-  assert.match(text, /answer\.value نباید null باشد و provenance نباید unknown باشد/);
+  assert.match(text, /کلید پاسخ باید کامل و قابل‌ردیابی باشد و provenance نباید unknown باشد/);
   assert.match(text, /provenance را inferred قرار بده/);
 });
 
