@@ -134,7 +134,7 @@ test('attempt start — single attempt under concurrency, and no entry without a
       ctx,
       'POST',
       `/workspaces/${owner.workspaceId}/questions`,
-      { type: 'mcq', text: 'حاصل ۲ + ۳ چند است؟', options: ['۴', '۵', '۶'], correct: 1, points: 2, subject: 'ریاضی', grade: 'ششم' },
+      { type: 'mcq', text: 'حاصل ۲ + ۳ چند است؟', options: ['۴', '۵', '۶'], correct: 1, points: 20, subject: 'ریاضی', grade: 'ششم' },
       owner.token
     );
     assert.equal(question.status, 201, JSON.stringify(question.body));
@@ -142,7 +142,9 @@ test('attempt start — single attempt under concurrency, and no entry without a
       ctx,
       'POST',
       `/workspaces/${owner.workspaceId}/exams`,
-      { title, grade: 'ششم', subject: 'ریاضی', durationMinutes: 30, questions: [{ questionId: question.body.id, points: 2 }] },
+      // The single question carries the whole 20-point total: an exam is
+      // publishable only when its questions add up to exactly 20 points.
+      { title, grade: 'ششم', subject: 'ریاضی', durationMinutes: 30, questions: [{ questionId: question.body.id, points: 20 }] },
       owner.token
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));

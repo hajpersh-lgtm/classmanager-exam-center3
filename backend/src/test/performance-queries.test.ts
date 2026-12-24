@@ -91,7 +91,7 @@ test('hot list endpoints keep a flat query cost as rows grow', async (t) => {
     text: '۲ + ۲ چند است؟',
     options: ['۳', '۴', '۵', '۶'],
     correct: 1,
-    points: 1,
+    points: 20,
     subject: 'ریاضی',
     grade: 'ششم'
   }, teacher.token);
@@ -111,7 +111,8 @@ test('hot list endpoints keep a flat query cost as rows grow', async (t) => {
   async function publishAndAssign(title: string) {
     const exam = await helpers.api(ctx, 'POST', `/workspaces/${teacher.workspaceId}/exams`, {
       title, grade: 'ششم', subject: 'ریاضی', durationMinutes: 30,
-      questions: [{ questionId: question.body.id, points: 1 }]
+      // Every published exam must total exactly 20 points.
+      questions: [{ questionId: question.body.id, points: 20 }]
     }, teacher.token);
     assert.equal(exam.status, 201, JSON.stringify(exam.body));
     const published = await helpers.api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, teacher.token);

@@ -234,7 +234,8 @@ test('CMQ registry — a question keeps its identity when its payload does not',
       ctx,
       'POST',
       `/workspaces/${actor.workspaceId}/exams`,
-      { title, questions: questionIds.map((questionId) => ({ questionId, points: 1 })) },
+      // The publish gate requires the whole exam to add up to exactly 20 points.
+      { title, questions: questionIds.map((questionId) => ({ questionId, points: 20 })) },
       actor.token
     );
   }

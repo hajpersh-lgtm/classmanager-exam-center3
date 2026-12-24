@@ -793,7 +793,8 @@ test('CMQ provenance — preserved from import to frozen snapshot on PostgreSQL'
         grade: 'ششم',
         subject: 'ریاضی',
         durationMinutes: 10,
-        questions: [{ questionId: importedId, points: 3 }]
+        // Exactly 20 points: the publish gate refuses any other total.
+        questions: [{ questionId: importedId, points: 20 }]
       },
       owner.token
     );

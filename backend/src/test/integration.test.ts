@@ -912,7 +912,9 @@ test('Xdars API — integration', async (t) => {
       text: '2 + 2 = ?',
       options: ['3', '4'],
       correct: 1,
-      points: 2,
+      // The exam holds a single question, so that question carries the whole
+      // 20-point total a published exam must have.
+      points: 20,
       explanation: 'basic arithmetic'
     }, state.teacher.accessToken);
     assert.equal(mcq.status, 201);
@@ -924,7 +926,7 @@ test('Xdars API — integration', async (t) => {
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'Snapshot Exam',
       durationMinutes: 30,
-      questions: [{ questionId: mcq.body.id, points: 2 }]
+      questions: [{ questionId: mcq.body.id, points: 20 }]
     }, state.teacher.accessToken);
     assert.equal(exam.status, 201);
     state.exam = exam.body;
@@ -1000,8 +1002,8 @@ test('Xdars API — integration', async (t) => {
     const duplicate = await api(ctx, 'POST', `/student/attempts/${state.attempt.id}/submit`, {}, state.studentToken);
     assert.equal(duplicate.body.duplicate, true);
     const record = await ctx.dataSource.query('SELECT total, max_score, status FROM grading_records WHERE attempt_id = $1', [state.attempt.id]);
-    assert.equal(Number(record[0].total), 2, 'client-supplied score is ignored');
-    assert.equal(Number(record[0].max_score), 2);
+    assert.equal(Number(record[0].total), 20, 'client-supplied score is ignored');
+    assert.equal(Number(record[0].max_score), 20);
   });
 
   await t.test('teacher dashboard aggregates real workspace data and stays tenant-scoped', async () => {
@@ -1033,8 +1035,8 @@ test('Xdars API — integration', async (t) => {
     assert.equal(res.body.recentSubmissions[0].studentName, 'Student One');
     assert.equal(res.body.recentSubmissions[0].examTitle, 'Snapshot Exam');
     assert.equal(res.body.recentSubmissions[0].pendingManual, false);
-    assert.equal(res.body.recentSubmissions[0].score, 2);
-    assert.equal(res.body.recentSubmissions[0].total, 2);
+    assert.equal(res.body.recentSubmissions[0].score, 20);
+    assert.equal(res.body.recentSubmissions[0].total, 20);
     assert.equal(res.body.recentSubmissions[0].answer, undefined, 'no answer payload leaves the aggregate');
 
     // The aggregate is read-only: there is no write route behind it.
@@ -1070,7 +1072,7 @@ test('Xdars API — integration', async (t) => {
 
     const subs = await api(ctx, 'GET', `/exams/${state.exam.id}/submissions`, undefined, state.teacher.accessToken);
     assert.equal(subs.status, 200);
-    assert.equal(subs.body[0].score, 2);
+    assert.equal(subs.body[0].score, 20);
 
     const finalize = await api(ctx, 'POST', `/submissions/${state.attempt.id}/finalize`, {}, state.teacher.accessToken);
     assert.equal(finalize.status, 201);
@@ -1079,7 +1081,7 @@ test('Xdars API — integration', async (t) => {
 
     const after = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
     assert.equal(after.body.released, true);
-    assert.equal(after.body.result.score, 2);
+    assert.equal(after.body.result.score, 20);
     assert.equal(after.body.result.answers[0].correctAnswer, '4');
   });
 
@@ -1161,16 +1163,19 @@ test('Xdars API — integration', async (t) => {
   await t.test('all eight question types validate and grade server-side', async () => {
     const make = async (body: any) => (await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, body, state.teacher.accessToken)).body;
     const questions = [
-      await make({ type: 'mcq', text: 'mcq', options: ['a', 'b'], correct: 1, points: 1 }),
+      await make({ type: 'mcq', text: 'mcq', options: ['a', 'b'], correct: 1, points: 2 }),
       await make({ type: 'multi', text: 'multi', options: ['a', 'b', 'c'], correctIndexes: [0, 2], points: 2 }),
-      await make({ type: 'tf', text: 'tf', correct: true, points: 1 }),
-      await make({ type: 'essay', text: 'essay', points: 4 }),
-      await make({ type: 'fill', text: 'fill', acceptedAnswers: ['تهران'], points: 1 }),
+      await make({ type: 'tf', text: 'tf', correct: true, points: 2 }),
+      await make({ type: 'essay', text: 'essay', points: 6 }),
+      await make({ type: 'fill', text: 'fill', acceptedAnswers: ['تهران'], points: 2 }),
       await make({ type: 'matching', text: 'matching', points: 2, pairs: [{ left: 'A', right: '1' }, { left: 'B', right: '2' }] }),
-      await make({ type: 'numeric', text: 'numeric', numericAnswer: 10, tolerance: 0.5, points: 1 }),
-      await make({ type: 'short', text: 'short', acceptedAnswers: ['پایتخت'], points: 1 })
+      await make({ type: 'numeric', text: 'numeric', numericAnswer: 10, tolerance: 0.5, points: 2 }),
+      await make({ type: 'short', text: 'short', acceptedAnswers: ['پایتخت'], points: 2 })
     ];
-    const points = [1, 2, 1, 4, 1, 2, 1, 1];
+    // 7 × 2 + 6 = 20: the exact total a published exam must have. The matching
+    // question's 2 points still give one point for its one correct pair, and the
+    // essay keeps room for the partial 3/6 and corrected 4/6 marks below.
+    const points = [2, 2, 2, 6, 2, 2, 2, 2];
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'All Types',
       durationMinutes: 60,
@@ -1258,7 +1263,8 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/questions`,
-      { type: 'mcq', text: 'گزینه دوم درست است', options, correct: 1, points: 2 },
+      // A single-question exam must total 20, so this question carries 20.
+      { type: 'mcq', text: 'گزینه دوم درست است', options, correct: 1, points: 20 },
       state.teacher.accessToken
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));
@@ -1279,7 +1285,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/exams`,
-      { title: 'Option Index', durationMinutes: 30, questions: [{ questionId: created.body.id, points: 2 }] },
+      { title: 'Option Index', durationMinutes: 30, questions: [{ questionId: created.body.id, points: 20 }] },
       state.teacher.accessToken
     );
     await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
@@ -1308,7 +1314,7 @@ test('Xdars API — integration', async (t) => {
     await api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, state.studentToken);
     const sheet = await api(ctx, 'GET', `/submissions/${attemptId}`, undefined, state.teacher.accessToken);
     assert.equal(sheet.status, 200);
-    assert.equal(sheet.body.score, 2, 'answering the second option earns the full mark');
+    assert.equal(sheet.body.score, 20, 'answering the second option earns the full mark');
   });
 
   await t.test('a finalized sheet can be reopened, corrected and finalized again', async () => {
@@ -1365,7 +1371,7 @@ test('Xdars API — integration', async (t) => {
 
     const visible = await api(ctx, 'GET', `/student/attempts/${state.attempt.id}/result`, undefined, state.studentToken);
     assert.equal(visible.body.released, true);
-    assert.equal(visible.body.result.score, 2);
+    assert.equal(visible.body.result.score, 20);
 
     // The published row is reused, not duplicated, and the release is active.
     const rows = await ctx.dataSource.query('SELECT count(*)::int AS count, bool_or(withdrawn_at IS NOT NULL) AS withdrawn FROM published_results WHERE attempt_id = $1', [state.attempt.id]);
@@ -1377,7 +1383,7 @@ test('Xdars API — integration', async (t) => {
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'Timing Exam',
       durationMinutes: 5,
-      questions: [{ questionId: state.question.id, points: 2 }]
+      questions: [{ questionId: state.question.id, points: 20 }]
     }, state.teacher.accessToken);
     await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
 
@@ -1707,7 +1713,8 @@ test('Xdars API — integration', async (t) => {
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'Grading Rules Exam',
       durationMinutes: 10,
-      questions: [{ questionId: question.body.id, points: 1 }]
+      // One question, so it carries the whole 20-point total.
+      questions: [{ questionId: question.body.id, points: 20 }]
     }, state.teacher.accessToken);
     const published = await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
     assert.equal(published.status, 201);
@@ -1813,7 +1820,12 @@ test('Xdars API — integration', async (t) => {
     assert.equal(stored.points, '1.333', 'the database keeps every decimal digit');
   });
 
-  await t.test('a perfect paper with three-decimal scores earns the full exam total', async () => {
+  await t.test('a perfect paper with quarter-mark scores earns the full exam total', async () => {
+    // A three-decimal mark is still stored exactly (the previous test proves it
+    // on a draft), but publishing requires every mark to be a whole quarter and
+    // the marks to add up to exactly 20. 6.75 and 13.25 are still decimals, so
+    // a mark that was rounded on its way into the snapshot or the grading record
+    // would be caught here.
     const makeQuestion = async (text: string) =>
       (await api(ctx, 'POST', `/workspaces/${state.workspaceId}/questions`, {
         type: 'mcq',
@@ -1827,14 +1839,14 @@ test('Xdars API — integration', async (t) => {
       title: 'Decimal Grading Exam',
       durationMinutes: 20,
       questions: [
-        { questionId: first.id, points: 1.333 },
-        { questionId: second.id, points: 1.333 }
+        { questionId: first.id, points: 6.75 },
+        { questionId: second.id, points: 13.25 }
       ]
     }, state.teacher.accessToken);
     assert.equal(exam.status, 201);
     const published = await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
-    assert.equal(published.status, 201);
-    assert.equal(published.body.snapshot.totalScore, 2.67, 'the published total is the exact sum rounded once');
+    assert.equal(published.status, 201, JSON.stringify(published.body));
+    assert.equal(published.body.snapshot.totalScore, 20, 'the published total is the exact sum of the marks');
 
     const assignment = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
       examId: exam.body.id,
@@ -1851,11 +1863,11 @@ test('Xdars API — integration', async (t) => {
     assert.equal(submit.status, 201, JSON.stringify(submit.body));
 
     const submission = await api(ctx, 'GET', `/submissions/${attemptId}`, undefined, state.teacher.accessToken);
-    assert.equal(submission.body.total, 2.67, 'the grading total is the published exam total');
-    assert.equal(submission.body.score, 2.67, 'a perfect paper earns every decimal point');
+    assert.equal(submission.body.total, 20, 'the grading total is the published exam total');
+    assert.equal(submission.body.score, 20, 'a perfect paper earns every quarter of the mark');
     assert.deepEqual(
       submission.body.questions.map((question: any) => question.points),
-      [1.333, 1.333],
+      [6.75, 13.25],
       'the per-question score keeps its exact value'
     );
   });
@@ -1907,7 +1919,8 @@ test('Xdars API — integration', async (t) => {
     const exam = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
       title: 'Image Exam',
       durationMinutes: 10,
-      questions: [{ questionId: question.id, points: 1 }]
+      // 20 is the only publishable total: the image travels with a valid exam.
+      questions: [{ questionId: question.id, points: 20 }]
     }, state.teacher.accessToken);
     await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, state.teacher.accessToken);
     const assignment = await api(ctx, 'POST', `/workspaces/${state.workspaceId}/assignments`, {
@@ -2069,7 +2082,7 @@ test('Xdars API — integration', async (t) => {
       api(ctx, 'POST', `/workspaces/${state.workspaceId}/exams`, {
         title: 'M1 approval gate',
         durationMinutes: 10,
-        questions: [{ questionId: id, points: 1 }]
+        questions: [{ questionId: id, points: 20 }]
       }, state.teacher.accessToken);
     const approvalEvents = async () =>
       (await ctx.dataSource.query(
@@ -4380,7 +4393,7 @@ test('Xdars API — integration', async (t) => {
       {
         title: 'Hidden From Others',
         durationMinutes: 10,
-        questions: [{ questionId: question.body.id, points: 1 }]
+        questions: [{ questionId: question.body.id, points: 20 }]
       },
       teacherB.accessToken
     );
@@ -4422,7 +4435,7 @@ test('Xdars API — integration', async (t) => {
       ctx,
       'POST',
       `/workspaces/${state.workspaceId}/exams`,
-      { title: 'Frozen Snapshot Exam', durationMinutes: 20, questions: [{ questionId: created.body.id, points: 1 }] },
+      { title: 'Frozen Snapshot Exam', durationMinutes: 20, questions: [{ questionId: created.body.id, points: 20 }] },
       state.teacher.accessToken
     );
     assert.equal(exam.status, 201);

@@ -88,7 +88,8 @@ All paths are scoped to the caller's workspace; authorization is re-checked serv
 | DELETE | `/questions/{id}` | Blocked when referenced? Snapshots survive regardless. |
 | GET | `/exams` | Teacher projection (includes key). |
 | POST | `/exams`, `PATCH /exams/{id}` | Questions are snapshots; `totalScore` recomputed server-side. |
-| POST | `/exams/{id}/publish`, `/archive` | Publish validates questions and score consistency. |
+| POST | `/exams/{id}/publish`, `/archive` | Publish validates questions and score consistency: the total must be exactly 20 in whole 0.25 marks, otherwise 422 with the named issues. |
+| POST | `/exams/{id}/score-plan` | Read-only: the current total, the issues, and the question marks that would reach 20 (empty when the marks cannot be rescaled). The teacher applies the proposal through the normal exam update, then publishes. |
 | GET | `/exams/{id}/preview` | **Student projection** (`toStudentExam`). |
 | GET | `/assignments` | Filters: `examId, classId, active`. |
 | POST | `/assignments`, `PATCH`, `DELETE` | Delete is a soft delete (`deleted: true`). |

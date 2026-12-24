@@ -146,11 +146,40 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 4z. The two newest migrations are the exam controls: the supervision log
-    //     and the navigation progress counter. Each down removes only its own
+    // 4z. The three newest migrations are the exam controls: the assignment
+    //     window, the supervision log and the navigation progress counter. Each down removes only its own
     //     objects — the throwaway database holds no supervision row, so the
     //     data-safety guard allows the first one — and leaves the tables they
     //     belong beside untouched.
+    //
+    //     The newest migration is the assignment window, so it is undone first:
+    //     its down removes only the three columns it added and its window
+    //     constraint, and leaves the assignment rows and table in place.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const assignmentWindowArtifacts = await dataSource.query(
+      `SELECT column_name AS name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'exam_assignments'
+          AND column_name IN ('starts_at', 'duration_minutes', 'settings')
+       UNION ALL
+       SELECT conname AS name FROM pg_constraint WHERE conname = 'exam_assignments_window_check'`
+    );
+    assert.deepEqual(
+      assignmentWindowArtifacts.map((row: any) => row.name),
+      [],
+      'assignment-window rollback removes its columns and its constraint'
+    );
+    const assignmentsAfterWindowRollback = await dataSource.query(
+      `SELECT table_name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = 'exam_assignments'`
+    );
+    assert.equal(assignmentsAfterWindowRollback.length, 1, 'and leaves the assignments table itself');
+    // The `due_at` end time predates this migration and is never dropped.
+    const dueAtAfterWindowRollback = await dataSource.query(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'exam_assignments' AND column_name = 'due_at'`
+    );
+    assert.equal(dueAtAfterWindowRollback.length, 1, 'the existing end time is untouched by the rollback');
+
     await dataSource.undoLastMigration({ transaction: 'each' });
     const proctoringArtifacts = await dataSource.query(
       `SELECT table_name AS name FROM information_schema.tables
@@ -348,15 +377,15 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The nine migrations rolled back above are the newest nine in the
+    // The ten migrations rolled back above are the newest ten in the
     // registry: content-revision, credentials, the CMQ review policy, the
     // uploaded source document the review is grounded in, its foreign keys, the
     // CMQ question registry, the CMQ answer confirmation, the exam navigation
-    // progress and the exam supervision log.
+    // progress, the exam supervision log and the assignment window.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-9),
-      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity, registry, answer-confirmation, navigation-progress and proctoring migrations in order'
+      migrationNames.slice(-10),
+      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity, registry, answer-confirmation, navigation-progress, proctoring and assignment-window migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(

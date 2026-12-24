@@ -191,7 +191,9 @@ test('question formulas — persistence, snapshots and student attempts', async 
       ctx,
       'POST',
       `/workspaces/${owner.workspaceId}/exams`,
-      { title: 'آزمون فرمول', grade: 'ششم', subject: 'ریاضی', durationMinutes: 20, questions: [{ questionId, points: 2 }] },
+      // The publish rule needs a 20-point score table in whole quarters, so the
+      // single question carries the whole exam mark.
+      { title: 'آزمون فرمول', grade: 'ششم', subject: 'ریاضی', durationMinutes: 20, questions: [{ questionId, points: 20 }] },
       owner.token
     );
     assert.equal(exam.status, 201, JSON.stringify(exam.body));
@@ -304,7 +306,7 @@ test('question formulas — persistence, snapshots and student attempts', async 
         subject: 'ریاضی',
         durationMinutes: 20,
         settings: { releaseAnswers: false },
-        questions: [{ questionId: secretQuestion.body.id, points: 2 }]
+        questions: [{ questionId: secretQuestion.body.id, points: 20 }]
       },
       owner.token
     );

@@ -164,20 +164,22 @@ test('exam analytics — class trend isolates each class of a shared exam', asyn
   const classA = await createClass(owner, 'ششم الف');
   const classB = await createClass(owner, 'ششم ب');
 
-  // A historical exam shared by both classes, 4 × 2 = 8 points.
+  // A historical exam shared by both classes, 4 × 5 = 20 points. A published
+  // exam must total exactly 20, so the four questions share the total evenly
+  // and every percentage below is the same as it would be on a 4-point exam.
   const historyQuestions = [
     await createQuestion(owner, mcq('سؤال تاریخی ۱', 0)),
     await createQuestion(owner, mcq('سؤال تاریخی ۲', 1)),
     await createQuestion(owner, mcq('سؤال تاریخی ۳', 2)),
     await createQuestion(owner, mcq('سؤال تاریخی ۴', 3))
   ];
-  const historyExam = await createExam(owner, 'آزمون مشترک پایه', historyQuestions, 2);
+  const historyExam = await createExam(owner, 'آزمون مشترک پایه', historyQuestions, 5);
   const historyForA = await assign(owner, historyExam, classA);
   const historyForB = await assign(owner, historyExam, classB);
 
-  // The current exam belongs to class A only, 2 × 2 = 4 points.
+  // The current exam belongs to class A only, 2 × 10 = 20 points.
   const currentQuestions = [await createQuestion(owner, mcq('سؤال جاری ۱', 0)), await createQuestion(owner, mcq('سؤال جاری ۲', 1))];
-  const currentExam = await createExam(owner, 'آزمون جاری الف', currentQuestions, 2);
+  const currentExam = await createExam(owner, 'آزمون جاری الف', currentQuestions, 10);
   const currentForA = await assign(owner, currentExam, classA);
 
   const a1 = await createStudent(owner, 'دانش‌آموز الف یک', classA);
@@ -185,14 +187,14 @@ test('exam analytics — class trend isolates each class of a shared exam', asyn
   const b1 = await createStudent(owner, 'دانش‌آموز ب یک', classB);
   const b2 = await createStudent(owner, 'دانش‌آموز ب دو', classB);
 
-  // Class A: half of the shared history (4 of 8 = 50%).
+  // Class A: half of the shared history (10 of 20 = 50%).
   const halfHistory = {
     [historyQuestions[0]]: 0,
     [historyQuestions[1]]: 1,
     [historyQuestions[2]]: 0,
     [historyQuestions[3]]: 0
   };
-  // Class B: full marks on the shared history (8 of 8 = 100%).
+  // Class B: full marks on the shared history (20 of 20 = 100%).
   const fullHistory = {
     [historyQuestions[0]]: 0,
     [historyQuestions[1]]: 1,
@@ -210,7 +212,7 @@ test('exam analytics — class trend isolates each class of a shared exam', asyn
   const outsider = await teacher('Trend Outsider');
   const outsiderClass = await createClass(outsider, 'کلاس دیگر');
   const outsiderQuestion = await createQuestion(outsider, mcq('سؤال فضای دیگر', 0));
-  const outsiderExam = await createExam(outsider, 'آزمون فضای دیگر', [outsiderQuestion], 2);
+  const outsiderExam = await createExam(outsider, 'آزمون فضای دیگر', [outsiderQuestion], 20);
   const outsiderAssignment = await assign(outsider, outsiderExam, outsiderClass);
   const outsiderStudent = await createStudent(outsider, 'دانش‌آموز فضای دیگر', outsiderClass);
   await runAttempt(outsiderStudent, outsiderAssignment, { [outsiderQuestion]: 0 });

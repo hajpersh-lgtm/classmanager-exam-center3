@@ -144,9 +144,10 @@ test('a released result never carries an extraction note', async (t) => {
       grade: 'ششم',
       subject: 'ریاضی',
       durationMinutes: 20,
+      // Exactly 20 points: the publish gate refuses any other total.
       questions: [
-        { questionId: notedQuestion, points: 2 },
-        { questionId: explainedQuestion, points: 2 }
+        { questionId: notedQuestion, points: 10 },
+        { questionId: explainedQuestion, points: 10 }
       ]
     },
     owner.token

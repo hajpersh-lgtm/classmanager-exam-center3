@@ -8,7 +8,12 @@ import { Client } from 'pg';
  *
  * Two exams are seeded from the same hand-calculated matrices used by the
  * shared-engine unit fixtures: four dichotomous items (KR-20 = 0.55) and three
- * partial-credit matching items (alpha = 0.955). The dashboard must report
+ * partial-credit matching items (alpha = 0.955). Every published exam totals
+ * exactly 20 points — the four dichotomous items are worth 5 each and the
+ * matching items 7 + 7 + 6. KR-20 only reads whether an item was answered
+ * correctly, so it stays 0.55 at any mark; the three matching items' partial
+ * credits (3.5, 3.5, 3) recompute alpha to 0.9546, still 0.955 after rounding.
+ * The dashboard must report
  * those exact coefficients, the eligible student/item counts, and the same
  * tenant boundary as the rest of the analytics module. A sheet that never
  * finished, and a sample below the documented minimum, must not produce a
@@ -148,10 +153,12 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
       })
     );
   }
+  // 4 × 5 = 20: the total a published exam must have. KR-20 reads only whether
+  // each item was answered correctly, so the coefficient is scale-free.
   const krExam = await createExam(
     owner,
     'آزمون KR-20',
-    krQuestions.map((question) => ({ questionId: question.id, points: 1 }))
+    krQuestions.map((question) => ({ questionId: question.id, points: 5 }))
   );
   const krAssignment = await helpers.api(
     ctx,
@@ -198,10 +205,14 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
       })
     );
   }
+  // 7 + 7 + 6 = 20. Each matching item's partial credit is half its mark
+  // (3.5, 3.5, 3), so the answer columns keep the proportions of the original
+  // 2-point fixture and alpha stays at 0.955.
+  const alphaPoints = [7, 7, 6];
   const alphaExam = await createExam(
     owner,
     'آزمون آلفا',
-    alphaQuestions.map((question) => ({ questionId: question.id, points: 2 }))
+    alphaQuestions.map((question, index) => ({ questionId: question.id, points: alphaPoints[index] }))
   );
   const alphaAssignment = await helpers.api(
     ctx,
@@ -243,21 +254,23 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
   }
 
   // Mixed exam: the same four automatic items plus one essay graded by hand.
-  // Alpha over the five items is 0.766; with one pending sheet it is 0.783
+  // The marks add up to 20 (4 × 4 + 4); the essay keeps the same share of the
+  // total as in the 1/1/1/1/2 fixture, so its scores are written out of 4.
+  // Alpha over the five items is 0.738; with one pending sheet it is 0.764
   // over the remaining eleven sheets, because the essay is complete for them.
   const essay = await createQuestion(owner, {
     type: 'essay',
     text: 'پاسخ تشریحی',
-    points: 2,
+    points: 4,
     grade: 'ششم',
     subject: 'ریاضی'
   });
   const mixedExam = await createExam(owner, 'آزمون ترکیبی', [
-    { questionId: krQuestions[0].id, points: 1 },
-    { questionId: krQuestions[1].id, points: 1 },
-    { questionId: krQuestions[2].id, points: 1 },
-    { questionId: krQuestions[3].id, points: 1 },
-    { questionId: essay.id, points: 2 }
+    { questionId: krQuestions[0].id, points: 4 },
+    { questionId: krQuestions[1].id, points: 4 },
+    { questionId: krQuestions[2].id, points: 4 },
+    { questionId: krQuestions[3].id, points: 4 },
+    { questionId: essay.id, points: 4 }
   ]);
   const mixedAssignment = await helpers.api(
     ctx,
@@ -267,7 +280,8 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
     owner.token
   );
   assert.equal(mixedAssignment.status, 201, JSON.stringify(mixedAssignment.body));
-  const essayScores = [2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 2, 0];
+  // Out of the essay's 4 points: full, full, half, half, … as in the fixture.
+  const essayScores = [4, 4, 2, 2, 2, 2, 0, 0, 0, 0, 4, 0];
   const mixedAttemptIds: string[] = [];
   for (let column = 0; column < 12; column += 1) {
     const answers: Record<string, unknown> = {};
@@ -377,7 +391,7 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
     const reliability = response.body.reliability;
     assert.equal(reliability.available, true);
     assert.equal(reliability.metric, 'cronbach');
-    assert.equal(reliability.coefficient, 0.766);
+    assert.equal(reliability.coefficient, 0.738);
     assert.equal(reliability.students, 12);
     assert.equal(reliability.items, 5);
   });
@@ -393,10 +407,10 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
       const reliability = response.body.reliability;
       assert.equal(reliability.students, 11);
       assert.equal(reliability.items, 5);
-      assert.equal(reliability.coefficient, 0.783);
+      assert.equal(reliability.coefficient, 0.764);
     } finally {
       await ctx.dataSource.query(
-        `UPDATE grading_records SET status = 'graded', details = jsonb_set(details, '{questions,4,teacherScore}', '1'::jsonb) WHERE attempt_id = $1`,
+        `UPDATE grading_records SET status = 'graded', details = jsonb_set(details, '{questions,4,teacherScore}', '2'::jsonb) WHERE attempt_id = $1`,
         [mixedAttemptIds[3]]
       );
     }
@@ -417,7 +431,7 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
       assert.equal(reliability.coefficient, 0.55);
     } finally {
       await ctx.dataSource.query(
-        `UPDATE grading_records SET details = jsonb_set(details, '{questions,4,teacherScore}', '1'::jsonb) WHERE attempt_id = $1`,
+        `UPDATE grading_records SET details = jsonb_set(details, '{questions,4,teacherScore}', '2'::jsonb) WHERE attempt_id = $1`,
         [mixedAttemptIds[3]]
       );
     }
@@ -443,9 +457,9 @@ test('exam reliability — KR-20 and alpha from real answer sheets', async (t) =
     const smallClass = await helpers.api(ctx, 'POST', `/workspaces/${owner.workspaceId}/classes`, { name: 'کلاس کوچک', grade: 'ششم' }, owner.token);
     assert.equal(smallClass.status, 201, JSON.stringify(smallClass.body));
     const smallExam = await createExam(owner, 'آزمون کوچک', [
-      { questionId: krQuestions[0].id, points: 1 },
-      { questionId: krQuestions[1].id, points: 1 },
-      { questionId: krQuestions[2].id, points: 1 }
+      { questionId: krQuestions[0].id, points: 7 },
+      { questionId: krQuestions[1].id, points: 7 },
+      { questionId: krQuestions[2].id, points: 6 }
     ]);
     const smallAssignment = await helpers.api(
       ctx,

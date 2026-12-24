@@ -111,8 +111,11 @@ export class AttemptsService {
         examId: exam.id,
         examTitle: exam.title,
         type: exam.type,
-        duration: exam.durationMinutes,
+        // The assignment's own duration wins; NULL follows the exam.
+        duration: row.durationMinutes ?? exam.durationMinutes,
+        startsAt: row.startsAt,
         dueAt: row.dueAt,
+        notStarted: !!(row.startsAt && row.startsAt.getTime() > now.getTime()),
         closed: !!(row.dueAt && row.dueAt.getTime() <= now.getTime()),
         attemptId: attempt?.id || null,
         attemptStatus: attempt?.status || null,
@@ -120,7 +123,10 @@ export class AttemptsService {
         gradingStatus: submission?.status || null,
         // The student may only see a score once the teacher released it.
         released: !!released,
-        canStart: !attempt && !(row.dueAt && row.dueAt.getTime() <= now.getTime()),
+        canStart:
+          !attempt &&
+          !(row.dueAt && row.dueAt.getTime() <= now.getTime()) &&
+          !(row.startsAt && row.startsAt.getTime() > now.getTime()),
         canResume: !!attempt && attempt.status === 'in_progress'
       });
     }
@@ -149,20 +155,41 @@ export class AttemptsService {
     // A snapshot published before the right column had its own id is re-keyed
     // for this attempt, so the answer key never travels to the student.
     const published = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
+    // The assignment may override the exam's navigation rules. The effective
+    // controls are resolved once, here, and written onto the attempt's own
+    // frozen snapshot, so every later read (the sheet, the server's
+    // "no going back" rule, the student's explanation) sees the same rules the
+    // student sat with — and an older attempt keeps the exam's.
+    const assignmentSettings = (assignment.settings || {}) as Record<string, unknown>;
+    const effectiveSettings: Record<string, unknown> = Object.assign({}, published.settings || {});
+    if (assignmentSettings.shuffleQuestions !== undefined) {
+      effectiveSettings.shuffleQuestions = assignmentSettings.shuffleQuestions === true;
+    }
+    if (assignmentSettings.allowPreviousQuestion !== undefined) {
+      effectiveSettings.allowPreviousQuestion = assignmentSettings.allowPreviousQuestion !== false;
+    }
     // The attempt's own frozen order. An exam that shuffles its questions is
-    // shuffled once, here, and the order is stored on the attempt — never
+    // shuffled once, here, and the order is stored on that attempt — never
     // recomputed when the sheet is rendered, so a reload, a resumed attempt and
     // the teacher's answer sheet all see exactly the order the student sat.
-    const snapshot = orderedForAttempt(published, assignmentId + '|' + student.id);
+    const snapshot = orderedForAttempt(
+      Object.assign({}, published, { settings: effectiveSettings }) as ExamSnapshot,
+      assignmentId + '|' + student.id
+    );
 
     const existing = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
     if (existing) return this.answerForExistingAttempt(existing);
 
     const now = new Date();
+    if (assignment.startsAt && now.getTime() < assignment.startsAt.getTime()) {
+      throw errors.conflict('زمان شروع این آزمون هنوز فرا نرسیده است.');
+    }
     if (assignment.dueAt && now.getTime() >= assignment.dueAt.getTime()) {
       throw errors.expired('مهلت شرکت در این آزمون به پایان رسیده است.');
     }
-    const durationMs = (Number(exam.durationMinutes) || 0) * 60000;
+    // The assignment's own duration wins; NULL follows the exam's duration.
+    const effectiveMinutes = assignment.durationMinutes == null ? exam.durationMinutes : assignment.durationMinutes;
+    const durationMs = (Number(effectiveMinutes) || 0) * 60000;
     // The assignment deadline is a hard stop: an attempt started moments before
     // it must not keep running for the full duration past the teacher's due date.
     let expiresAt = durationMs > 0 ? new Date(now.getTime() + durationMs) : assignment.dueAt || null;

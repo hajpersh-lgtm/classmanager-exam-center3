@@ -1263,7 +1263,8 @@ test('CMQ import approval gate — nothing is stored without a server approval',
         grade: 'ششم',
         subject: 'ریاضی',
         durationMinutes: 10,
-        questions: [{ questionId: id, points: 3 }]
+        // Exactly 20 points: the publish gate refuses any other total.
+        questions: [{ questionId: id, points: 20 }]
       },
       owner.token
     );
@@ -1304,7 +1305,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
         grade: 'ششم',
         subject: 'ریاضی',
         durationMinutes: 10,
-        questions: [{ questionId: id, points: 3 }]
+        questions: [{ questionId: id, points: 20 }]
       },
       owner.token
     );

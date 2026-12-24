@@ -3270,6 +3270,59 @@
         }
       }
 
+      /**
+       * The server refuses to publish a table that is not exactly 20 points.
+       * When the marks can be rescaled, the proposal is shown with the per-question
+       * changes and applied only after the teacher confirms it; when they cannot,
+       * the reason is shown and the exam stays a draft for a manual fix.
+       */
+      async function handleScoreFailure(error) {
+        const issues = (error && error.details && error.details.issues) || [];
+        if (!issues.length) return false;
+        let proposal = null;
+        try {
+          proposal = await client().post('/exams/' + examId + '/score-plan', {});
+        } catch (planError) {
+          proposal = null;
+        }
+        if (!proposal || !proposal.ok || !proposal.changes.length) {
+          D.toast(
+            (proposal && proposal.message) || (issues[0] && issues[0].message) || error.message || 'بارم آزمون معتبر نیست.',
+            'error'
+          );
+          return true;
+        }
+        const positionOf = (questionId) => plan.questions.findIndex((row) => row.questionId === questionId) + 1;
+        const lines = proposal.changes
+          .slice(0, 8)
+          .map((change) => 'سؤال ' + U.faNum(positionOf(change.questionId)) + ': ' + U.faNum(change.from) + ' ← ' + U.faNum(change.to));
+        const more = proposal.changes.length > lines.length ? ' و ' + U.faNum(proposal.changes.length - lines.length) + ' تغییر دیگر' : '';
+        const apply = D.button('اعمال پیشنهاد و انتشار', { icon: 'check' });
+        const box = D.notice(
+          'مجموع بارم ' + U.faNum(proposal.total) + ' است؛ برای رسیدن به ' + U.faNum(proposal.target) +
+            ' نمره این تغییرات پیشنهاد می‌شود: ' + lines.join(' · ') + more + '. با تأیید شما اعمال و آزمون منتشر می‌شود.',
+          'warn'
+        );
+        apply.addEventListener('click', async () => {
+          apply.disabled = true;
+          try {
+            await client().patch('/exams/' + examId, {
+              questions: proposal.items.map((item) => ({ questionId: item.questionId, points: item.points }))
+            });
+            await client().post('/exams/' + examId + '/publish', {});
+            D.toast('بارم‌ها به ۲۰ تنظیم و آزمون منتشر شد.', 'success');
+            m.close();
+            refresh('exams');
+          } catch (applyError) {
+            D.toast(applyError.message || 'اعمال پیشنهاد بارم انجام نشد.', 'error');
+            apply.disabled = false;
+          }
+        });
+        box.appendChild(apply);
+        previewHost.appendChild(box);
+        return true;
+      }
+
       previewBtn.addEventListener('click', previewExam);
       publishBtn.addEventListener('click', async () => {
         if (!examId) return;
@@ -3280,6 +3333,10 @@
           m.close();
           refresh('exams');
         } catch (error) {
+          if (await handleScoreFailure(error)) {
+            publishBtn.disabled = false;
+            return;
+          }
           D.toast(error.message || 'انتشار آزمون انجام نشد.', 'error');
           publishBtn.disabled = false;
         }
@@ -4082,9 +4139,25 @@
       students.map((row) => ({ value: row.id, label: row.fullName + ' (' + row.code + ')' })),
       students[0] ? students[0].id : ''
     );
-    // Jalali picker with an hour/minute pair; it hands the API the same ISO
+    // Jalali pickers with an hour/minute pair; they hand the API the same ISO
     // instant the previous native input produced, in the device's local time.
+    // The start is the assignment's own opening time, the deadline its end.
+    const start = CM.datepicker.create({ withTime: true, ariaLabel: 'شروع تخصیص' });
     const due = CM.datepicker.create({ withTime: true, ariaLabel: 'مهلت شرکت' });
+    // The duration starts from the chosen exam's own duration and stays editable
+    // for this assignment; the two navigation rules are this assignment's own.
+    const duration = D.input({ type: 'number', min: '0', step: '1', value: '' });
+    const shuffle = h('input', { type: 'checkbox' });
+    const lockBack = h('input', { type: 'checkbox' });
+    function applyExamDefaults() {
+      const exam = published.find((row) => row.id === examSelect.value) || null;
+      duration.value = String(exam && exam.durationMinutes != null ? exam.durationMinutes : 0);
+      const settings = (exam && exam.settings) || {};
+      shuffle.checked = settings.shuffleQuestions === true;
+      lockBack.checked = settings.allowPreviousQuestion === false;
+    }
+    examSelect.addEventListener('change', applyExamDefaults);
+    applyExamDefaults();
     const classField = D.field('کلاس', classSelect);
     const studentField = D.field('دانش‌آموز', studentSelect);
     studentField.style.display = 'none';
@@ -4105,16 +4178,31 @@
               D.toast('ابتدا یک آزمون را منتشر کنید.', 'error');
               return;
             }
+            const startIso = start.getValue();
             const dueIso = due.getValue();
+            if (start.hasText() && !startIso) {
+              D.toast('زمان شروع معتبر نیست.', 'error');
+              return;
+            }
             if (due.hasText() && !dueIso) {
               D.toast('مهلت شرکت معتبر نیست.', 'error');
+              return;
+            }
+            if (startIso && dueIso && new Date(startIso).getTime() >= new Date(dueIso).getTime()) {
+              D.toast('زمان شروع باید پیش از زمان پایان باشد.', 'error');
               return;
             }
             ctx().withBusy(null, async () => {
               const payload = { examId: examSelect.value };
               if (target.value === 'class') payload.classId = classSelect.value;
               else payload.studentId = studentSelect.value;
+              if (startIso) payload.startsAt = startIso;
               if (dueIso) payload.dueAt = dueIso;
+              payload.durationMinutes = Math.max(0, Number(duration.value) || 0);
+              payload.settings = {
+                shuffleQuestions: shuffle.checked,
+                allowPreviousQuestion: !lockBack.checked
+              };
               await client().post(wsPath('/assignments'), payload);
               D.toast('آزمون تخصیص یافت.', 'success');
               m.close();
@@ -4130,14 +4218,32 @@
       D.field('مقصد', target),
       classField,
       studentField,
-      D.field('مهلت شرکت (اختیاری)', due.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه ثبت می‌شود.')
+      h('div', { class: 'form-grid' },
+        D.field('شروع تخصیص (اختیاری)', start.el, 'تا این زمان آزمون برای دانش‌آموز باز نمی‌شود.'),
+        D.field('مهلت شرکت (اختیاری)', due.el, 'پایان پنجرهٔ تخصیص؛ ساعت به وقت محلی دستگاه ثبت می‌شود.')
+      ),
+      D.field('مدت آزمون (دقیقه)', duration, 'مقدار پیش‌فرض از مدت آزمون اصلی گرفته شده و برای همین تخصیص قابل ویرایش است.'),
+      h('div', { class: 'check-row' },
+        h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
+        h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' }))
+      )
     ]);
   }
 
   function openAssignmentEdit(row) {
-    // The picker reads and writes the device's local clock, so an untouched
-    // deadline round-trips to exactly the same instant: no UTC shift on save.
+    // The pickers read and write the device's local clock, so an untouched
+    // window round-trips to exactly the same instant: no UTC shift on save.
+    const start = CM.datepicker.create({ withTime: true, value: row.startsAt || null, ariaLabel: 'شروع تخصیص' });
     const due = CM.datepicker.create({ withTime: true, value: row.dueAt || null, ariaLabel: 'مهلت شرکت' });
+    const duration = D.input({
+      type: 'number',
+      min: '0',
+      step: '1',
+      value: String(row.durationMinutesOverride != null ? row.durationMinutesOverride : (row.durationMinutes || 0))
+    });
+    const settings = row.settings || {};
+    const shuffle = h('input', { type: 'checkbox', checked: settings.shuffleQuestions === true });
+    const lockBack = h('input', { type: 'checkbox', checked: settings.allowPreviousQuestion === false });
     const active = h('input', { type: 'checkbox', checked: row.active });
     const m = D.modal({
       title: 'ویرایش تخصیص',
@@ -4148,7 +4254,13 @@
           onclick: () =>
             ctx().withBusy(null, async () => {
               await client().patch('/assignments/' + row.id, {
+                startsAt: start.getValue(),
                 dueAt: due.getValue(),
+                durationMinutes: Math.max(0, Number(duration.value) || 0),
+                settings: {
+                  shuffleQuestions: shuffle.checked,
+                  allowPreviousQuestion: !lockBack.checked
+                },
                 active: active.checked
               });
               D.toast('تخصیص به‌روزرسانی شد.', 'success');
@@ -4159,7 +4271,15 @@
       ]
     });
     D.append(m.body, [
-      D.field('مهلت شرکت', due.el, 'تاریخ شمسی؛ ساعت به وقت محلی دستگاه ثبت می‌شود.'),
+      h('div', { class: 'form-grid' },
+        D.field('شروع تخصیص', start.el, 'خالی یعنی آزمون بی‌درنگ باز است.'),
+        D.field('مهلت شرکت', due.el, 'پایان پنجرهٔ تخصیص؛ ساعت به وقت محلی دستگاه ثبت می‌شود.')
+      ),
+      D.field('مدت آزمون (دقیقه)', duration, 'مقدار پیش‌فرض از مدت آزمون اصلی گرفته شده و برای همین تخصیص قابل ویرایش است.'),
+      h('div', { class: 'check-row' },
+        h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
+        h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' }))
+      ),
       h('label', { class: 'check' }, active, h('span', { text: 'تخصیص فعال باشد' }))
     ]);
   }

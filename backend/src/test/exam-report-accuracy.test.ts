@@ -123,10 +123,12 @@ test('exam report — accuracy counts real answers only', async (t) => {
       grade: 'ششم',
       subject: 'ریاضی',
       durationMinutes: 20,
+      // The three marks add up to the 20 points publishing requires; the
+      // accuracy counts below are per answer, so the split does not change them.
       questions: [
-        { questionId: answeredRight, points: 1 },
-        { questionId: missed, points: 1 },
-        { questionId: neverAnswered, points: 1 }
+        { questionId: answeredRight, points: 7 },
+        { questionId: missed, points: 7 },
+        { questionId: neverAnswered, points: 6 }
       ]
     },
     token

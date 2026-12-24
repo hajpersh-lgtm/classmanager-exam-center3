@@ -179,7 +179,8 @@ test('exam analytics — class, question, student and teaching analysis', async 
     chapter: 'عدد',
     topic: 'جمع'
   });
-  const historyExam = await createExam(owner, 'آزمون پایه', [{ questionId: historyQuestion.id, points: 2 }]);
+  // One question carrying the whole 20 points: publishing requires exactly 20.
+  const historyExam = await createExam(owner, 'آزمون پایه', [{ questionId: historyQuestion.id, points: 20 }]);
   const historyAssignment = await helpers.api(
     ctx,
     'POST',
@@ -189,10 +190,13 @@ test('exam analytics — class, question, student and teaching analysis', async 
   );
   assert.equal(historyAssignment.status, 201, JSON.stringify(historyAssignment.body));
 
+  // 7 + 7 + 6 = 20, the exact total a published exam must have. q1 (the
+  // question everyone answers) carries 7, so a sheet with only q1 right scores
+  // 35% and one with q1 and q3 right scores 65%.
   const exam = await createExam(owner, 'آزمون ریاضی ششم', [
-    { questionId: q1.id, points: 2 },
-    { questionId: q2.id, points: 2 },
-    { questionId: q3.id, points: 2 }
+    { questionId: q1.id, points: 7 },
+    { questionId: q2.id, points: 7 },
+    { questionId: q3.id, points: 6 }
   ]);
   const assignment = await helpers.api(
     ctx,
@@ -233,7 +237,7 @@ test('exam analytics — class, question, student and teaching analysis', async 
 
   assert.equal(report.exam.id, exam.id);
   assert.equal(report.exam.questionCount, 3);
-  assert.equal(report.exam.totalScore, 6);
+  assert.equal(report.exam.totalScore, 20);
 
   // Only submitted answer sheets count as a sample.
   assert.equal(report.validity.attempts, 7);
@@ -242,12 +246,14 @@ test('exam analytics — class, question, student and teaching analysis', async 
   assert.equal(report.validity.lowSample, false);
 
   assert.equal(report.class.scores.count, 6);
-  assert.equal(report.class.scores.mean, 77.78);
-  assert.equal(report.class.scores.median, 83.35);
+  // Three perfect sheets (100%), two sheets with q1+q3 right (13 of 20 = 65%)
+  // and one with only q1 right (7 of 20 = 35%).
+  assert.equal(report.class.scores.mean, 77.5);
+  assert.equal(report.class.scores.median, 82.5);
   assert.equal(report.class.scores.max, 100);
-  assert.equal(report.class.scores.min, 33.3);
+  assert.equal(report.class.scores.min, 35);
 
-  // 33.3% in 20–40, two 66.7% in 60–80, three 100% in 80–100.
+  // 35% in 20–40, two 65% in 60–80, three 100% in 80–100.
   assert.deepEqual(report.class.distribution.map((band: any) => band.count), [0, 1, 0, 2, 3]);
   assert.equal(report.class.participation.eligible, 7);
   assert.equal(report.class.participation.submitted, 6);
@@ -258,9 +264,9 @@ test('exam analytics — class, question, student and teaching analysis', async 
   assert.equal(report.class.trend.available, true);
   assert.equal(report.class.trend.points.length, 2);
   assert.equal(report.class.trend.points[0].percentage, 100);
-  assert.equal(report.class.trend.points[1].percentage, 77.8);
+  assert.equal(report.class.trend.points[1].percentage, 77.5);
   assert.equal(report.class.trend.points[1].current, true);
-  assert.equal(report.class.trend.delta, -22.2);
+  assert.equal(report.class.trend.delta, -22.5);
   assert.equal(report.class.trend.direction, 'down');
 
   // ---------------------------------------------------------- question analysis
@@ -300,14 +306,14 @@ test('exam analytics — class, question, student and teaching analysis', async 
   assert.equal(ranked[0].rank, 1);
   const weakRow = ranked.find((row: any) => row.studentId === weak.id);
   assert.ok(weakRow, 'the weakest answer sheet is listed');
-  assert.equal(weakRow.percentage, 33.3);
+  assert.equal(weakRow.percentage, 35);
   assert.equal(weakRow.rank, 6);
   assert.deepEqual(weakRow.strengths.map((topic: any) => topic.topic), ['جمع کسرها']);
   assert.deepEqual(weakRow.weaknesses.map((topic: any) => topic.topic).sort(), ['ضرب اعشاری', 'محیط'].sort());
 
   const detail = await helpers.api(ctx, 'GET', `/analytics/exams/${exam.id}/students/${weak.id}`, undefined, owner.token);
   assert.equal(detail.status, 200, JSON.stringify(detail.body));
-  assert.equal(detail.body.score.percentage, 33.3);
+  assert.equal(detail.body.score.percentage, 35);
   assert.equal(detail.body.questions.length, 3);
   const secondAnswer = detail.body.questions.find((row: any) => row.questionId === q2.id);
   assert.equal(secondAnswer.isCorrect, false);
@@ -316,7 +322,7 @@ test('exam analytics — class, question, student and teaching analysis', async 
   assert.equal(secondAnswer.taxonomy.topic, 'ضرب اعشاری');
   assert.deepEqual(detail.body.weaknesses.map((row: any) => row.topic).sort(), ['ضرب اعشاری', 'محیط'].sort());
   assert.equal(detail.body.comparison.previous.examId, historyExam.id);
-  assert.equal(detail.body.comparison.delta, -66.7, 'the student is compared with their own previous result');
+  assert.equal(detail.body.comparison.delta, -65, 'the student is compared with their own previous result');
   assert.equal(detail.body.history.length, 2);
 
   // ------------------------------------------------------------ teaching plan

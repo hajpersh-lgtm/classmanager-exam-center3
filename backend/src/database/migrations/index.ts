@@ -47,6 +47,7 @@ import { CmqQuestionRegistry1700000004500 } from './1700000004500-CmqQuestionReg
 import { CmqAnswerConfirmations1700000004600 } from './1700000004600-CmqAnswerConfirmations';
 import { ExamNavigationProgress1700000004700 } from './1700000004700-ExamNavigationProgress';
 import { ExamProctoringEvents1700000004800 } from './1700000004800-ExamProctoringEvents';
+import { ExamAssignmentWindows1700000004900 } from './1700000004900-ExamAssignmentWindows';
 
 /**
  * The one migration registry.
@@ -105,5 +106,6 @@ export const MIGRATIONS = [
   CmqQuestionRegistry1700000004500,
   CmqAnswerConfirmations1700000004600,
   ExamNavigationProgress1700000004700,
-  ExamProctoringEvents1700000004800
+  ExamProctoringEvents1700000004800,
+  ExamAssignmentWindows1700000004900
 ];

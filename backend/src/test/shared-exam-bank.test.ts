@@ -237,12 +237,14 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
       ctx,
       'PATCH',
       `/exams/${copyExamId}`,
-      { title: 'آزمون ویرایش‌شده من', questions: [{ questionId: copy.body.questions[0].questionId, points: 5 }] },
+      // The copy has to total exactly 20 points before it can be published to
+      // the receiver's own students.
+      { title: 'آزمون ویرایش‌شده من', questions: [{ questionId: copy.body.questions[0].questionId, points: 20 }] },
       receiver.token
     );
     assert.equal(edited.status, 200, JSON.stringify(edited.body));
     assert.equal(edited.body.title, 'آزمون ویرایش‌شده من');
-    assert.equal(edited.body.questions[0].points, 5);
+    assert.equal(edited.body.questions[0].points, 20);
 
     const detail = await helpers.api(ctx, 'GET', `/shared-exams/${entryId}`, undefined, designer.token);
     assert.equal(detail.body.title, 'آزمون ریاضی پایه ششم');
@@ -265,7 +267,7 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
     assert.equal(detail.body.title, 'آزمون ریاضی پایه ششم', 'the frozen bank entry ignores source edits');
 
     const copy = await helpers.api(ctx, 'GET', `/exams/${copyExamId}`, undefined, receiver.token);
-    assert.equal(copy.body.questions[0].points, 5, 'the received copy keeps the teacher’s own points');
+    assert.equal(copy.body.questions[0].points, 20, 'the received copy keeps the teacher’s own points');
   });
 
   await t.test('a teacher cannot act on another workspace’s bank entry', async () => {
@@ -337,7 +339,7 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
     const published = await helpers.api(ctx, 'POST', `/exams/${copyExamId}/publish`, {}, receiver.token);
     assert.equal(published.status, 201, JSON.stringify(published.body));
     assert.equal(published.body.status, 'published');
-    assert.equal(published.body.snapshot.totalScore, 5);
+    assert.equal(published.body.snapshot.totalScore, 20);
 
     const assignment = await helpers.api(
       ctx,
@@ -366,7 +368,7 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
     const submit = await helpers.api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, studentToken);
     assert.equal(submit.status, 201, JSON.stringify(submit.body));
     const graded = await ctx.dataSource.query('SELECT total FROM grading_records WHERE attempt_id = $1', [attemptId]);
-    assert.equal(Number(graded[0].total), 5, 'the received copy grades with its own points');
+    assert.equal(Number(graded[0].total), 20, 'the received copy grades with its own points');
   });
 
   await t.test('withdrawing and removing the source leaves the copy and the record intact', async () => {
@@ -389,10 +391,10 @@ test('shared exam bank — publish, preview, receive, stay independent', async (
 
     const preview = await helpers.api(ctx, 'GET', `/exams/${copyExamId}/preview`, undefined, receiver.token);
     assert.equal(preview.body.exam.questions[0].text, 'حاصل ۲ + ۲ چند است؟');
-    assert.equal(preview.body.exam.totalScore, 5);
+    assert.equal(preview.body.exam.totalScore, 20);
 
     const grading = await ctx.dataSource.query('SELECT total FROM grading_records WHERE attempt_id = $1', [attemptId]);
-    assert.equal(Number(grading[0].total), 5, 'the student record keeps its score');
+    assert.equal(Number(grading[0].total), 20, 'the student record keeps its score');
     const stored = await ctx.dataSource.query('SELECT snapshot FROM exam_attempts WHERE id = $1', [attemptId]);
     assert.equal(stored[0].snapshot.title, 'آزمون ویرایش‌شده من', 'the attempt keeps its own snapshot');
     assert.equal(stored[0].snapshot.questions[0].text, 'حاصل ۲ + ۲ چند است؟');
