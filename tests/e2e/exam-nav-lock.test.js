@@ -34,7 +34,14 @@ function expect(response, status, label) {
   return response.body;
 }
 
-/** Three single-answer questions in a fixed order (no shuffle). */
+/**
+ * Three single-answer questions in a fixed order (no shuffle).
+ *
+ * The marks add up to exactly 20 in whole quarters (7 + 7 + 6), the total
+ * publishing requires; navigation never depends on a question's mark.
+ */
+const NAV_MARKS = [7, 7, 6];
+
 async function threeQuestions(context, teacher) {
   const questions = [];
   for (let index = 1; index <= 3; index += 1) {
@@ -42,7 +49,7 @@ async function threeQuestions(context, teacher) {
       text: 'سؤال ' + index + ' — گزینهٔ درست را انتخاب کنید.',
       options: ['۱', '۲', '۳', '۴'],
       correct: 0,
-      points: 1
+      points: NAV_MARKS[index - 1]
     });
     context.track('questions', question.id);
     questions.push(question);
@@ -67,7 +74,7 @@ test('exam navigation — a blank question is never locked behind the furthest o
     title: H.unique('آزمون بدون بازگشت'),
     // The defect only exists under the lock: without it every question is open.
     settings: { allowPreviousQuestion: false },
-    questions: questions.map((question) => ({ questionId: question.id, points: 1 }))
+    questions: questions.map((question, index) => ({ questionId: question.id, points: NAV_MARKS[index] }))
   });
   context.track('exams', exam.id);
   expect(await H.publishExam(teacher, exam.id), 201, 'publish the locked exam');

@@ -457,6 +457,11 @@ async function createAssignment(teacher, options) {
 /**
  * A published exam with one auto-graded MCQ and one essay, so both the automatic
  * score and the "pending manual" state are real.
+ *
+ * The marks add up to exactly 20 in whole quarters (8 + 12), because publishing
+ * refuses any other total: the server's score gate is a rule, not a form hint.
+ * The 2:3 ratio of the original 2 + 3 fixture is kept, so a suite that asserts a
+ * percentage still reads the same number.
  */
 async function publishedExamWithQuestions(context, teacher, options = {}) {
   const mcq = await createQuestion(teacher, {
@@ -464,20 +469,20 @@ async function publishedExamWithQuestions(context, teacher, options = {}) {
     text: 'حاصل ۲ + ۳ چند است؟',
     options: ['۴', '۵', '۶', '۷'],
     correct: 1,
-    points: 2
+    points: 8
   });
   context.track('questions', mcq.id);
   const essay = await createQuestion(teacher, {
     type: 'essay',
     text: 'قانون نیوتن را توضیح دهید.',
-    points: 3
+    points: 12
   });
   context.track('questions', essay.id);
   const exam = await createExam(teacher, {
     title: options.title,
     questions: [
-      { questionId: mcq.id, points: 2 },
-      { questionId: essay.id, points: 3 }
+      { questionId: mcq.id, points: 8 },
+      { questionId: essay.id, points: 12 }
     ]
   });
   context.track('exams', exam.id);

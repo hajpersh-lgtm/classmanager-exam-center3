@@ -174,7 +174,7 @@ test('teacher and student workflow — end to end over the running API', async (
     const exam = expect(await session.get(`/exams/${examId}`), 200, 'exam read');
     assert.equal(exam.status, 'published', 'the exam is published');
     assert.equal(exam.questions.length, 2, 'both questions are linked');
-    assert.equal(exam.snapshot.totalScore, 5, 'the snapshot freezes the total score');
+    assert.equal(exam.snapshot.totalScore, 20, 'the snapshot freezes the total score');
     assert.equal(exam.snapshot.questions.length, 2, 'the snapshot carries both questions');
     assert.equal(exam.attemptCount, 0, 'nobody has taken it yet');
     // The teacher's own snapshot is the answer key: the correct option is here.
@@ -348,17 +348,17 @@ test('teacher and student workflow — end to end over the running API', async (
   });
 
   const graded = expect(
-    await session.patch(`/submissions/${attemptId}/grade`, { scores: { 1: 3 }, feedback: 'پاسخ کامل بود.' }),
+    await session.patch(`/submissions/${attemptId}/grade`, { scores: { 1: 12 }, feedback: 'پاسخ کامل بود.' }),
     200,
     'manual grade'
   );
 
   await t.test('18. the teacher grades the essay and the sheet becomes gradable', () => {
     assert.equal(graded.gradingStatus, 'graded', 'nothing is pending any more');
-    assert.equal(graded.score, 5, 'the automatic and the manual score add up');
-    assert.equal(graded.total, 5, 'the total is the frozen snapshot total');
+    assert.equal(graded.score, 20, 'the automatic and the manual score add up');
+    assert.equal(graded.total, 20, 'the total is the frozen snapshot total');
     const essayRow = graded.questions.find((row) => row.questionId === essayId);
-    assert.equal(essayRow.teacherScore, 3, 'the teacher score is stored');
+    assert.equal(essayRow.teacherScore, 12, 'the teacher score is stored');
     assert.equal(essayRow.feedback, 'پاسخ کامل بود.', 'the feedback is stored');
   });
 
@@ -377,7 +377,7 @@ test('teacher and student workflow — end to end over the running API', async (
   await t.test('19. finalizing then releasing publishes the result', () => {
     assert.equal(finalized.gradingStatus, 'finalized', 'the sheet is finalized');
     assert.equal(released.released, true, 'the result is released');
-    assert.equal(released.result.score, 5, 'the released payload carries the score');
+    assert.equal(released.result.score, 20, 'the released payload carries the score');
     assert.equal(released.result.percentage, 100, 'the percentage is computed from the total');
   });
 
@@ -391,15 +391,15 @@ test('teacher and student workflow — end to end over the running API', async (
       'released result'
     );
     assert.equal(result.released, true, 'the result is released');
-    assert.equal(result.result.score, 5, 'the score is the teacher-approved total');
-    assert.equal(result.result.total, 5, 'the total is the frozen snapshot total');
+    assert.equal(result.result.score, 20, 'the score is the teacher-approved total');
+    assert.equal(result.result.total, 20, 'the total is the frozen snapshot total');
     assert.equal(result.result.percentage, 100, 'the percentage is correct');
     assert.equal(result.result.answers.length, 2, 'every question is in the released sheet');
     const mcqRow = result.result.answers.find((row) => row.questionId === mcqId);
     assert.equal(mcqRow.isCorrect, true, 'the correct answer is marked');
     assert.equal(mcqRow.correctAnswer, '۵', 'the key is released with the result (releaseAnswers defaults on)');
     const essayRow = result.result.answers.find((row) => row.questionId === essayId);
-    assert.equal(essayRow.earned, 3, 'the manual score reaches the student');
+    assert.equal(essayRow.earned, 12, 'the manual score reaches the student');
     assert.equal(essayRow.feedback, 'پاسخ کامل بود.', 'the feedback reaches the student');
 
     const list = expect(await studentSession.get('/student/assignments'), 200, 'assignment list after release');
@@ -415,7 +415,7 @@ test('teacher and student workflow — end to end over the running API', async (
     assert.equal(report.attempts, 1, 'one attempt is counted');
     assert.equal(report.graded, 1, 'one sheet is graded');
     assert.equal(report.released, 1, 'one result is released');
-    assert.equal(report.average, 5, 'the average is the real score');
+    assert.equal(report.average, 20, 'the average is the real score');
     assert.equal(report.questions.length, 2, 'both questions have analytics');
     const mcqStats = report.questions.find((row) => row.questionId === mcqId);
     assert.equal(mcqStats.correct, 1, 'the automatic question was answered correctly');

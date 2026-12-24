@@ -49,18 +49,20 @@ test('a grouped result releases the statements but never the answer key', async 
     const tf = await H.createQuestion(teacher, {
       type: 'tf',
       text: 'درستی یا نادرستی هر گزاره را مشخص کنید.',
-      points: 6,
+      // The question carries the whole 20-point total publishing requires, and
+      // its statements share it in whole quarters (8 + 6 + 6).
+      points: 20,
       statements: [
-        { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 2 },
-        { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 2 },
-        { text: 'یخ حالت جامد آب است.', correct: true, points: 2 }
+        { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 8 },
+        { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 6 },
+        { text: 'یخ حالت جامد آب است.', correct: true, points: 6 }
       ]
     });
     context.track('questions', tf.id);
     const exam = await H.createExam(teacher, {
       title: H.unique('آزمون کلید محرمانه چندعبارتی'),
       settings: { releaseAnswers: false },
-      questions: [{ questionId: tf.id, points: 6 }]
+      questions: [{ questionId: tf.id, points: 20 }]
     });
     context.track('exams', exam.id);
     expect(await H.publishExam(teacher, exam.id), 201, 'publish exam');
@@ -134,7 +136,7 @@ test('a grouped result releases the statements but never the answer key', async 
     assert.equal(answer.statements.length, 3, 'one released row per statement');
     assert.deepEqual(answer.statements.map((row) => row.answer), [true, true, null]);
     assert.deepEqual(answer.statements.map((row) => row.isCorrect), [true, false, false]);
-    assert.deepEqual(answer.statements.map((row) => row.earned), [2, 0, 0]);
+    assert.deepEqual(answer.statements.map((row) => row.earned), [8, 0, 0]);
     assert.equal(
       answer.statements.reduce((sum, row) => sum + row.earned, 0),
       answer.earned,
