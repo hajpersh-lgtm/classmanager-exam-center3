@@ -180,9 +180,24 @@
         originalType: U.safeText(item.originalType || 'unknown', 40),
         text: U.safeText(item.text || '', S.LIMITS.maxQuestionText),
         options: options,
-        correct: type === 'tf' ? item.correct === true : (Number.isInteger(Number(item.correct)) && item.correct != null ? Number(item.correct) : null),
+        correct: type === 'tf'
+          ? (item.correct === true ? true : item.correct === false ? false : null)
+          : (Number.isInteger(Number(item.correct)) && item.correct != null ? Number(item.correct) : null),
         correctIndexes: type === 'multi' ? S.normalizeCorrectIndexes(item.correctIndexes, options.length) : [],
         pairs: type === 'matching' ? S.normalizeMatchingPairs(item.pairs) : [],
+        // A grouped true/false draft keeps its statements across a backup, so a
+        // restored review queue still shows each statement and its answer. The
+        // rows are kept as they are — including a count the review must report
+        // as invalid — instead of being clamped or re-spread here.
+        statements: (Array.isArray(item.statements) ? item.statements : [])
+          .filter((statement) => statement && typeof statement === 'object')
+          .map((statement) => ({
+            id: U.safeText(statement.id || '', 80),
+            text: U.safeText(statement.text != null ? statement.text : statement.statement, 1000),
+            correct: statement.correct === true ? true : statement.correct === false ? false : null,
+            points: Number.isFinite(Number(statement.points)) ? U.roundTo(Number(statement.points), 2) : null,
+            scoreState: U.safeText(statement.scoreState || '', 20)
+          })),
         shuffleRight: item.shuffleRight === true,
         numericAnswer: item.numericAnswer != null && String(item.numericAnswer).trim() !== '' && Number.isFinite(Number(item.numericAnswer))
           ? Number(item.numericAnswer)
@@ -380,18 +395,47 @@
       })
     );
     next.submissions = next.submissions.map((sub) => {
-      const answers = (Array.isArray(sub.answers) ? sub.answers : []).map((a, i) => ({
-        questionId: U.safeId(a && a.questionId) || 'imported_q_' + i,
-        questionText: U.safeText(a && a.questionText, S.LIMITS.maxQuestionText),
-        type: S.QUESTION_TYPES[a && a.type] ? a.type : 'essay',
-        points: U.roundTo(Number(a && a.points) || 0, 2),
-        answer: typeof (a && a.answer) === 'string' ? U.safeText(a.answer, S.LIMITS.maxAnswerText) : a && a.answer,
-        isCorrect: a && a.isCorrect === true ? true : a && a.isCorrect === false ? false : null,
-        earned: U.roundTo(Number(a && a.earned) || 0, 2),
-        teacherScore: a && a.teacherScore != null && Number.isFinite(Number(a.teacherScore)) ? U.roundTo(Number(a.teacherScore), 2) : null,
-        feedback: U.safeText(a && a.feedback, S.LIMITS.maxFeedback),
-        requiresManual: !!(a && a.requiresManual) || (a && a.type === 'essay')
-      }));
+      const answers = (Array.isArray(sub.answers) ? sub.answers : []).map((a, i) => {
+        const row = {
+          questionId: U.safeId(a && a.questionId) || 'imported_q_' + i,
+          questionText: U.safeText(a && a.questionText, S.LIMITS.maxQuestionText),
+          type: S.QUESTION_TYPES[a && a.type] ? a.type : 'essay',
+          points: U.roundTo(Number(a && a.points) || 0, 2),
+          answer: typeof (a && a.answer) === 'string' ? U.safeText(a.answer, S.LIMITS.maxAnswerText) : a && a.answer,
+          isCorrect: a && a.isCorrect === true ? true : a && a.isCorrect === false ? false : null,
+          earned: U.roundTo(Number(a && a.earned) || 0, 2),
+          teacherScore: a && a.teacherScore != null && Number.isFinite(Number(a.teacherScore)) ? U.roundTo(Number(a.teacherScore), 2) : null,
+          feedback: U.safeText(a && a.feedback, S.LIMITS.maxFeedback),
+          requiresManual: !!(a && a.requiresManual) || (a && a.type === 'essay')
+        };
+        // A grouped true/false question is marked statement by statement, so
+        // its per-statement rows and the machine's own mark are part of the
+        // grading record: dropping them on restore would erase the breakdown a
+        // released result and the teacher's adjustment are read from.
+        const statements = (Array.isArray(a && a.statements) ? a.statements : [])
+          .filter((statement) => statement && typeof statement === 'object' && statement.id)
+          .map((statement) => {
+            const out = {
+              id: U.safeText(statement.id, 80),
+              points: U.roundTo(Number(statement.points) || 0, 2),
+              answer: statement.answer === true || statement.answer === false ? statement.answer : null,
+              isCorrect: statement.isCorrect === true,
+              earned: U.roundTo(Number(statement.earned) || 0, 2)
+            };
+            if (statement.autoEarned != null && Number.isFinite(Number(statement.autoEarned))) {
+              out.autoEarned = U.roundTo(Number(statement.autoEarned), 2);
+            }
+            if (statement.teacherScore != null && Number.isFinite(Number(statement.teacherScore))) {
+              out.teacherScore = U.roundTo(Number(statement.teacherScore), 2);
+            }
+            return out;
+          });
+        if (statements.length) row.statements = statements;
+        if (a && a.autoEarned != null && Number.isFinite(Number(a.autoEarned))) {
+          row.autoEarned = U.roundTo(Number(a.autoEarned), 2);
+        }
+        return row;
+      });
       const summary = CM.grading.summarizeAnswers(answers);
       // Saving grading progress never finalizes a result: a stored pending
       // submission stays pending even when every score happens to be filled.

@@ -568,12 +568,33 @@
     return rows;
   }
 
+  /**
+   * A grouped true/false question's statements are part of what it asks, so two
+   * questions with the same prompt but different statements are different
+   * questions. The signature keeps the statement texts, their answers and their
+   * marks, so a warning is raised only for a real duplicate.
+   */
+  function statementSignature(question) {
+    const rows = Array.isArray(question && question.statements) ? question.statements : [];
+    if (!rows.length) return '';
+    return rows
+      .filter((row) => row && typeof row === 'object')
+      .map((row) => [
+        U.normalizeSearch(row.text != null ? row.text : row.statement),
+        row.correct === true ? '1' : row.correct === false ? '0' : '?',
+        Number(row.points) || 0
+      ].join('|'))
+      .join('~');
+  }
+
   function findDuplicateQuestion(draft, excludeId) {
+    const signature = statementSignature(draft);
     return inWorkspace(getState(), 'questions').find(
       (q) =>
         q.id !== excludeId &&
         U.normalizeSearch(q.subject) === U.normalizeSearch(draft.subject) &&
-        U.normalizeSearch(q.text) === U.normalizeSearch(draft.text)
+        U.normalizeSearch(q.text) === U.normalizeSearch(draft.text) &&
+        statementSignature(q) === signature
     );
   }
 
@@ -1628,6 +1649,15 @@
       submittedAt: submission.submittedAt,
       answers: submission.answers.map((a) => {
         const q = questions.find((x) => x.id === a.questionId);
+        // A grouped true/false question is marked statement by statement, so a
+        // released result shows each statement's own answer, verdict and mark —
+        // the same breakdown the server build shows — and the question's total
+        // is readable from its parts.
+        const statementText = new Map(
+          (q && Array.isArray(q.statements) ? q.statements : [])
+            .filter((row) => row && row.id)
+            .map((row) => [row.id, row.text])
+        );
         return {
           questionText: a.questionText,
           type: a.type,
@@ -1638,6 +1668,14 @@
           points: a.points,
           earned: a.earned,
           isCorrect: a.isCorrect,
+          statements: (Array.isArray(a.statements) ? a.statements : []).map((row) => ({
+            id: row.id,
+            text: statementText.get(row.id) || '',
+            points: row.points,
+            answer: row.answer === true || row.answer === false ? row.answer : null,
+            isCorrect: row.isCorrect === true,
+            earned: row.earned
+          })),
           feedback: a.feedback,
           correctAnswer: displayCorrectAnswer(q),
           explanation: q ? q.explanation || '' : ''
