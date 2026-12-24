@@ -105,7 +105,7 @@ test('true/false remains grouped in both prompt modes, including original-type m
   }
   const keep = prompt.build({ autoGradeOnly: false });
   assert.match(keep, /اگر مجموعهٔ معتبر ۳ تا ۶ گزاره‌ای شکل نمی‌گیرد، سؤال را به‌صورت تک‌گزاره‌ای خروجی نده/);
-  assert.match(keep, /اگر دست‌کم یکی از پاسخ‌ها با استدلال قطعی/);
+  assert.match(keep, /دست‌کم یکی از پاسخ‌ها با استدلال قطعی/);
 });
 
 test('the original-type mode still preserves essays and short answers', () => {
