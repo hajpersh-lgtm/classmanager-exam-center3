@@ -101,7 +101,7 @@ test('true/false remains grouped in both prompt modes, including original-type m
   for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
     assert.match(text, /درست و نادرست تک‌گزاره‌ای مجاز نیست/);
     assert.match(text, /۳ تا ۶ گزاره/);
-    assert.match(text, /گزارهٔ نادرستِ ساخته‌شده در هر تبدیل مجاز باید با تغییر هدفمند/);
+    assert.match(text, /گزارهٔ نادرست تازه‌ای از محتوای سند می‌سازی، گزارهٔ نادرستِ ساخته‌شده در هر تبدیل مجاز باید با تغییر هدفمند/);
     assert.match(text, /برای ایجاد تنوع، کلید آن‌ها را تغییر نده/);
     assert.match(text, /پرت، مضحک، بی‌معنی، مبهم/);
     assert.match(text, /answer\.provenance/);
