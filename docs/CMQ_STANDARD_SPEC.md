@@ -10,7 +10,7 @@ Status of this document: describes **CMQ 3.0 as implemented** in this repository
 AI extraction system and Exam Center. Nothing in the format depends on ChatGPT or on any
 other vendor.
 
-The **prompt** (`CM.CMQ_PROMPT.version`) is `3.0.0` and produces a package whose
+The **prompt** (`CM.CMQ_PROMPT.version`) is `3.0.7` and produces a package whose
 `schemaVersion` is `1.1.0`. The two extensions 1.1.0 adds over 1.0.0 are the strict question
 contract (§5.1) and grouped true/false statements (§5.2). Both are additive: a `1.0.0`
 package is still read, with the wider option rule and the single-boolean true/false it was
@@ -86,7 +86,7 @@ Asset rules:
   "questionCount": 20,
   "assetCount": 3,
   "questionTypes": ["single_choice", "multiple_select", "true_false", "matching"],
-  "extraction": { "provider": "openai", "model": "…", "promptVersion": "3.0.0" },
+  "extraction": { "provider": "openai", "model": "…", "promptVersion": "3.0.7" },
   "integrity": { "algorithm": "sha256", "questionsSha256": "…" },
   "notes": "optional free text"
 }
@@ -214,8 +214,14 @@ question (`OPTION_META_CONFLICT`) and a meta option inside a `multiple_select` a
 
 ### 5.2 Grouped true/false
 
-A `true_false` question may state its claims as a **list of statements** instead of one
-boolean:
+Under the CMQ 3.0 contract (`schemaVersion` `1.1.0` or later) a `true_false` question is
+**always** a grouped question: it states its claims as a **list of statements** and never as one
+boolean. A `1.1.0` package that carries a single-claim `true_false` is refused
+(`STATEMENT_GROUP_REQUIRED`); a `1.0.0` package keeps the single boolean it was written with,
+so old packages and old bank questions stay readable without a migration. The prompt states the
+same rule once, in the block both of its generation modes include
+(`src/core/cmq-prompt.js` → `groupedTrueFalseSection`), and reads the 3–6 bound from
+`STATEMENT_LIMITS`:
 
 ```json
 {
@@ -238,10 +244,11 @@ boolean:
 | `count` | **three to six** statements per question (`STATEMENT_COUNT`). The bound is one constant — `STATEMENT_LIMITS` in `src/core/schema.js` — and every surface reads it: the question bank (`validateQuestionDraft` → `statementIssues`, which the server's question routes run before a row is stored), the exam attach route (`backend/src/modules/exams/exams.controller.ts`), the CMQ package reader and the offline review draft's approval gate (the structural check in `src/core/cmq.js`), and the prompt. A package, a draft or a bank question outside the bound is refused, never trimmed to fit |
 | `id` | stable statement id (`stmt-1` when the package omits one); a student's answer map and the grading snapshot refer to it, never to display order. An edit — in the review card, the bank form or the exam builder — keeps the id, so a stored answer still points at the same claim |
 | `text` | required, non-empty, unique within the question (`STATEMENT_TEXT_MISSING`, `STATEMENT_DUPLICATE`) |
-| `answer` | `true` / `false` per statement (`STATEMENT_ANSWER_MISSING` when absent). `correct`, `value` and `درست`/`نادرست` are accepted spellings on input |
+| `answer` | `true` / `false` per statement (`STATEMENT_ANSWER_MISSING` when absent). `correct`, `value` and `درست`/`نادرست` are accepted spellings on input; a `1.1.0` package must state a real boolean, and a string or a `0`/`1` is refused (`STATEMENT_ANSWER_NOT_BOOLEAN`) |
 | `score` | each statement's own mark, a whole quarter (`STATEMENT_SCORE_INVALID` otherwise) |
 | total | the statement marks must add up to the question's `score` (`STATEMENT_SCORE_TOTAL`) |
-| question `answer.value` | `null`: a grouped question is never one boolean claim |
+| question `answer.value` | absent (a `null` placeholder is tolerated): a grouped question is never one boolean claim, and a `1.1.0` package that carries a non-null value is refused (`STATEMENT_ANSWER_AT_QUESTION_LEVEL`) |
+| question `answer.provenance` | required at the question level: `explicit` when every statement answer is written in the source, `inferred` when at least one was inferred from the same source. A `1.1.0` package that states neither (`unknown` or missing) gets `STATEMENT_PROVENANCE_REQUIRED` on the question, so it can not be approved; provenance is never defaulted to make a package pass |
 | grading | each statement is graded on its own and the question earns the sum of its statements — a blank statement earns nothing and never removes another statement's credit |
 | storage | the statements travel in the review draft, the approval hash, the exam snapshot and the attempt result, so import, delivery and grading see the same statements |
 | evidence | every statement is matched against the source document **on its own** (`sourceEvidence.statements[]`): an invented statement is `CONTENT_STATEMENT_NOT_IN_SOURCE`, a partial match `CONTENT_STATEMENT_PARTIAL`, a statement with no matchable content word `CONTENT_STATEMENT_UNMATCHABLE`. The question's instruction line never stands in as the statements' evidence |
@@ -531,17 +538,25 @@ Blocking errors (package rejected, nothing stored):
 `BAD_PATH`, `PATH_TRAVERSAL`, `ABSOLUTE_PATH`, `EXECUTABLE_CONTENT`, `DUPLICATE_ENTRY`,
 `MANIFEST_MISSING`, `QUESTIONS_MISSING`, `MANIFEST_INVALID`, `QUESTIONS_INVALID`,
 `QUESTIONS_EMPTY`, `TOO_MANY_QUESTIONS`, `FORMAT_UNKNOWN`, `SCHEMA_UNSUPPORTED`,
-`DUPLICATE_QUESTION_ID`, `INTEGRITY_MISMATCH`.
+`DUPLICATE_QUESTION_ID`, `INTEGRITY_MISMATCH`, `BATCH_CONTAINER`.
+
+`BATCH_CONTAINER` is the one blocking error that is not a defect: a multi-PDF batch output
+(`exam-batch.zip`, the container the prompt asks the assistant to build) is recognised by its
+`packages/*.cmq.zip` entries or its `batch-manifest.json`, and the report names the packages
+inside instead of failing with a bare missing manifest. Each inner package imports on its own;
+the container itself is not an exam.
 
 Per-question issues (question marked invalid, rest of the package still usable):
 `ASSET_MISSING`, `ASSET_PATH_INVALID`, `INVALID_ANSWER`, `OPTIONS_INVALID`,
-`QUESTION_TEXT_MISSING`, `TYPE_NOT_GRADABLE`.
+`QUESTION_TEXT_MISSING`, `TYPE_NOT_GRADABLE`, `STATEMENT_PROVENANCE_REQUIRED`.
 
 CMQ 3.0 contract errors (a `1.1.0`+ package is **rejected**, because these are the
 authoritative rules of §5.1/§5.2 and §8.1): `MCQ_OPTION_COUNT`, `MCQ_ANSWER_INVALID`,
 `MULTI_OPTION_COUNT`, `MULTI_ANSWER_COUNT`, `MULTI_ANSWER_INVALID`, `MULTI_NO_INCORRECT`,
 `OPTION_DUPLICATE`, `STATEMENT_TEXT_MISSING`, `STATEMENT_DUPLICATE`,
 `STATEMENT_ANSWER_MISSING`, `STATEMENT_SCORE_INVALID`, `STATEMENT_SCORE_TOTAL`,
+`STATEMENT_GROUP_REQUIRED`, `STATEMENT_ANSWER_NOT_BOOLEAN`,
+`STATEMENT_ANSWER_AT_QUESTION_LEVEL`, `STATEMENT_COUNT`,
 `SCORE_MISSING`, `SCORE_INVALID`, `TOTAL_SCORE_POLICY`, `TOTAL_SCORE_MISMATCH`.
 
 Warnings: `ANSWER_MISSING`, `SCORE_MISSING`, `SCORE_INVALID`, `SCORE_TOTAL_MISMATCH`,
@@ -836,9 +851,10 @@ Rules the server enforces (`backend/src/modules/questions/cmq-provenance.ts`):
 - `PATCH` — documentation or clarification only.
 
 CMQ 1.0.0 is the original data contract. CMQ 3.0 is the current one: the prompt
-(`CM.CMQ_PROMPT.version`, `3.0.0`) produces a package that declares `schemaVersion` `1.1.0`,
+(`CM.CMQ_PROMPT.version`, `3.0.7`) produces a package that declares `schemaVersion` `1.1.0`,
 and `CM.CMQ.SCHEMA_VERSION` / `CM.CMQ_PROMPT.schemaVersion` are the single source of truth in
-code.
+code — the prompt reads the package version from the reader's constant, so the two can not
+disagree.
 
 | Version | Adds | Consumer behaviour |
 | --- | --- | --- |
@@ -1242,6 +1258,12 @@ place.
 tests/cmq-3.0-contract.test.js                   option rules, grouped statements, quarters, 20 points
 tests/cmq-statements-policy.test.js              the 3–6 bound, re-spreading, stable ids, grading parity
 tests/cmq-import-statements.test.js              grouped statements through the offline import path
+tests/cmq-import-grouped-tf-strict.test.js       the grouped rule measured on a 1.1.0 package: 3–6,
+                                                 boolean answers, question-level provenance, no
+                                                 question-level answer.value, and 1.0.0 compatibility
+tests/cmq-package-paths.test.js                  ZIP paths, and the exam-batch container report
+tests/cmq-prompt.test.js                         both prompt modes, the shared grouped rule, the batch
+                                                 contract and the prompt version
 tests/statement-editor-ui.test.js                the bank form and the exam builder: create, save, reopen,
                                                  edit text/answer/mark, save again, reopen again
 tests/scoring.test.js, tests/cmq-score-allocation.test.js   quarter marks and rebalancing

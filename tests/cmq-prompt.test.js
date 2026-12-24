@@ -58,8 +58,8 @@ test('the prompt evaluates all six types by their real structural requirements',
   assert.match(text, /هر سؤال true_false باید ۳ تا ۶ گزارهٔ مستقل/);
   assert.match(text, /گزارهٔ نادرست نباید پرت، مضحک، بی‌معنی/);
   assert.match(text, /به‌صورت تصادفی یا شبه‌تصادفی تصمیم بگیر هر واقعیت را/);
-  assert.match(text, /برای ایجاد تنوع پاسخ‌ها را جابه‌جا یا تصادفی نکن/);
-  assert.match(text, /نادرستی آن با همان سند قابل اثبات باشد/);
+  assert.match(text, /صرفاً برای ایجاد تنوع، کلید آن‌ها را تغییر نده/);
+  assert.match(text, /نادرستی آن با همان سند اثبات شود/);
   assert.match(text, /fill_blank: فقط یک جای خالی در هر سؤال/);
   assert.match(text, /matching: فقط وقتی استفاده کن که دست‌کم دو جفت کامل و صریح/);
   assert.match(text, /numeric: فقط وقتی استفاده کن که داده‌ها و عملیات لازم/);
@@ -109,6 +109,63 @@ test('true/false remains grouped in both prompt modes, including original-type m
   const keep = prompt.build({ autoGradeOnly: false });
   assert.match(keep, /اگر مجموعهٔ معتبر ۳ تا ۶ گزاره‌ای شکل نمی‌گیرد، سؤال را به‌صورت تک‌گزاره‌ای خروجی نده/);
   assert.match(keep, /دست‌کم یکی از پاسخ‌ها با استدلال قطعی/);
+});
+
+test('the grouped true/false answer contract is written once and reaches both modes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.ok(text.includes('## سؤال درست و نادرست: همیشه گروهی (قاعدهٔ قطعی)'), 'one shared section states the rule');
+    // The answer lives on the statements, is a real boolean, and the question
+    // level carries the provenance only.
+    assert.match(text, /پاسخ هر گزاره فقط در statements\[\]\.answer قرار می‌گیرد/);
+    assert.match(text, /باید بولی واقعی true یا false باشد/);
+    assert.match(text, /رشته‌هایی مانند "true"، "false"، "درست"، "نادرست" یا مقادیر ۰ و ۱ مجاز نیستند/);
+    assert.match(text, /در سطح اصلی سؤال، answer\.provenance اجباری است و مقدار آن فقط explicit یا inferred است/);
+    assert.match(text, /در سطح اصلی سؤال answer\.value وجود ندارد/);
+    // explicit only when every answer is stated; one inference makes the whole
+    // question inferred — and provenance is never defaulted to pass validation.
+    assert.match(text, /اگر همهٔ پاسخ‌های گزاره‌ها مستقیماً از PDF یا پاسخ‌نامه استخراج شده‌اند، provenance برابر explicit است/);
+    assert.match(text, /اگر دست‌کم یکی از پاسخ‌ها با استدلال قطعی از همان PDF به دست آمده، provenance کل سؤال inferred است/);
+    assert.match(text, /provenance را هرگز به‌صورت پیش‌فرض یا برای عبور از اعتبارسنجی explicit یا inferred نگذار/);
+    // An unprovable statement is never guessed and never silently shipped.
+    assert.match(text, /اگر پاسخ یک گزاره از همان سند قابل اثبات نیست، حدس نزن/);
+    assert.match(text, /برای هر گزارهٔ نادرست، در بازبینی داخلی مشخص کن کدام عبارت، داده یا رابطهٔ همان PDF نادرستی آن را اثبات می‌کند/);
+    // No predictable true/false pattern, and the marks are quarters that add up.
+    assert.match(text, /ترکیب پاسخ‌ها نباید الگوی ثابت و قابل حدس داشته باشد/);
+    assert.match(text, /بارم هر گزاره مضربی از ۰٫۲۵ و مجموع بارم گزاره‌ها دقیقاً برابر بارم همان سؤال است/);
+    assert.match(text, /هم گزارهٔ درست و هم گزارهٔ نادرست داشته باشد/);
+    // The statement bound is the one the bank and the package reader enforce.
+    const limits = CM.schema.STATEMENT_LIMITS;
+    assert.ok(text.includes(CM.util.faNum(limits.min) + ' تا ' + CM.util.faNum(limits.max) + ' گزاره'), 'the 3–6 bound is read from the shared constant');
+    assert.doesNotMatch(text, /۴ تا ۶ گزاره|۳ تا ۷ گزاره/);
+  }
+});
+
+test('no prompt section still permits a single-statement true/false question', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.doesNotMatch(text, /- true_false: answer\.value فقط true یا false واقعی/);
+    assert.doesNotMatch(text, /یک گزارهٔ روشن و تک‌موضوعی بساز/);
+    assert.doesNotMatch(text, /می‌توانی یک سؤال «درست و نادرست گروهی» بسازی/);
+    assert.doesNotMatch(text, /به‌جای answer\.value، آرایهٔ statements/);
+    // The batch rules are real lines, not a single string with escaped breaks.
+    assert.equal(text.includes('\\n'), false, 'no literal backslash-n escapes in the built prompt');
+  }
+});
+
+test('the batch contract names the outer ZIP layout and every per-file report field', () => {
+  const text = prompt.build();
+  assert.match(text, /├── packages\//);
+  assert.match(text, /01-<نام-ایمن-فایل>\.cmq\.zip/);
+  assert.match(text, /├── batch-manifest\.json/);
+  assert.match(text, /└── batch-report\.md/);
+  for (const field of ['sourceFile', 'outputPackage', 'status', 'questionCount', 'grade', 'subject', 'chapter']) {
+    assert.ok(text.includes(field), 'batch-manifest states ' + field);
+  }
+  assert.match(text, /مقادیر نامشخص را null بگذار؛ هرگز حدس نزن/);
+  assert.match(text, /تعداد سؤال‌های استخراج‌شده، تعداد سؤال‌های نهایی، تعداد سؤال‌های ردشده، بارم آزمون \(۲۰\) و نام بستهٔ خروجی/);
+  assert.match(text, /مجموع بارم آزمون‌های داخل ZIP مادر می‌تواند بیشتر از ۲۰ باشد/);
+  assert.match(text, /ZIP خالی یا گمراه‌کننده نساز/);
+  assert.match(text, /ZIPهای تو در تو را باز نکن/);
+  assert.match(text, /هیچ فایل اجرایی یا محتوای فعال را اجرا نکن/);
 });
 
 test('the original-type mode still preserves essays and short answers', () => {
@@ -177,11 +234,14 @@ test('the prompt keeps source-only constraints and transparent per-question repo
 
 test('batch input processes every PDF independently and emits one outer ZIP with separate CMQ packages', () => {
   const text = prompt.build();
-  assert.match(text, /ورودی می‌تواند یک PDF مستقل، چند PDF پیوست‌شده یا یک فایل ZIP شامل چند PDF باشد/);
-  assert.match(text, /هر PDF را از ابتدا تا انتها، مستقل از بقیه تحلیل کن/);
+  assert.match(text, /ورودی می‌تواند یکی از این سه حالت باشد: یک PDF مستقل، چند PDF مستقل، یا یک فایل ZIP شامل چند PDF/);
+  assert.match(text, /هر PDF را از ابتدا تا انتها و مستقل از بقیه تحلیل کن/);
   assert.match(text, /هرگز سؤال‌ها، صفحات، پاسخ‌ها، تصاویر، توضیحات یا شواهد دو فایل را با یکدیگر ترکیب نکن/);
+  assert.match(text, /هر PDF یک آزمون مستقل است/);
   assert.match(text, /پرسش تکمیلی دسته‌ای/);
-  assert.match(text, /نام دقیق فایل و فیلد مربوط/);
+  assert.match(text, /فقط یک بلوک «پرسش تکمیلی دسته‌ای» و یک‌باره بپرس/);
+  assert.match(text, /هر آزمون مستقل باید بارم کل ۲۰ نمرهٔ خودش را داشته باشد/);
+  assert.match(text, /نام دقیق فایل و فیلد نامشخص/);
   assert.match(text, /اگر فقط یک PDF معتبر وجود دارد/);
   assert.match(text, /exam-batch\.zip/);
   assert.match(text, /batch-manifest\.json/);
@@ -208,10 +268,19 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.0.6 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.0.6');
+test('prompt version 3.0.7 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.0.7');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
+});
+
+test('the prompt declares the package version the reader exports', () => {
+  // One package-format version in code: the prompt reads it from the reader, so
+  // a built package can never declare a contract the reader does not know.
+  assert.equal(prompt.schemaVersion, '1.1.0');
+  assert.equal(prompt.schemaVersion, CM.CMQ.SCHEMA_VERSION);
+  assert.ok(prompt.build().includes('"schemaVersion": "' + prompt.schemaVersion + '"'));
+  assert.ok(prompt.build({ autoGradeOnly: false }).includes('"schemaVersion": "' + prompt.schemaVersion + '"'));
 });
 
 test('the production CMQ screen renders one builder for copy, download and preview', () => {
