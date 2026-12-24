@@ -126,11 +126,11 @@ test('the original-type mode still preserves essays and short answers', () => {
 
 test('both modes always set the final exam total to 20 without asking the teacher', () => {
   for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
-    assert.match(text, /بارم کل همهٔ آزمون‌ها بدون استثنا ۲۰ نمره است/);
+    assert.match(text, /بارم کل هر آزمون مستقل، بدون استثنا ۲۰ نمره است/);
     assert.match(text, /هرگز بارم کل یا بارم سؤال‌ها را از معلم نپرس/);
     assert.match(text, /سؤال‌های حذف‌شده، ناخوانا، تکراری یا غیرقابل‌تبدیل هیچ سهمی از ۲۰ نمره ندارند/);
     assert.match(text, /مقدار manifest\.totalScore را دقیقاً ۲۰ ثبت کن/);
-    assert.match(text, /مجموع score تمام سؤال‌های موجود در questions\.json باید دقیقاً ۲۰ باشد/);
+    assert.match(text, /مجموع score تمام سؤال‌های موجود در questions\.json هر بستهٔ مستقل باید دقیقاً ۲۰ باشد/);
     assert.doesNotMatch(text, /بارم کل آزمون را بپرس/);
     assert.doesNotMatch(text, /تأیید بارم‌های پیشنهادی/);
   }
@@ -208,8 +208,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.0.5 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.0.5');
+test('prompt version 3.0.6 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.0.6');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
