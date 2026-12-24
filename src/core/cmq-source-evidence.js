@@ -286,6 +286,22 @@
     };
   }
 
+  /**
+   * Whether a value appears in the source as that phrase — its words together,
+   * in order, not scattered over the page.
+   *
+   * `locate` answers «are this field's words in the document?» with a coverage
+   * rule, because an option or a statement may be phrased in its own words. A
+   * fill key is different: it is the removed phrase itself, so a key that only
+   * shares most of its words was extended with its neighbours or with an
+   * explanation, and has to be looked at by the teacher.
+   */
+  function containsPhrase(source, value) {
+    const phrase = canonical(value);
+    if (!source || !source.entries.length || !phrase) return false;
+    return source.entries.some((entry) => entry.search.indexOf(phrase) >= 0);
+  }
+
   CM.cmqSource = {
     LIMITS,
     MIN_COVERAGE,
@@ -296,6 +312,7 @@
     normalizeSource,
     index,
     locate,
+    containsPhrase,
     excerptFor
   };
 

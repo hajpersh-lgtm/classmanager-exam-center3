@@ -928,14 +928,24 @@
    * the rest of the source sentence into its key is caught here instead of
    * being stored as a "correct answer".
    */
-  const FILL_BLANK_MARKER = /_{2,}|\.{3,}|…/;
-  const FILL_BLANK_MARKERS = /_{2,}|\.{3,}|…/g;
+  // The blank the prompt asks for is a run of underscores. An ellipsis counts as
+  // a blank only when the question carries no underscore blank at all, so a
+  // sentence that simply ends with «…» is punctuation, not a second blank.
+  const FILL_BLANK_UNDERSCORES = /_{2,}/g;
+  const FILL_BLANK_ELLIPSES = /\.{3,}|…/g;
   // A phrase longer than this is not refused — a genuinely long removed part is
   // allowed — but its boundary has to be looked at by the teacher.
   const FILL_ANSWER_MAX_WORDS = 12;
 
+  function fillBlankPattern(text) {
+    return String(text == null ? '' : text).match(FILL_BLANK_UNDERSCORES)
+      ? FILL_BLANK_UNDERSCORES
+      : FILL_BLANK_ELLIPSES;
+  }
+
   function fillBlankCount(text) {
-    const matches = String(text == null ? '' : text).match(FILL_BLANK_MARKERS);
+    const source = String(text == null ? '' : text);
+    const matches = source.match(fillBlankPattern(source));
     return matches ? matches.length : 0;
   }
 
@@ -956,13 +966,14 @@
 
   /** The answer put back in its blank: the sentence the teacher will read. */
   function fillCompletedSentence(text, answer) {
-    return String(text == null ? '' : text).replace(FILL_BLANK_MARKER, String(answer == null ? '' : answer));
+    const source = String(text == null ? '' : text);
+    return source.replace(new RegExp(fillBlankPattern(source).source), String(answer == null ? '' : answer));
   }
 
   /** The words on each side of the blank, for the insertion test. */
   function fillNeighbours(text) {
     const source = String(text == null ? '' : text);
-    const match = source.match(FILL_BLANK_MARKER);
+    const match = source.match(new RegExp(fillBlankPattern(source).source));
     if (!match) return { before: [], after: [] };
     const before = source.slice(0, match.index).trim().split(/\s+/).filter(Boolean);
     const after = source.slice(match.index + match[0].length).trim().split(/\s+/).filter(Boolean);
@@ -1836,6 +1847,17 @@
             evidence.answer = unmatched
               ? { state: unmatched.state, page: unmatched.page, excerpt: unmatched.excerpt }
               : { state: 'matched', page: found[0].page, excerpt: found[0].excerpt };
+            // A fill key has to be the phrase itself. Sharing most of its words
+            // with the page is not enough: a key extended with its neighbours or
+            // with an explanation still matches by coverage, so it stays a
+            // review item instead of being reported as a clean extraction.
+            if (draft.type === 'fill' && !values.some((value) => CM.cmqSource.containsPhrase(source, value))) {
+              reasons.push(contentReason(
+                'CONTENT_FILL_ANSWER_NOT_EXACT',
+                'پاسخ در سند فقط به‌صورت پراکنده پیدا شد، نه به‌عنوان همان عبارت پیوسته؛ پاسخ جای خالی باید عیناً همان عبارت حذف‌شده باشد.',
+                'warn'
+              ));
+            }
           }
         }
         if (evidence.answer && evidence.answer.state !== 'matched') {

@@ -63,6 +63,15 @@ test('a multi-word answer is not refused for its word count', () => {
   assert.deepEqual(fillIssues({ text: QUESTION_TEXT, acceptedAnswers: [SHORT_ANSWER] }), []);
 });
 
+test('a single-word key and a long but necessary key are both accepted', () => {
+  assert.deepEqual(fillIssues({ text: 'پایتخت ایران ______ است.', acceptedAnswers: ['تهران'] }), []);
+  assert.deepEqual(
+    fillIssues({ text: 'این بنا به دستور ______ ساخته شد.', acceptedAnswers: ['شاه عباس یکم صفوی معروف به شاه عباس بزرگ'] }),
+    [],
+    'a key the blank really needs is not refused for its length'
+  );
+});
+
 test('a decimal key is one phrase, not a paragraph', () => {
   assert.deepEqual(fillIssues({ text: 'نسبت طلایی تقریباً ______ است.', acceptedAnswers: ['1.5'] }), []);
   assert.deepEqual(fillIssues({ text: 'نسبت طلایی تقریباً ______ است.', acceptedAnswers: ['۱٫۵'] }), []);
@@ -72,6 +81,29 @@ test('a full question with no blank is refused instead of being forced into fill
   assert.deepEqual(
     fillIssues({ text: 'مسجد شیخ لطف‌الله به فرمان چه کسی ساخته شد؟', acceptedAnswers: [SHORT_ANSWER] }),
     ['FILL_BLANK_MARKER_MISSING']
+  );
+});
+
+test('a sentence that ends with an ellipsis has one blank, not two', () => {
+  assert.deepEqual(
+    fillIssues({ text: 'مسجد شیخ لطف‌الله به فرمان ______ ساخته شد...', acceptedAnswers: [SHORT_ANSWER] }),
+    [],
+    'a trailing ellipsis is the sentence punctuation, not a second blank'
+  );
+  assert.deepEqual(
+    fillIssues({ text: 'مسجد شیخ لطف‌الله به فرمان ______ ساخته شد…', acceptedAnswers: [SHORT_ANSWER] }),
+    []
+  );
+});
+
+test('an ellipsis standing in for the blank is still one blank', () => {
+  assert.deepEqual(
+    fillIssues({ text: 'مسجد شیخ لطف‌الله به فرمان … ساخته شد.', acceptedAnswers: [SHORT_ANSWER] }),
+    []
+  );
+  assert.deepEqual(
+    fillIssues({ text: 'مسجد … به فرمان … ساخته شد.', acceptedAnswers: [SHORT_ANSWER] }),
+    ['FILL_BLANK_MULTIPLE']
   );
 });
 
@@ -104,6 +136,27 @@ test('a legacy 1.0.0 question keeps the rule it was written against', () => {
     fillIssues({ text: 'مسجد ______ به فرمان ______ ساخته شد.', acceptedAnswers: ['شاه عباس صفوی. او مسجد را ساخت.'] }, false),
     []
   );
+});
+
+test('a fill error blocks approval; a long key only asks the teacher', () => {
+  const base = {
+    type: 'fill',
+    text: QUESTION_TEXT,
+    acceptedAnswers: [SHORT_ANSWER],
+    points: 1,
+    grade: 'ششم',
+    subject: 'تاریخ',
+    chapter: 'صفویه',
+    difficulty: 'متوسط',
+    structureStrict: true
+  };
+  assert.equal(Q.isTeacherApprovable(base), true, 'the exact phrase is approvable');
+  const warn = Object.assign({}, base, { acceptedAnswers: [BAD_ANSWER] });
+  assert.notEqual(Q.deriveStatus(warn), 'high', 'a suspicious key is never auto-accepted');
+  assert.equal(Q.isTeacherApprovable(warn), true, 'the teacher may still approve after checking the boundary');
+  const bad = Object.assign({}, base, { acceptedAnswers: ['شاه عباس صفوی. او مسجد را ساخت.'] });
+  assert.equal(Q.isTeacherApprovable(bad), false, 'a paragraph key can not be approved as-is');
+  assert.equal(Q.missingMandatoryFields(bad)[0].field, 'answer', 'the reason lands on the answer field');
 });
 
 test('the other question types carry no fill rule', () => {
@@ -171,15 +224,16 @@ function fillQuestion(overrides) {
   }, overrides || {});
 }
 
-function buildPackage(questions) {
+function buildPackage(questions, schemaVersion) {
+  const version = schemaVersion || '1.1.0';
   return buildZip([
-    entry('manifest.json', JSON.stringify(manifest({ questionCount: questions.length }))),
-    entry('questions.json', JSON.stringify({ format: 'classmanager-cmq', schemaVersion: '1.1.0', questions: questions }))
+    entry('manifest.json', JSON.stringify(manifest({ schemaVersion: version, questionCount: questions.length }))),
+    entry('questions.json', JSON.stringify({ format: 'classmanager-cmq', schemaVersion: version, questions: questions }))
   ]);
 }
 
-async function validate(questions) {
-  return Q.validatePackage(buildPackage(questions), { source: trustedSource() });
+async function validate(questions, schemaVersion) {
+  return Q.validatePackage(buildPackage(questions, schemaVersion), { source: trustedSource() });
 }
 
 test('a key that carries the continuation of the sentence is never verified', async () => {
@@ -241,4 +295,47 @@ test('a two-sentence key is refused by the structural rule as well', async () =>
   // questions stay reviewable instead of being refused as a whole.
   assert.equal(result.ok, true);
   assert.notEqual(good.status, 'invalid');
+});
+
+test('the reported sample: the phrase passes and its continuation is never verified', async () => {
+  // «شاه عبّاس صفوی» — a diacritic is not part of the key.
+  assert.deepEqual(fillIssues({ text: QUESTION_TEXT, acceptedAnswers: ['شاه عبّاس صفوی'] }), []);
+  setup();
+  const result = await validate([
+    fillQuestion({
+      answer: {
+        value: 'شاه عبّاس صفوی تا شیخ لطف‌الله، که عالم بزرگی بود، در آن نماز جماعت برگزار کند و به تربیت و تدریس شاگردان بپردازد.',
+        provenance: 'explicit'
+      }
+    })
+  ]);
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  assert.notEqual(draft.status, 'high', 'the continuation is never accepted as a clean extraction');
+  assert.ok(draft.content.reasons.some((row) => row.code === 'CONTENT_FILL_ANSWER_TOO_LONG'));
+});
+
+test('a key with extra words is not the source phrase, so it is not verified', async () => {
+  setup();
+  const result = await validate([
+    fillQuestion({ answer: { value: 'شاه عباس صفوی که مسجد را ساخت', provenance: 'explicit' } })
+  ]);
+  const draft = result.questions[0];
+  assert.equal(draft.content.verdict, 'needs_review');
+  assert.ok(
+    draft.content.reasons.some((row) => row.code === 'CONTENT_FILL_ANSWER_NOT_EXACT'),
+    'the words are in the document, but not as one phrase'
+  );
+});
+
+test('a 1.0.0 package keeps its wider rule and is not invalidated', async () => {
+  setup();
+  const result = await validate([
+    fillQuestion({ score: 20, answer: { value: 'شاه عباس صفوی. او مسجد را ساخت.', provenance: 'explicit' } })
+  ], '1.0.0');
+  assert.equal(result.ok, true);
+  const draft = result.questions[0];
+  assert.equal(draft.structureStrict, false);
+  assert.ok(!draft.structure.some((row) => row.code === 'FILL_ANSWER_PARAGRAPH'));
+  assert.notEqual(draft.status, 'invalid', 'an old package stays readable');
 });

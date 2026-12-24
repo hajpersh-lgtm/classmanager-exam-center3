@@ -292,11 +292,23 @@ question errors, so the question can not be approved as-is:
 | `FILL_ANSWER_PARAGRAPH` | the key is more than one sentence — the continuation of the source sentence was copied in |
 | `FILL_ANSWER_REPEATS_CONTEXT` | inserting the key repeats the words already beside the blank, so the completed sentence reads twice |
 
+The blank itself is a run of underscores. An ellipsis counts as a blank only when the question
+carries no underscore blank, so a sentence that ends with «…» has one blank, not two.
+
 A key that is merely **long** is not refused on its word count: `FILL_ANSWER_TOO_LONG` is a
-review finding (12+ words, or a sentence-final mark on a multi-word phrase). It keeps the
-question out of the clean `high` state and the content verdict becomes `needs_review`
+review finding (more than 12 words, or a sentence-final mark on a phrase of more than four
+words). It keeps the question out of the clean `high` state and the content verdict becomes
+`needs_review`
 (`CONTENT_FILL_ANSWER_TOO_LONG`), so the boundary is the teacher's decision — the answer stays
 editable and the fixed question verifies normally.
+
+The content verdict adds the one check the structure can not make: the key has to appear in the
+uploaded document **as that phrase**, not as its words scattered over the page. A key that shares
+most of its words with the source — the phrase plus an explanation, say — stays `needs_review`
+(`CONTENT_FILL_ANSWER_NOT_EXACT`) instead of being reported as a clean extraction. A contiguous
+phrase that runs on into the next clause of the same sentence can not be told apart from a longer
+answer by any measurement here, so the prompt's insertion test and the teacher's review are what
+settle that boundary.
 
 A `1.0.0` package (and a question written by hand in the exam builder) keeps the wider rule it
 was written against: the structural fill codes are not applied to it, so old packages stay
