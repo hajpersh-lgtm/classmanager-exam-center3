@@ -128,7 +128,7 @@ test('both modes always set the final exam total to 20 without asking the teache
   for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
     assert.match(text, /بارم کل هر آزمون مستقل، بدون استثنا ۲۰ نمره است/);
     assert.match(text, /هرگز بارم کل یا بارم سؤال‌ها را از معلم نپرس/);
-    assert.match(text, /سؤال‌های حذف‌شده، ناخوانا، تکراری یا غیرقابل‌تبدیل هیچ سهمی از ۲۰ نمره ندارند/);
+    assert.match(text, /سؤال‌های حذف‌شده، ناخوانا، تکراری یا غیرقابل‌تبدیل همان آزمون هیچ سهمی از ۲۰ نمرهٔ آن آزمون ندارند/);
     assert.match(text, /مقدار manifest\.totalScore را دقیقاً ۲۰ ثبت کن/);
     assert.match(text, /مجموع score تمام سؤال‌های موجود در questions\.json هر بستهٔ مستقل باید دقیقاً ۲۰ باشد/);
     assert.doesNotMatch(text, /بارم کل آزمون را بپرس/);
