@@ -224,7 +224,7 @@ export function productionFrontendProblem(treeDir) {
     return 'public/index.html references a missing app bundle: ' + appMatch[1];
   }
 
-  const recoveryMatch = /<script src="\\/assets\\/(recovery-token\\.[a-f0-9]{16}\\.js)"><\\/script>/.exec(html);
+  const recoveryMatch = /<script src="\/assets\/(recovery-token\.[a-f0-9]{16}\.js)"><\/script>/.exec(html);
   if (!recoveryMatch) return 'public/index.html does not reference a fingerprinted early recovery asset';
   const recoveryPath = path.join(publicDir, 'assets', recoveryMatch[1]);
   if (!fs.existsSync(recoveryPath) || !fs.statSync(recoveryPath).isFile()) {
