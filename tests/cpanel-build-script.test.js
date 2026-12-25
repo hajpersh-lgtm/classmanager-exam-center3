@@ -15,6 +15,12 @@ test('cPanel build script has valid POSIX shell syntax', () => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
+test('the cPanel build follows the fingerprinted app URL from public/index.html', () => {
+  assert.ok(script.includes('app_asset=$(sed -n'), 'the build extracts the fingerprinted app asset');
+  assert.ok(script.includes('$APP_ROOT/public/assets/$app_asset'), 'the referenced app asset must exist');
+  assert.doesNotMatch(script, /require_file public\/assets\/app\.js/);
+});
+
 test('npm environment overrides are split across valid continued lines', () => {
   assert.match(
     script,
