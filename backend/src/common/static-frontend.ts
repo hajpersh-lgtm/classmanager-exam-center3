@@ -190,7 +190,14 @@ export function installStaticFrontend(app: INestApplication, options: StaticFron
     index: ['index.html'],
     dotfiles: 'ignore',
     fallthrough: true,
-    redirect: false
+    redirect: false,
+    // Only content-fingerprinted production assets may be cached for a year.
+    // The HTML remains no-cache, so each release discovers its new asset URLs.
+    setHeaders: (res: any, filePath: string) => {
+      if (/\\.[a-f0-9]{16}\\.(?:js|png)$/i.test(path.basename(filePath))) {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      }
+    }
   });
 
   app.use((req: any, res: any, next: any) => {
