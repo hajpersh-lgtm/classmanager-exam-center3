@@ -1,9 +1,15 @@
 import test from 'node:test';
+  fs.writeFileSync(path.join(publicDir, '.htaccess'), publicHtaccess);
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { productionFrontendProblem } from '../tools/package-cpanel-release.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { collectTree, createArchive, listTree, productionFrontendProblem } from '../tools/package-cpanel-release.mjs';
+
+const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const publicHtaccess = fs.readFileSync(path.join(repositoryRoot, 'deploy/cpanel/public-assets.htaccess'), 'utf8');
 
 test('the cPanel package follows fingerprinted app, recovery and brand assets', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-package-frontend-'));
@@ -49,4 +55,35 @@ test('the cPanel packager rejects a fixed-name or missing app bundle', (t) => {
     productionFrontendProblem(root),
     'public/index.html does not reference a fingerprinted app bundle'
   );
+});
+
+
+test('the cPanel packager rejects a public tree without the generated cache policy', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-package-no-htaccess-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const publicDir = path.join(root, 'public');
+  fs.mkdirSync(publicDir, { recursive: true });
+  fs.writeFileSync(path.join(publicDir, 'index.html'), '<html></html>');
+  assert.equal(productionFrontendProblem(root), 'public/.htaccess is missing');
+});
+
+test('the cPanel package collection and tar archive preserve public/.htaccess', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-package-dotfile-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const publicDir = path.join(root, 'public');
+  fs.mkdirSync(path.join(publicDir, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(publicDir, '.htaccess'), publicHtaccess);
+  fs.writeFileSync(path.join(publicDir, 'index.html'), '<html></html>');
+  fs.writeFileSync(path.join(publicDir, 'assets', 'app.js'), 'window.ok = true;');
+
+  const treeDir = path.join(root, 'tree');
+  const collected = collectTree(root, treeDir, ['public']);
+  assert.equal(collected.files, 3);
+  assert.ok(listTree(treeDir).some((entry) => entry.path === 'public/.htaccess'));
+
+  const archive = path.join(root, 'release.tar.gz');
+  createArchive(treeDir, archive);
+  const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
+  assert.equal(listing.status, 0, listing.stderr || listing.stdout);
+  assert.match(listing.stdout, /(?:^|\\n)\\.\\/public\\/\\.htaccess(?:\\n|$)/);
 });
