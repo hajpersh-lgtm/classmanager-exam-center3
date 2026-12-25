@@ -187,16 +187,20 @@ jobs:
         run: node --test tests/cpanel-release-smoke.test.js
       - name: Build the cPanel release
         run: deploy/cpanel/build.sh
+      - name: Verify the static cache policy over HTTP
+        run: node --test backend/dist/test/production-cache-headers.test.js
       - name: Assert the release tree
         run: |
           set -eu
           test -f public/index.html
-          test -f public/assets/.htaccess
+          test ! -e public/assets/.htaccess
           app_asset=$(sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p' public/index.html)
           test -n "$app_asset"
           test -f "public/assets/$app_asset"
           grep -q "assets/$app_asset" public/index.html
           test -f backend/dist/main.js
+          test -f backend/dist/common/static-frontend.js
+          grep -q "staticFileCacheControl" backend/dist/common/static-frontend.js
           test -f backend/dist/database/run-migrations.js
           test -f deploy/csp.js
           for module in util scoring schema taxonomy grading game-engine html5-package html5-prompt; do
