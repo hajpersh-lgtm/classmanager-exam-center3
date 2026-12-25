@@ -108,7 +108,7 @@ test('production brand PNG data URIs become byte-identical fingerprinted assets'
     assert.ok(original, 'the source still contains the original ' + asset.key + ' data URI');
     assert.equal(asset.bytes.toString('base64'), original[1], 'the emitted PNG bytes are unchanged');
     assert.equal(asset.bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-    assert.match(asset.filename, new RegExp('^brand-' + asset.key + '\\.[a-f0-9]{16}\\.png$'));
+    assert.match(asset.filename, new RegExp('^brand-' + asset.key + '\\.[a-f0-9]{16}\\.png
   const { selectProductionSources, findLocalPreviewLeaks, LOCAL_PREVIEW_MARKERS } = await loadBundleTools();
   const { selected, excluded } = selectProductionSources(html);
 
