@@ -1554,13 +1554,6 @@ function buildFakeCheckout() {
   const recoveryAsset = 'recovery-token.fedcba9876543210.js';
   const logoAsset = 'brand-logo.1111111111111111.png';
   const iconAsset = 'brand-icon.2222222222222222.png';
-  // Match the real cPanel build: the public root carries the reviewed
-  // Passenger/LiteSpeed cache policy as a dotfile alongside the assets.
-  writeFile(
-    dir,
-    'public/.htaccess',
-    fs.readFileSync(path.join(root, 'deploy/cpanel/public-assets.htaccess'), 'utf8')
-  );
   writeFile(
     dir,
     'public/index.html',
@@ -1573,6 +1566,11 @@ function buildFakeCheckout() {
     dir,
     'public/assets/' + appAsset,
     "CM.brand.logo='/assets/" + logoAsset + "'; CM.brand.icon='/assets/" + iconAsset + "';\\n"
+  );
+  writeFile(
+    dir,
+    'public/assets/.htaccess',
+    fs.readFileSync(path.join(root, 'deploy', 'cpanel', 'public-assets.htaccess'), 'utf8')
   );
   writeFile(dir, 'public/assets/' + recoveryAsset, '/* recovery */\\n');
   writeFile(dir, 'public/assets/' + logoAsset, 'logo\\n');
@@ -1602,7 +1600,7 @@ test('the packager ships only the runtime tree and describes it exactly', tarTes
 
   const paths = result.manifest.files.map((entry) => entry.path);
   assert.ok(paths.includes('public/index.html'));
-  assert.ok(paths.includes('public/.htaccess'), 'the reviewed Passenger cache policy ships in the signed runtime tree');
+  assert.ok(paths.includes('public/assets/.htaccess'), 'the reviewed Passenger cache policy ships in the signed runtime tree');
   assert.ok(paths.includes('backend/dist/main.js'));
   assert.ok(paths.includes('src/core/grading.js'));
   assert.ok(paths.includes('deploy/cpanel/server.js'));

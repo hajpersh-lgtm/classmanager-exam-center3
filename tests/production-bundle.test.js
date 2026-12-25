@@ -299,7 +299,17 @@ test('a tampered production page has no local workspace to open', async () => {
   assert.throws(() => CM.shell.init(), TypeError, 'a console call reaches nothing at all');
 
   // The page still boots the real workspace, and its offline screen offers no way in.
-  CM.api = { createClient: () => ({ on() {}, health: async () => false }) };
+  CM.api = {
+    createClient: () => ({
+      on() {},
+      health: async () => false,
+      get: async () => {
+        const error = new Error('offline');
+        error.status = 0;
+        throw error;
+      }
+    })
+  };
   CM.app.boot();
   await new Promise((resolve) => setTimeout(resolve, 20));
   const text = globalThis.document.getElementById('app').textContent;

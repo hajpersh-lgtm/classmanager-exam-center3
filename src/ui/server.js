@@ -183,15 +183,24 @@
       }
     });
     renderChecking();
-    const healthy = await state.client.health();
+    /*
+     * The readiness probe and the session probe are independent requests, and
+     * the probe only decides whether an unreachable API is reported as such
+     * (the sign-in screen is the answer when the API answered at all). Waiting
+     * for it before asking who is signed in added a full round trip to every
+     * boot, in front of the shell and the dashboard's LCP heading.
+     */
+    const [healthy, session] = await Promise.all([
+      state.client.health(),
+      state.client.get('/auth/me').then(
+        (me) => ({ me: me }),
+        () => ({ me: null })
+      )
+    ]);
     state.health = healthy;
+    if (session.me) return enterSession(session.me);
     if (!healthy) return renderOffline();
-    try {
-      const me = await state.client.get('/auth/me');
-      return enterSession(me);
-    } catch (error) {
-      return renderAuth();
-    }
+    return renderAuth();
   }
 
   function renderChecking() {

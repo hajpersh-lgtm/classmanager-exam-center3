@@ -1,6 +1,18 @@
-# Generated into public/.htaccess by tools/build-frontend.mjs.
-# Passenger/LiteSpeed serves existing public files before the Express app.
-# Cache only content-fingerprinted JavaScript and PNG assets.
+# Generated into public/assets/.htaccess by tools/build-frontend.mjs.
+#
+# Why this directory and not public/: Passenger/LiteSpeed serves an existing
+# file in public/ before the Express app, so the app's own Cache-Control
+# (backend/src/common/static-frontend.ts) never runs for a static asset. The
+# policy therefore has to live in the web server's configuration — but
+# public/.htaccess is the file cPanel's Node.js Selector writes and owns
+# (PassengerAppRoot, PassengerBaseURI, PassengerNodejs …), and replacing it
+# takes the application down. This file sits in the assets directory instead,
+# which holds build output only, so no host-managed file can be overwritten.
+#
+# Only content-fingerprinted JavaScript and PNG files are covered: their name
+# changes with their content, so they can be cached for a year. The HTML stays
+# no-cache (the build writes it with no cache header of its own, and the
+# Passenger .htaccess does not override it), so each release is discovered.
 <IfModule mod_headers.c>
     <FilesMatch "\.[a-f0-9]{16}\.(?:js|png)$">
         Header set Cache-Control "public, max-age=31536000, immutable"

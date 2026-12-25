@@ -87,8 +87,8 @@ misconfigured `.htaccess` or a disabled application can never expose source file
 ├── deploy/                                csp.js, nginx.conf, cpanel/*
 ├── tools/                                 build-frontend.mjs
 └── public/                                the served page (generated)
-    ├── .htaccess                          generated fingerprinted-asset cache policy
     ├── index.html
+    ├── assets/.htaccess                   generated fingerprinted-asset cache policy
     ├── assets/app.<16-hex-fingerprint>.js
     └── src/{styles,assets}/
 ```
@@ -99,10 +99,11 @@ the application. `src/` must be present at runtime: `backend/src/shared/engine.t
 from `CMEC_REPO_ROOT`. A build that uploads only `backend/dist` fails at boot with
 `Shared exam engine not found`.
 
-The generated `public/.htaccess` applies immutable one-year caching only to
-16-hex-fingerprinted JavaScript and PNG assets. It is separate from the
-CloudLinux/Passenger-managed `.htaccess` at `public_html/exam`; do not replace or
-edit that host-managed file as part of a release.
+The generated `public/assets/.htaccess` applies immutable one-year caching only to
+16-hex-fingerprinted JavaScript and PNG assets. It lives inside the generated
+assets directory so it never replaces the cPanel/Passenger-managed `.htaccess` at
+`public/.htaccess` or `public_html/exam`; do not replace or edit that host-managed
+file as part of a release.
 
 ## 4. Build
 
@@ -155,14 +156,14 @@ as an unrelated `tsc`/`terser` error. Nothing is installed or built before the g
    dependency. `--include=dev` is explicit because cPanel's *Production* application mode
    exports `NODE_ENV=production`, which would otherwise skip it.
 2. `node tools/build-frontend.mjs` — writes `public/index.html`, the fingerprinted
-   app/recovery/brand assets, and `public/.htaccess`; copies `src/styles` and
+   app/recovery/brand assets, and `public/assets/.htaccess`; copies `src/styles` and
    `src/assets`; and publishes **no** source maps and **no** source modules.
 3. `rm -rf node_modules` at the root: the root package exists only to build the page, and
    the served tree must not carry it.
 4. `npm ci --include=dev` in `backend/`, `npm run build` (TypeScript → `backend/dist`),
    then `npm prune --omit=dev` so the running application has production dependencies only.
 5. A runtime-tree check, before the script reports success: `public/index.html`,
-   `public/.htaccess`, `public/assets/app.<fingerprint>.js`, `public/src/{styles,assets}`, `backend/dist/main.js`,
+   `public/assets/.htaccess`, `public/assets/app.<fingerprint>.js`, `public/src/{styles,assets}`, `backend/dist/main.js`,
    `backend/dist/database/run-migrations.js`, `deploy/csp.js`, `deploy/cpanel/server.js`,
    the eight `src/core/*` modules the API loads at run time, `backend/node_modules/@nestjs/core`
    and `backend/node_modules/typeorm` must exist — and `backend/node_modules/typescript`

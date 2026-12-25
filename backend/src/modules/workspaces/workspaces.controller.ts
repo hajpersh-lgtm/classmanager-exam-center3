@@ -243,16 +243,27 @@ export class WorkspacesController {
   async dashboard(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
     const userId = teacherOnly(principal);
     await this.access.requireMember(userId, id);
-    const [classes, students, questions, exams, assignments, attempts, publishedExams, pendingGrading] = await Promise.all([
-      this.classes.count({ where: { workspaceId: id } }),
-      this.enrollments.count({ where: { workspaceId: id, status: 'active' } }),
-      this.questions.count({ where: { workspaceId: id } }),
-      this.exams.count({ where: { workspaceId: id } }),
-      this.assignments.count({ where: { workspaceId: id } }),
-      this.attempts.count({ where: { workspaceId: id } }),
-      this.exams.count({ where: { workspaceId: id, status: 'published' } }),
-      this.grading.count({ where: { workspaceId: id, status: 'pending_manual' } })
-    ]);
+    /*
+     * One statement instead of eight. Each subquery is exactly the `count(*)`
+     * the eight repository calls issued, but the dashboard is the teacher's
+     * landing page: on a shared host eight extra round trips cost more than the
+     * index scans they carry, and the request sits in front of the LCP heading.
+     */
+    const [countRow] = await this.dataSource.query(
+      `SELECT
+         (SELECT count(*) FROM classes WHERE workspace_id = $1)::int AS classes,
+         (SELECT count(*) FROM student_enrollments WHERE workspace_id = $1 AND status = 'active')::int AS students,
+         (SELECT count(*) FROM questions WHERE workspace_id = $1)::int AS questions,
+         (SELECT count(*) FROM exams WHERE workspace_id = $1)::int AS exams,
+         (SELECT count(*) FROM exam_assignments WHERE workspace_id = $1)::int AS assignments,
+         (SELECT count(*) FROM exam_attempts WHERE workspace_id = $1)::int AS attempts,
+         (SELECT count(*) FROM exams WHERE workspace_id = $1 AND status = 'published')::int AS published_exams,
+         (SELECT count(*) FROM grading_records WHERE workspace_id = $1 AND status = 'pending_manual')::int AS pending_grading`,
+      [id]
+    );
+    const { classes, students, questions, exams, assignments, attempts } = countRow;
+    const publishedExams = countRow.published_exams;
+    const pendingGrading = countRow.pending_grading;
 
     const examRows = await this.exams.find({ where: { workspaceId: id }, order: { updatedAt: 'DESC' }, take: 5 });
     // Two grouped counts for the five recent exams instead of ten single

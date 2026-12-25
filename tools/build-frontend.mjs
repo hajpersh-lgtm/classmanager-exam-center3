@@ -40,15 +40,16 @@ const outputDir = path.join(root, 'public');
 const assetDir = path.join(outputDir, 'assets');
 fs.rmSync(outputDir, { recursive: true, force: true });
 fs.mkdirSync(assetDir, { recursive: true });
-// Passenger/LiteSpeed serves existing files in public/ before the Express app.
-// Keep its cache policy in the generated public tree so the host web server
-// applies it to fingerprinted assets without changing the cPanel-managed
-// Passenger .htaccess under public_html.
-const publicAssetHtaccess = path.join(root, 'deploy', 'cpanel', 'public-assets.htaccess');
-if (!fs.existsSync(publicAssetHtaccess)) {
+// Passenger/LiteSpeed answers a request for an existing file in public/ itself,
+// so the immutable cache policy for the fingerprinted assets has to be part of
+// the published tree. It goes in the assets directory, never in public/.htaccess:
+// that path is the cPanel/Passenger-managed file, and replacing it stops the
+// application from starting.
+const publicAssetsHtaccess = path.join(root, 'deploy', 'cpanel', 'public-assets.htaccess');
+if (!fs.existsSync(publicAssetsHtaccess)) {
   throw new Error('deploy/cpanel/public-assets.htaccess is missing; static asset caching cannot be configured');
 }
-fs.copyFileSync(publicAssetHtaccess, path.join(outputDir, '.htaccess'));
+fs.copyFileSync(publicAssetsHtaccess, path.join(assetDir, '.htaccess'));
 const bundle = sources.map((source) => {
   const absolute = path.join(root, source);
   if (!fs.existsSync(absolute)) throw new Error('Missing frontend module: ' + source);

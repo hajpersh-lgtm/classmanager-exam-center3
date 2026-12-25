@@ -16,8 +16,9 @@ test('production cache policy only targets 16-character fingerprinted JS and PNG
   assert.doesNotMatch(policy, /\.css|woff2|index\.html/i);
 });
 
-test('production frontend build copies the reviewed cache policy to public/.htaccess', () => {
+test('production frontend build copies the reviewed cache policy to public/assets/.htaccess', () => {
   const build = read('tools/build-frontend.mjs');
-  assert.ok(build.includes("const publicAssetHtaccess = path.join(root, 'deploy', 'cpanel', 'public-assets.htaccess');"));
-  assert.ok(build.includes("fs.copyFileSync(publicAssetHtaccess, path.join(outputDir, '.htaccess'));"));
+  assert.ok(build.includes("const publicAssetsHtaccess = path.join(root, 'deploy', 'cpanel', 'public-assets.htaccess');"));
+  assert.ok(build.includes("fs.copyFileSync(publicAssetsHtaccess, path.join(assetDir, '.htaccess'));"));
+  assert.doesNotMatch(build, /copyFileSync\([^)]*outputDir[^)]*\.htaccess/);
 });

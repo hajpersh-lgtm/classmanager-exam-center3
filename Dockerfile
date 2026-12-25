@@ -31,6 +31,9 @@ COPY deploy/csp.js ./deploy/csp.js
 # The build publishes deploy/robots.txt as public/robots.txt and refuses to
 # produce a page without it, so the source file has to be in this stage too.
 COPY deploy/robots.txt ./deploy/robots.txt
+# Same rule for the static-asset cache policy the build copies into the
+# published tree: a missing template fails the build, so it must be here.
+COPY deploy/cpanel/public-assets.htaccess ./deploy/cpanel/public-assets.htaccess
 RUN node tools/build-frontend.mjs
 
 FROM node:24-bookworm-slim AS runtime

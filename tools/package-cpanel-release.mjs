@@ -68,7 +68,7 @@ export const RELEASE_PATHS = [
 /** Files the release must contain once the tree is collected. */
 export const REQUIRED_FILES = [
   'public/index.html',
-  'public/.htaccess',
+  'public/assets/.htaccess',
   'backend/dist/main.js',
   'backend/dist/database/run-migrations.js',
   'deploy/cpanel/server.js',
@@ -218,22 +218,27 @@ export function productionFrontendProblem(treeDir) {
     return 'public/index.html is missing';
   }
 
-  const publicHtaccessPath = path.join(publicDir, '.htaccess');
-  let publicHtaccess;
+  // The reviewed cache policy has to travel with the assets it describes, and
+  // it has to be byte-identical to the template the build copies: a release
+  // whose policy was edited on the way is refused rather than shipped.
+  const policyPath = path.join(publicDir, 'assets', '.htaccess');
+  let policy;
   try {
-    publicHtaccess = fs.readFileSync(publicHtaccessPath, 'utf8');
+    policy = fs.readFileSync(policyPath, 'utf8');
   } catch {
-    return 'public/.htaccess is missing';
+    return 'public/assets/.htaccess is missing';
   }
-  const sourceHtaccessPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '../deploy/cpanel/public-assets.htaccess');
-  let expectedHtaccess;
+  let expectedPolicy;
   try {
-    expectedHtaccess = fs.readFileSync(sourceHtaccessPath, 'utf8');
+    expectedPolicy = fs.readFileSync(
+      path.join(path.dirname(fileURLToPath(import.meta.url)), '../deploy/cpanel/public-assets.htaccess'),
+      'utf8'
+    );
   } catch {
     return 'deploy/cpanel/public-assets.htaccess is missing';
   }
-  if (publicHtaccess !== expectedHtaccess) {
-    return 'public/.htaccess does not match the reviewed Passenger static-asset cache policy';
+  if (policy !== expectedPolicy) {
+    return 'public/assets/.htaccess does not match the reviewed static-asset cache policy';
   }
 
   const appMatch = /<script src="\/assets\/(app\.[a-f0-9]{16}\.js)"><\/script>/.exec(html);
