@@ -232,7 +232,7 @@ export function productionFrontendProblem(treeDir) {
   }
 
   const bundle = fs.readFileSync(appPath, 'utf8');
-  const brandAssets = [...bundle.matchAll(/\\/assets\\/(brand-(?:logo|icon)\\.[a-f0-9]{16}\\.png)/g)]
+  const brandAssets = [...bundle.matchAll(/\/assets\/(brand-(?:logo|icon)\.[a-f0-9]{16}\.png)/g)]
     .map((match) => match[1]);
   const uniqueBrandAssets = [...new Set(brandAssets)];
   if (uniqueBrandAssets.length !== 2) {
