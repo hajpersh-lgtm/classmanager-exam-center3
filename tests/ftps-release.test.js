@@ -1550,8 +1550,26 @@ test('--diagnose reports what the host runs, and changes nothing', tarTest, asyn
 
 function buildFakeCheckout() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-checkout-'));
-  writeFile(dir, 'public/index.html', '<html></html>\n');
-  writeFile(dir, 'public/assets/app.js', 'console.log(1);\n');
+  const appAsset = 'app.0123456789abcdef.js';
+  const recoveryAsset = 'recovery-token.fedcba9876543210.js';
+  const logoAsset = 'brand-logo.1111111111111111.png';
+  const iconAsset = 'brand-icon.2222222222222222.png';
+  writeFile(
+    dir,
+    'public/index.html',
+    '<html><body>' +
+      '<script src="/assets/' + recoveryAsset + '"></script>' +
+      '<script src="/assets/' + appAsset + '"></script>' +
+      '</body></html>\\n'
+  );
+  writeFile(
+    dir,
+    'public/assets/' + appAsset,
+    "CM.brand.logo='/assets/" + logoAsset + "'; CM.brand.icon='/assets/" + iconAsset + "';\\n"
+  );
+  writeFile(dir, 'public/assets/' + recoveryAsset, '/* recovery */\\n');
+  writeFile(dir, 'public/assets/' + logoAsset, 'logo\\n');
+  writeFile(dir, 'public/assets/' + iconAsset, 'icon\\n');
   writeFile(dir, 'backend/dist/main.js', 'main\n');
   // The built API reports the commit it was started from: a production package
   // that cannot prove that is refused, so a real checkout always carries it.
@@ -3146,7 +3164,7 @@ test('an archive that disagrees with the manifest file list is never extracted',
   const dir = buildStagingPackage();
   const manifestFile = path.join(dir, 'manifest.json');
   const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
-  const dropped = manifest.files.splice(manifest.files.findIndex((entry) => entry.path === 'public/assets/app.js'), 1);
+  const dropped = manifest.files.splice(manifest.files.findIndex((entry) => entry.path === 'public/assets/app.0123456789abcdef.js'), 1);
   assert.equal(dropped.length, 1, 'the fixture drops a real, non-required file');
   manifest.fileCount = manifest.files.length;
   fs.writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`);
