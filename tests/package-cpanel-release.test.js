@@ -24,8 +24,8 @@ test('the cPanel package follows fingerprinted app, recovery and brand assets', 
   const logo = 'brand-logo.1111111111111111.png';
   const icon = 'brand-icon.2222222222222222.png';
   fs.writeFileSync(path.join(publicDir, 'index.html'),
-    '<script src="/assets/' + recovery + '"></script>\\n' +
-    '<script src="/assets/' + app + '"></script>\\n');
+    '<script src="/assets/' + recovery + '"></script>\n' +
+    '<script src="/assets/' + app + '"></script>\n');
   fs.writeFileSync(path.join(assetsDir, app),
     "CM.brand.logo='/assets/" + logo + "'; CM.brand.icon='/assets/" + icon + "';");
   fs.writeFileSync(path.join(assetsDir, recovery), '/* recovery */');
@@ -86,7 +86,7 @@ test('the cPanel package collection and tar archive preserve public/.htaccess', 
   const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
   assert.equal(listing.status, 0, listing.stderr || listing.stdout);
   assert.ok(
-    listing.stdout.split(/\\r?\\n/).includes('./public/.htaccess'),
+    listing.stdout.split(/\r?\n/).includes('./public/.htaccess'),
     'the deterministic release archive must include the public .htaccess dotfile'
   );
 });
