@@ -2,7 +2,7 @@
 # Passenger/LiteSpeed serves existing public files before the Express app.
 # Cache only content-fingerprinted JavaScript and PNG assets.
 <IfModule mod_headers.c>
-    <FilesMatch "\\.[a-f0-9]{16}\\.(?:js|png)$">
+    <FilesMatch "\.[a-f0-9]{16}\.(?:js|png)$">
         Header set Cache-Control "public, max-age=31536000, immutable"
     </FilesMatch>
 </IfModule>
