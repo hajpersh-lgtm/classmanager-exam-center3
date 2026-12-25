@@ -5,9 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { productionFrontendProblem } from '../tools/package-cpanel-release.mjs';
 
-const reviewedAssetPolicy = () =>
-  fs.readFileSync(new URL('../deploy/cpanel/public-assets.htaccess', import.meta.url), 'utf8');
-
 test('the cPanel package follows fingerprinted app, recovery and brand assets', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-package-frontend-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -20,7 +17,6 @@ test('the cPanel package follows fingerprinted app, recovery and brand assets', 
   const recovery = 'recovery-token.fedcba9876543210.js';
   const logo = 'brand-logo.1111111111111111.png';
   const icon = 'brand-icon.2222222222222222.png';
-  fs.writeFileSync(path.join(assetsDir, '.htaccess'), reviewedAssetPolicy());
   fs.writeFileSync(path.join(publicDir, 'index.html'),
     '<script src="/assets/' + recovery + '"></script>\n' +
     '<script src="/assets/' + app + '"></script>\n');
@@ -31,6 +27,15 @@ test('the cPanel package follows fingerprinted app, recovery and brand assets', 
   fs.writeFileSync(path.join(assetsDir, icon), 'icon');
 
   assert.equal(productionFrontendProblem(root), null);
+
+  // A second, web-server-level cache rules file must not ship: the application
+  // sets Cache-Control on the responses it serves.
+  fs.writeFileSync(path.join(assetsDir, '.htaccess'), 'Header set Cache-Control "max-age=1"\n');
+  assert.equal(
+    productionFrontendProblem(root),
+    'public/assets/.htaccess must not ship: the application sets asset cache headers itself'
+  );
+  fs.unlinkSync(path.join(assetsDir, '.htaccess'));
 
   fs.unlinkSync(path.join(assetsDir, icon));
   assert.equal(
@@ -46,7 +51,6 @@ test('the cPanel packager rejects a fixed-name or missing app bundle', (t) => {
   const publicDir = path.join(root, 'public');
   const assetsDir = path.join(publicDir, 'assets');
   fs.mkdirSync(assetsDir, { recursive: true });
-  fs.writeFileSync(path.join(assetsDir, '.htaccess'), reviewedAssetPolicy());
   fs.writeFileSync(path.join(publicDir, 'index.html'), '<script src="/assets/app.js"></script>');
   fs.writeFileSync(path.join(assetsDir, 'app.js'), 'legacy');
 

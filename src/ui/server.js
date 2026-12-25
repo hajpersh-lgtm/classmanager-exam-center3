@@ -166,7 +166,31 @@
 
   // ------------------------------------------------------------------ boot
 
-  async function start() {
+  /**
+   * A boot probe can never hold the page on the connection screen forever: a
+   * request that neither answers nor fails (a stalled connection, a proxy that
+   * never times out) settles to its fallback after this window. Both probes run
+   * together, so the window covers the slower of the two, not each in turn.
+   */
+  const BOOT_PROBE_TIMEOUT_MS = 10000;
+
+  function bootProbe(promise, fallback, timeoutMs) {
+    let timer = null;
+    const settled = Promise.resolve(promise).then(
+      (value) => value,
+      () => fallback
+    );
+    const expired = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(fallback), timeoutMs);
+    });
+    return Promise.race([settled, expired]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  async function start(options) {
+    const opts = options || {};
+    const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : BOOT_PROBE_TIMEOUT_MS;
     state.client = CM.api.createClient();
     state.client.on((event) => {
       if (event.type === 'unauthorized' && state.session) {
@@ -191,15 +215,23 @@
      * boot, in front of the shell and the dashboard's LCP heading.
      */
     const [healthy, session] = await Promise.all([
-      state.client.health(),
-      state.client.get('/auth/me').then(
-        (me) => ({ me: me }),
-        () => ({ me: null })
+      bootProbe(state.client.health(), false, timeoutMs),
+      bootProbe(
+        state.client.get('/auth/me').then((me) => ({ me: me })),
+        { me: null },
+        timeoutMs
       )
     ]);
-    state.health = healthy;
-    if (session.me) return enterSession(session.me);
-    if (!healthy) return renderOffline();
+    state.health = healthy === true;
+    /*
+     * A session the API still recognises wins over a failed readiness probe:
+     * `/auth/me` is the stronger signal that the API answered, and a transient
+     * `/health/db` failure must not throw a signed-in user back to the offline
+     * screen. Only when nobody is signed in does the probe decide between the
+     * sign-in form and the offline message.
+     */
+    if (session && session.me) return enterSession(session.me);
+    if (healthy !== true) return renderOffline();
     return renderAuth();
   }
 

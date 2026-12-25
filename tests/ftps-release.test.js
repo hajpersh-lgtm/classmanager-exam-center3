@@ -1567,11 +1567,6 @@ function buildFakeCheckout() {
     'public/assets/' + appAsset,
     "CM.brand.logo='/assets/" + logoAsset + "'; CM.brand.icon='/assets/" + iconAsset + "';\\n"
   );
-  writeFile(
-    dir,
-    'public/assets/.htaccess',
-    fs.readFileSync(path.join(root, 'deploy', 'cpanel', 'public-assets.htaccess'), 'utf8')
-  );
   writeFile(dir, 'public/assets/' + recoveryAsset, '/* recovery */\\n');
   writeFile(dir, 'public/assets/' + logoAsset, 'logo\\n');
   writeFile(dir, 'public/assets/' + iconAsset, 'icon\\n');
@@ -1600,7 +1595,7 @@ test('the packager ships only the runtime tree and describes it exactly', tarTes
 
   const paths = result.manifest.files.map((entry) => entry.path);
   assert.ok(paths.includes('public/index.html'));
-  assert.ok(paths.includes('public/assets/.htaccess'), 'the reviewed Passenger cache policy ships in the signed runtime tree');
+  assert.equal(paths.some((entry) => entry.endsWith('.htaccess')), false, 'cache headers are set by the application, not a web-server rules file');
   assert.ok(paths.includes('backend/dist/main.js'));
   assert.ok(paths.includes('src/core/grading.js'));
   assert.ok(paths.includes('deploy/cpanel/server.js'));

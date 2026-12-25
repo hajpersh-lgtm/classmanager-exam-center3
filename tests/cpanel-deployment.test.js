@@ -119,7 +119,6 @@ function makeBuildSandbox() {
       '  app_asset=app.0123456789abcdef.js',
       '  printf "<html><body><script src=\\"/assets/%s\\"></script></body></html>\\n" "$app_asset" > public/index.html',
       '  printf "/* app */" > "public/assets/$app_asset"',
-      '  printf "# static asset cache policy\\n" > public/assets/.htaccess',
       '  exit 0',
       'fi',
       'if [ "$1" = "$FAKE_NPM_CLI" ]; then',

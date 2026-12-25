@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { config } from '../config';
@@ -28,6 +29,8 @@ import { AiProvider, AiProviderError, AiProviderRequest, AiProviderResponse } fr
 // The ZIP writer is shared with the frontend tests (stored + deflated entries).
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { buildZip, entry } = require(path.resolve(__dirname, '../../../tests/support/zip.js'));
+/** Repository root, three levels above backend/dist/test. */
+const repoRoot = path.resolve(__dirname, '../../..');
 
 /** UTF-16BE with a BOM, the encoding a PDF uses for non-Latin text runs. */
 function utf16Hex(text: string): string {
@@ -1063,6 +1066,126 @@ test('Xdars API — integration', async (t) => {
     });
     assert.deepEqual(empty.body.recentExams, []);
     assert.deepEqual(empty.body.recentSubmissions, []);
+  });
+
+  await t.test('teacher dashboard counts real pending_manual work per workspace', async () => {
+    // A real essay submission that the server leaves in `pending_manual`, built
+    // through the public API so the row the dashboard counts is the one the
+    // grading pipeline wrote — not a hand-inserted fixture.
+    async function pendingWorkspace(label: string) {
+      const teacher = await registerApprovedTeacher({
+        name: 'Pending ' + label,
+        email: uniqueEmail('pending-' + label),
+        password: 'Secret12345',
+        workspaceName: 'Pending Workspace ' + label
+      });
+      const ws = teacher.workspace.id;
+      const cls = await api(ctx, 'POST', `/workspaces/${ws}/classes`, { name: 'Class ' + label }, teacher.accessToken);
+      assert.equal(cls.status, 201, JSON.stringify(cls.body));
+      const code = uniqueNationalCode();
+      const student = await api(ctx, 'POST', `/workspaces/${ws}/students`, {
+        fullName: 'Pending Student ' + label,
+        classId: cls.body.id,
+        nationalCode: code,
+        username: uniqueUsername('pending-' + label),
+        password: 'Student123'
+      }, teacher.accessToken);
+      assert.equal(student.status, 201, JSON.stringify(student.body));
+      const login = await api(ctx, 'POST', '/auth/student/login', { nationalCode: code, password: 'Student123' });
+      assert.equal(login.status, 201, JSON.stringify(login.body));
+      const studentToken = login.body.accessToken;
+
+      const question = await api(ctx, 'POST', `/workspaces/${ws}/questions`, {
+        type: 'essay', text: 'پاسخ تشریحی ' + label, points: 20
+      }, teacher.accessToken);
+      assert.equal(question.status, 201, JSON.stringify(question.body));
+      const exam = await api(ctx, 'POST', `/workspaces/${ws}/exams`, {
+        title: 'Essay Exam ' + label,
+        durationMinutes: 60,
+        questions: [{ questionId: question.body.id, points: 20 }]
+      }, teacher.accessToken);
+      assert.equal(exam.status, 201, JSON.stringify(exam.body));
+      const published = await api(ctx, 'POST', `/exams/${exam.body.id}/publish`, {}, teacher.accessToken);
+      assert.equal(published.status, 201, JSON.stringify(published.body));
+      const assignment = await api(ctx, 'POST', `/workspaces/${ws}/assignments`, {
+        examId: exam.body.id,
+        classId: cls.body.id
+      }, teacher.accessToken);
+      assert.equal(assignment.status, 201, JSON.stringify(assignment.body));
+      const start = await api(ctx, 'POST', `/student/assignments/${assignment.body.id}/start`, {}, studentToken);
+      assert.equal(start.status, 201, JSON.stringify(start.body));
+      const attemptId = start.body.attempt.id;
+      const questionId = start.body.attempt.exam.questions[0].id;
+      const saved = await api(ctx, 'PUT', `/student/attempts/${attemptId}/answers/${questionId}`, { answer: 'متن پاسخ' }, studentToken);
+      assert.equal(saved.status, 200, JSON.stringify(saved.body));
+      const submit = await api(ctx, 'POST', `/student/attempts/${attemptId}/submit`, {}, studentToken);
+      assert.equal(submit.body.status, 'pending_manual', JSON.stringify(submit.body));
+      const [record] = await ctx.dataSource.query(
+        'SELECT status FROM grading_records WHERE attempt_id = $1 AND workspace_id = $2',
+        [attemptId, ws]
+      );
+      assert.equal(record.status, 'pending_manual');
+      return { teacher, workspaceId: ws, classId: cls.body.id, studentId: student.body.id, attemptId, studentToken };
+    }
+
+    const first = await pendingWorkspace('one');
+    const second = await pendingWorkspace('two');
+
+    const res = await api(ctx, 'GET', `/workspaces/${first.workspaceId}/dashboard`, undefined, first.teacher.accessToken);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.counts.pendingGrading, 1, 'only this workspace\'s pending essay is counted');
+
+    // Compare every count with the eight separate queries the aggregate replaced:
+    // the one statement must have the exact same semantics, not merely a zero.
+    const [legacy] = await ctx.dataSource.query(
+      `SELECT
+         (SELECT count(*)::int FROM classes WHERE workspace_id = $1) AS classes,
+         (SELECT count(*)::int FROM student_enrollments WHERE workspace_id = $1 AND status = 'active') AS students,
+         (SELECT count(*)::int FROM questions WHERE workspace_id = $1) AS questions,
+         (SELECT count(*)::int FROM exams WHERE workspace_id = $1) AS exams,
+         (SELECT count(*)::int FROM exam_assignments WHERE workspace_id = $1) AS assignments,
+         (SELECT count(*)::int FROM exam_attempts WHERE workspace_id = $1) AS attempts,
+         (SELECT count(*)::int FROM exams WHERE workspace_id = $1 AND status = 'published') AS "publishedExams",
+         (SELECT count(*)::int FROM grading_records WHERE workspace_id = $1 AND status = 'pending_manual') AS "pendingGrading"`,
+      [first.workspaceId]
+    );
+    assert.deepEqual(res.body.counts, legacy, 'the aggregate matches the legacy per-table counts');
+    assert.equal(res.body.counts.classes, 1);
+    assert.equal(res.body.counts.students, 1);
+    assert.equal(res.body.counts.questions, 1);
+    assert.equal(res.body.counts.exams, 1);
+    assert.equal(res.body.counts.assignments, 1);
+    assert.equal(res.body.counts.attempts, 1);
+    assert.equal(res.body.counts.publishedExams, 1);
+    assert.equal(res.body.counts.pendingGrading, 1);
+    assert.equal(res.body.recentSubmissions.length, 1);
+    assert.equal(res.body.recentSubmissions[0].pendingManual, true);
+
+    // The second workspace has its own pending essay; it never leaks into the
+    // first workspace's count, and each workspace sees exactly its own.
+    const secondRes = await api(ctx, 'GET', `/workspaces/${second.workspaceId}/dashboard`, undefined, second.teacher.accessToken);
+    assert.equal(secondRes.status, 200, JSON.stringify(secondRes.body));
+    assert.equal(secondRes.body.counts.pendingGrading, 1);
+    const [totals] = await ctx.dataSource.query(
+      `SELECT count(*)::int AS pending FROM grading_records WHERE status = 'pending_manual' AND workspace_id = ANY($1::uuid[])`,
+      [[first.workspaceId, second.workspaceId]]
+    );
+    assert.equal(totals.pending, 2, 'both pending rows exist, one per workspace');
+
+    // Membership still gates every read of the aggregate.
+    assert.equal((await api(ctx, 'GET', `/workspaces/${first.workspaceId}/dashboard`, undefined, first.studentToken)).status, 403);
+    assert.equal((await api(ctx, 'GET', `/workspaces/${first.workspaceId}/dashboard`, undefined, second.teacher.accessToken)).status, 403);
+    assert.equal((await api(ctx, 'GET', `/workspaces/${first.workspaceId}/dashboard`)).status, 401);
+
+    // The query is parameterised: the workspace id is bound, never interpolated.
+    const controllerSource = fs.readFileSync(
+      path.join(repoRoot, 'backend', 'src', 'modules', 'workspaces', 'workspaces.controller.ts'),
+      'utf8'
+    );
+    const dashboardSql = controllerSource.slice(controllerSource.indexOf('@Get(\'workspaces/:id/dashboard\')'));
+    assert.match(dashboardSql, /workspace_id = \$1/);
+    assert.match(dashboardSql, /,\s*\[id\]\s*\)/);
+    assert.doesNotMatch(dashboardSql, /\$\{id\}/);
   });
 
   await t.test('results stay hidden until a teacher releases them', async () => {
