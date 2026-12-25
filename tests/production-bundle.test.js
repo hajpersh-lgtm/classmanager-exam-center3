@@ -102,13 +102,13 @@ test('production brand PNG data URIs become byte-identical fingerprinted assets'
   const result = externalizeBrandPngDataUris(source);
 
   assert.deepEqual(result.assets.map((asset) => asset.key).sort(), ['icon', 'logo']);
-  assert.doesNotMatch(result.code, /data:image\\/png;base64,/);
+  assert.doesNotMatch(result.code, /data:image\/png;base64,/);
   for (const asset of result.assets) {
-    const original = new RegExp('\\\\b' + asset.key + ": '(?:data:image\\\\/png;base64,)([^']+)'").exec(source);
+    const original = new RegExp('\\b' + asset.key + ": '(?:data:image\\/png;base64,)([^']+)'").exec(source);
     assert.ok(original, 'the source still contains the original ' + asset.key + ' data URI');
     assert.equal(asset.bytes.toString('base64'), original[1], 'the emitted PNG bytes are unchanged');
     assert.equal(asset.bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-    assert.match(asset.filename, new RegExp('^brand-' + asset.key + '\\\\.[a-f0-9]{16}\\\\.png
+    assert.match(asset.filename, new RegExp('^brand-' + asset.key + '\\.[a-f0-9]{16}\\.png$'));
   const { selectProductionSources, findLocalPreviewLeaks, LOCAL_PREVIEW_MARKERS } = await loadBundleTools();
   const { selected, excluded } = selectProductionSources(html);
 
