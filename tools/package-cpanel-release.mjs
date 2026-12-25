@@ -68,6 +68,7 @@ export const RELEASE_PATHS = [
 /** Files the release must contain once the tree is collected. */
 export const REQUIRED_FILES = [
   'public/index.html',
+  'public/.htaccess',
   'backend/dist/main.js',
   'backend/dist/database/run-migrations.js',
   'deploy/cpanel/server.js',
@@ -215,6 +216,24 @@ export function productionFrontendProblem(treeDir) {
     html = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
   } catch {
     return 'public/index.html is missing';
+  }
+
+  const publicHtaccessPath = path.join(publicDir, '.htaccess');
+  let publicHtaccess;
+  try {
+    publicHtaccess = fs.readFileSync(publicHtaccessPath, 'utf8');
+  } catch {
+    return 'public/.htaccess is missing';
+  }
+  const sourceHtaccessPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '../deploy/cpanel/public-assets.htaccess');
+  let expectedHtaccess;
+  try {
+    expectedHtaccess = fs.readFileSync(sourceHtaccessPath, 'utf8');
+  } catch {
+    return 'deploy/cpanel/public-assets.htaccess is missing';
+  }
+  if (publicHtaccess !== expectedHtaccess) {
+    return 'public/.htaccess does not match the reviewed Passenger static-asset cache policy';
   }
 
   const appMatch = /<script src="\/assets\/(app\.[a-f0-9]{16}\.js)"><\/script>/.exec(html);
