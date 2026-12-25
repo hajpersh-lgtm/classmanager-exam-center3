@@ -128,19 +128,11 @@ for (const asset of earlyAssets) {
     '<script src="/assets/' + asset.name + '"></script>'
   );
 }
-// The dashboard and authentication screens use Vazirmatn immediately. Preload
-// the existing local font so discovery does not wait for app.css to download.
-const fontPreload = '<link rel="preload" href="/src/styles/fonts/Vazirmatn-Variable.woff2" as="font" type="font/woff2" crossorigin>';
-if (!fs.existsSync(path.join(root, 'src', 'styles', 'fonts', 'Vazirmatn-Variable.woff2'))) {
-  throw new Error('The primary Vazirmatn font is missing from the public tree.');
-}
-if (!publicHtml.includes('<link rel="stylesheet" href="/src/styles/app.css">')) {
-  throw new Error('The page no longer links the expected application stylesheet.');
-}
-publicHtml = publicHtml.replace(
-  '<link rel="stylesheet" href="/src/styles/app.css">',
-  fontPreload + '\n<link rel="stylesheet" href="/src/styles/app.css">'
-);
+// The page deliberately carries no font preload: on a throttled mobile profile
+// the preload competed with the critical stylesheet and bundle and cost first
+// paint without improving LCP, so the font is discovered from its @font-face in
+// app.css instead. The missing-stylesheet check below still guarantees the page
+// it links is published.
 // A served page without the flag would silently re-open the client-only
 // workspace, so the build refuses to emit one.
 if (!/data-runtime="server"/.test(publicHtml)) {
