@@ -118,7 +118,11 @@ class Session {
       payload = JSON.stringify(options.body);
     }
 
-    const response = await fetch(target, { method, headers, body: payload });
+    // A stalled API request must fail this suite instead of keeping the
+    // GitHub Actions runner alive indefinitely. 20s is below the per-test
+    // timeout configured by the CI command, leaving time for finally/cleanup.
+    const signal = options.signal || AbortSignal.timeout(20_000);
+    const response = await fetch(target, { method, headers, body: payload, signal });
     this.absorbCookies(response);
     const text = await response.text();
     let body = null;
