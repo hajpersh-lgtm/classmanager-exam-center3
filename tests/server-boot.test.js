@@ -184,3 +184,26 @@ test('a stalled session probe with a healthy API falls back to sign-in', async (
   assert.equal(S.state.mode, 'auth');
   assert.equal(S.state.session, null);
 });
+
+test('a valid session opens the teacher panel before a pending health probe answers', async () => {
+  reset();
+  const health = deferred();
+  const client = fakeClient({
+    health: () => health.promise,
+    me: () => Promise.resolve(teacherSession())
+  });
+  installClient(client);
+
+  const boot = S.start({ timeoutMs: 1000 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(S.state.mode, 'teacher', 'the panel opens while health is still pending');
+  assert.deepEqual(rendered, ['overview']);
+  assert.equal(S.state.health, null, 'health has not answered yet');
+  assert.ok(client.calls.includes('health'), 'the health probe was started in parallel');
+  assert.ok(client.calls.includes('get /auth/me'), 'the session probe was started in parallel');
+
+  health.resolve(true);
+  await boot;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(S.state.health, true, 'the background health result is recorded');
+});

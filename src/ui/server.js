@@ -214,23 +214,26 @@
      * for it before asking who is signed in added a full round trip to every
      * boot, in front of the shell and the dashboard's LCP heading.
      */
-    const [healthy, session] = await Promise.all([
-      bootProbe(state.client.health(), false, timeoutMs),
-      bootProbe(
-        state.client.get('/auth/me').then((me) => ({ me: me })),
-        { me: null },
-        timeoutMs
-      )
-    ]);
-    state.health = healthy === true;
+    const healthPromise = bootProbe(state.client.health(), false, timeoutMs).then((healthy) => {
+      state.health = healthy === true;
+      return healthy === true;
+    });
+    const session = await bootProbe(
+      state.client.get('/auth/me').then((me) => ({ me: me })),
+      { me: null },
+      timeoutMs
+    );
     /*
      * A session the API still recognises wins over a failed readiness probe:
      * `/auth/me` is the stronger signal that the API answered, and a transient
      * `/health/db` failure must not throw a signed-in user back to the offline
-     * screen. Only when nobody is signed in does the probe decide between the
-     * sign-in form and the offline message.
+     * screen. It also opens the panel as soon as it answers, while the
+     * readiness probe finishes in the background and records its result. Only
+     * when nobody is signed in does the probe decide between the sign-in form
+     * and the offline message.
      */
     if (session && session.me) return enterSession(session.me);
+    const healthy = await healthPromise;
     if (healthy !== true) return renderOffline();
     return renderAuth();
   }
