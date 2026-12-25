@@ -538,7 +538,10 @@
       showProfileGate();
       return;
     }
-    const workspaces = await state.client.get('/workspaces');
+    // The session payload already carries the teacher's workspace list; the
+    // separate request is only for an older API that does not send the field.
+    // An empty array is a real answer and never triggers the fallback.
+    const workspaces = Array.isArray(me.workspaces) ? me.workspaces : await state.client.get('/workspaces');
     state.workspace = workspaces[0] || null;
     state.workspaceId = state.workspace ? state.workspace.id : null;
     if (!state.workspaceId) {

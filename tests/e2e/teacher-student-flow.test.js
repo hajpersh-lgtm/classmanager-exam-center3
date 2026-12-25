@@ -106,6 +106,10 @@ test('teacher and student workflow — end to end over the running API', async (
     const me = expect(await session.get('/auth/me'), 200, 'session read');
     assert.equal(me.user.id, teacher.userId, 'the session identity is the signed-in teacher');
     assert.equal(me.profile.complete, true, 'the profile reads as complete');
+    assert.ok(Array.isArray(me.workspaces), 'the session carries the workspace list for the boot path');
+    const ownFromMe = me.workspaces.find((row) => row.id === teacher.workspaceId);
+    assert.ok(ownFromMe, 'the teacher sees their own workspace in the session payload');
+    assert.equal(ownFromMe.role, 'owner', 'the creator is the owner in the session payload');
 
     const dashboard = expect(
       await session.get(`/workspaces/${teacher.workspaceId}/dashboard`),
@@ -128,6 +132,7 @@ test('teacher and student workflow — end to end over the running API', async (
     const own = workspaces.find((row) => row.id === teacher.workspaceId);
     assert.ok(own, 'the teacher sees their own workspace');
     assert.equal(own.role, 'owner', 'the creator is the owner');
+    assert.deepEqual(me.workspaces, workspaces, 'the session payload and GET /workspaces answer the same list');
   });
 
   // ------------------------------------------------------------------------

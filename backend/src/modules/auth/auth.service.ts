@@ -21,7 +21,8 @@ import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { AuthEventsService } from './auth-events.service';
 import { DUMMY_PASSWORD_HASH, hashSecret, randomToken, sha256, verifySecret } from './password';
 import { publicUser } from './public-user';
-import { STUDENT_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
+import { STUDENT_ROLE, SUPER_ADMIN_ROLE, permissionsForRole, roleForUser } from '../admin/permissions';
+import { listWorkspacesForUser } from '../workspaces/workspace-list';
 import {
   assertNationalCode,
   decryptNationalCode,
@@ -891,6 +892,17 @@ export class AuthService {
       const memberships = await this.memberships.find({ where: { userId: user.id, status: 'active' } });
       const role = roleForUser(user);
       const profile = await this.profileFor(user.id);
+      const profileComplete = teacherProfileComplete(profile);
+      // The teacher panel opens straight from this payload, so an ordinary
+      // teacher with a complete profile gets the same workspace list as
+      // `GET /workspaces`. It reuses the active memberships already read above
+      // and adds only the owned-workspace and allowed-workspace reads. A super
+      // admin, a student and an incomplete profile run no workspace query and
+      // receive no `workspaces` field.
+      const workspaces =
+        role !== SUPER_ADMIN_ROLE && profileComplete
+          ? await listWorkspacesForUser(this.workspaces, memberships, user.id)
+          : undefined;
       return {
         kind: 'user',
         role,
@@ -901,7 +913,8 @@ export class AuthService {
         // The client gates the teacher panel on `profile.complete`; the API
         // enforces the same rule for every workspace route.
         profile: publicTeacherProfile(profile, await this.hasProfilePhoto(user.id)),
-        profileComplete: teacherProfileComplete(profile)
+        profileComplete,
+        ...(workspaces ? { workspaces } : {})
       };
     }
     const student = await this.students.findOne({ where: { id: principal.studentId! } });

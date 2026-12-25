@@ -23,6 +23,11 @@ const S = CM.server;
 const rendered = [];
 // The teacher shell is not under test here; enterSession's hand-off to it is.
 CM.serverTeacher = { render: (view) => rendered.push(view) };
+// The admin shell is outside this suite too; only the hand-off is asserted.
+CM.superAdmin = {
+  render: () => rendered.push('admin'),
+  renderPasswordChange: () => rendered.push('admin-password')
+};
 
 function deferred() {
   let resolve;
@@ -53,6 +58,10 @@ function fakeClient(options) {
         return Promise.reject(new Error('unauthorized'));
       }
       if (path === '/workspaces') return Promise.resolve([{ id: 'ws-1', name: 'Workspace One' }]);
+      if (opts.otherGet) {
+        const handled = opts.otherGet(path);
+        if (handled !== undefined) return handled;
+      }
       return Promise.resolve(null);
     }
   };
@@ -206,4 +215,100 @@ test('a valid session opens the teacher panel before a pending health probe answ
   await boot;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(S.state.health, true, 'the background health result is recorded');
+});
+
+test('a teacher session carrying workspaces opens the panel without GET /workspaces', async () => {
+  reset();
+  const client = fakeClient({
+    me: () => Promise.resolve({ ...teacherSession(), workspaces: [{ id: 'ws-me', name: 'Mine', role: 'owner' }] })
+  });
+  installClient(client);
+
+  await S.start({ timeoutMs: 1000 });
+  assert.equal(S.state.mode, 'teacher');
+  assert.equal(S.state.workspaceId, 'ws-me', 'the workspace comes from the session payload');
+  assert.deepEqual(rendered, ['overview']);
+  assert.equal(client.calls.includes('get /workspaces'), false, 'the bootstrap list is used as-is');
+});
+
+test('an older /auth/me response without workspaces still falls back to GET /workspaces', async () => {
+  reset();
+  const legacy = teacherSession();
+  delete legacy.workspaces;
+  const client = fakeClient({ me: () => Promise.resolve(legacy) });
+  installClient(client);
+
+  await S.start({ timeoutMs: 1000 });
+  assert.equal(S.state.mode, 'teacher');
+  assert.equal(S.state.workspaceId, 'ws-1');
+  assert.deepEqual(rendered, ['overview']);
+  assert.ok(client.calls.includes('get /workspaces'), 'the fallback request is kept for older APIs');
+});
+
+test('an empty workspaces array is a real answer and never triggers the fallback', async () => {
+  reset();
+  S.state.workspaceId = 'stale';
+  const client = fakeClient({
+    me: () => Promise.resolve({ ...teacherSession(), workspaces: [] })
+  });
+  installClient(client);
+
+  await S.start({ timeoutMs: 1000 });
+  assert.equal(S.state.mode, 'teacher');
+  assert.equal(S.state.workspaceId, null, 'no workspace is opened');
+  assert.equal(rendered.length, 0, 'the teacher shell is not rendered without a workspace');
+  assert.equal(client.calls.includes('get /workspaces'), false, 'an empty list is not retried');
+  assert.match(appHost().textContent, /هیچ فضای کاری/);
+});
+
+test('student and super-admin paths ignore the session workspaces field and request none', async () => {
+  reset();
+  const studentClient = fakeClient({
+    me: () => Promise.resolve({
+      kind: 'student',
+      role: 'student',
+      permissions: [],
+      csrfToken: 'csrf',
+      student: { fullName: 'Student One', workspaceId: null },
+      enrollments: [],
+      workspaces: [{ id: 'ws-unused', name: 'Unused' }]
+    }),
+    otherGet: (path) => {
+      if (path === '/student/titles') return Promise.resolve(null);
+      if (path === '/student/assignments') return Promise.resolve([]);
+      return undefined;
+    }
+  });
+  installClient(studentClient);
+
+  // The DOM shim has no selector engine; give the student screen its pane node.
+  const host = appHost();
+  const originalQuerySelector = host.querySelector;
+  const pageNode = globalThis.document.createElement('div');
+  host.querySelector = () => pageNode;
+  try {
+    await S.start({ timeoutMs: 1000 });
+  } finally {
+    host.querySelector = originalQuerySelector;
+  }
+  assert.equal(S.state.mode, 'student');
+  assert.equal(studentClient.calls.includes('get /workspaces'), false, 'the student path never asks for workspaces');
+
+  reset();
+  const adminClient = fakeClient({
+    me: () => Promise.resolve({
+      kind: 'user',
+      role: 'super_admin',
+      permissions: [],
+      mustChangePassword: false,
+      csrfToken: 'csrf',
+      workspaces: [{ id: 'ws-unused', name: 'Unused' }]
+    })
+  });
+  installClient(adminClient);
+
+  await S.start({ timeoutMs: 1000 });
+  assert.equal(S.state.mode, 'admin');
+  assert.deepEqual(rendered, ['admin']);
+  assert.equal(adminClient.calls.includes('get /workspaces'), false, 'the admin path never asks for workspaces');
 });
