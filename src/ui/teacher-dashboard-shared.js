@@ -141,5 +141,5 @@
     ));
   }
 
-  CM.dashboardView = { render: render, statusBadge: statusBadge };
+  CM.dashboardView = { render: render, renderHero: hero, statusBadge: statusBadge };
 })(typeof window !== 'undefined' ? window : globalThis);
