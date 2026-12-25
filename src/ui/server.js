@@ -1424,7 +1424,10 @@
     }
 
     setView(host, [
-      h('header', { class: 'topbar' },
+      // The runner's own header: on a phone the wordmark and the long title are
+      // dropped in favour of the title alone, so the timer and the submit action
+      // never overlap it (`.exam-topbar` in app.css).
+      h('header', { class: 'topbar exam-topbar' },
         h('div', { class: 'brand' }, D.logo('brand-logo', 40), h('div', null, h('strong', { text: attempt.exam.title }), h('div', { class: 'muted small', text: 'زمان سرور ملاک است' }))),
         h('div', { class: 'inline' }, timerLabel, D.button('ارسال نهایی', { onclick: () => submit(false) }))
       ),

@@ -3293,15 +3293,23 @@
           return true;
         }
         const positionOf = (questionId) => plan.questions.findIndex((row) => row.questionId === questionId) + 1;
-        const lines = proposal.changes
-          .slice(0, 8)
-          .map((change) => 'سؤال ' + U.faNum(positionOf(change.questionId)) + ': ' + U.faNum(change.from) + ' ← ' + U.faNum(change.to));
-        const more = proposal.changes.length > lines.length ? ' و ' + U.faNum(proposal.changes.length - lines.length) + ' تغییر دیگر' : '';
         const apply = D.button('اعمال پیشنهاد و انتشار', { icon: 'check' });
-        const box = D.notice(
-          'مجموع بارم ' + U.faNum(proposal.total) + ' است؛ برای رسیدن به ' + U.faNum(proposal.target) +
-            ' نمره این تغییرات پیشنهاد می‌شود: ' + lines.join(' · ') + more + '. با تأیید شما اعمال و آزمون منتشر می‌شود.',
-          'warn'
+        // The same proposal table the exams page shows: one row per question
+        // instead of a sentence that lists every change in a row.
+        const box = h(
+          'div',
+          { class: 'score-plan' },
+          h(
+            'div',
+            { class: 'card-head' },
+            h('h4', { text: 'پیشنهاد توزیع بارم' }),
+            D.badge('مجموع فعلی ' + U.faNum(proposal.total) + ' → هدف ' + U.faNum(proposal.target), 'gray')
+          ),
+          h('p', {
+            class: 'muted small',
+            text: 'برای رسیدن به ' + U.faNum(proposal.target) + ' نمره، بارم این سؤال‌ها به‌صورت متناسب تغییر می‌کند:'
+          }),
+          scorePlanTable(proposal, positionOf)
         );
         apply.addEventListener('click', async () => {
           apply.disabled = true;
@@ -3932,22 +3940,22 @@
     const byId = new Map((bank || []).map((question) => [question.id, question]));
     const total = U.roundTo(links.reduce((sum, link) => sum + (Number(link.points) || 0), 0), 2);
     const diff = U.roundTo(total - EXAM_DEFAULT_TOTAL, 2);
+    const balanced = Math.abs(diff) < 0.001;
+    const planHost = h('div');
+    const publishBtn = D.button('تأیید بارم‌ها و انتشار', {
+      onclick: () =>
+        ctx().withBusy(null, async () => {
+          await client().post('/exams/' + row.id + '/publish');
+          D.toast('آزمون منتشر شد.', 'success');
+          m.close();
+          refresh('exams');
+        })()
+    });
     const m = D.modal({
       title: 'تأیید جدول بارم‌ها',
       subtitle: 'آزمون پس از انتشار قابل ویرایش نیست؛ مجموع بارم‌ها را بررسی و تأیید کنید.',
       wide: true,
-      footer: [
-        D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
-        D.button('تأیید بارم‌ها و انتشار', {
-          onclick: () =>
-            ctx().withBusy(null, async () => {
-              await client().post('/exams/' + row.id + '/publish');
-              D.toast('آزمون منتشر شد.', 'success');
-              m.close();
-              refresh('exams');
-            })()
-        })
-      ]
+      footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), publishBtn]
     });
     D.append(m.body, [
       h(
@@ -3980,10 +3988,109 @@
           };
         })
       }),
-      Math.abs(diff) < 0.001
+      balanced
         ? null
-        : h('p', { class: 'muted small', text: 'مجموع بارم با بارم کل پیش‌فرض (۲۰) برابر نیست. اگر همین مقدار درست است، تأیید کنید.' })
+        : h('p', { class: 'muted small', text: 'مجموع بارم با بارم کل پیش‌فرض (۲۰) برابر نیست؛ آزمون تا رسیدن به ۲۰ نمره منتشر نمی‌شود.' }),
+      planHost
     ]);
+    if (!balanced) {
+      // One action only: while a proposal exists the ordinary publish button
+      // would be refused by the server, so it is replaced by the proposal's own
+      // «اعمال پیشنهاد و انتشار» in the footer.
+      publishBtn.style.display = 'none';
+      await showScorePlan(row, links, planHost, m, publishBtn);
+    }
+  }
+
+  /**
+   * A table of the marks a balanced table would carry: the question, its mark
+   * now and the mark proposed, so the teacher reads the change per question
+   * instead of one long sentence.
+   */
+  function scorePlanTable(proposal, positionOf) {
+    const rows = proposal.changes
+      .map((change) => ({
+        position: positionOf(change.questionId),
+        from: Number(change.from) || 0,
+        to: Number(change.to) || 0
+      }))
+      .sort((a, b) => a.position - b.position);
+    return D.dataTable({
+      columns: [
+        { title: 'سؤال', render: (item) => U.faNum(item.position) },
+        { title: 'بارم فعلی', render: (item) => U.faNum(item.from) },
+        { title: 'بارم پیشنهادی', render: (item) => D.badge(U.faNum(item.to), 'violet') }
+      ],
+      rows: rows
+    });
+  }
+
+  /**
+   * The proposal the server makes for a table that is not exactly 20 points.
+   * Applying it is the teacher's decision: the marks are written first and the
+   * exam published only after the server accepted them.
+   */
+  async function showScorePlan(row, links, host, modal, publishBtn) {
+    const positionOf = (questionId) => links.findIndex((link) => link.questionId === questionId) + 1;
+    ctx().setView(host, h('div', { class: 'loading', text: 'در حال محاسبهٔ پیشنهاد بارم…' }));
+    let proposal = null;
+    try {
+      proposal = await client().post('/exams/' + row.id + '/score-plan', {});
+    } catch (error) {
+      proposal = null;
+    }
+    if (!proposal || !proposal.ok || !proposal.changes.length) {
+      ctx().setView(
+        host,
+        D.notice(
+          (proposal && proposal.message) || 'توزیع خودکار بارم برای این آزمون ممکن نیست؛ بارم سؤال‌ها را دستی ویرایش کنید.',
+          'error'
+        )
+      );
+      // Nothing to apply: the exam stays a draft until the teacher fixes the
+      // marks, so publishing from here is not offered at all.
+      return;
+    }
+    if (publishBtn) publishBtn.style.display = 'none';
+    const applyBtn = D.button('اعمال پیشنهاد و انتشار', {
+      icon: 'check',
+      onclick: () =>
+        ctx().withBusy(null, async () => {
+          applyBtn.disabled = true;
+          try {
+            await client().patch('/exams/' + row.id, {
+              questions: proposal.items.map((item) => ({ questionId: item.questionId, points: item.points }))
+            });
+            await client().post('/exams/' + row.id + '/publish');
+            D.toast('بارم‌ها به ۲۰ تنظیم و آزمون منتشر شد.', 'success');
+            modal.close();
+            refresh('exams');
+          } catch (error) {
+            D.toast(error.message || 'اعمال پیشنهاد بارم انجام نشد.', 'error');
+            applyBtn.disabled = false;
+          }
+        })()
+    });
+    ctx().setView(
+      host,
+      h(
+        'div',
+        { class: 'score-plan' },
+        h(
+          'div',
+          { class: 'card-head' },
+          h('h4', { text: 'پیشنهاد توزیع بارم' }),
+          D.badge('مجموع فعلی ' + U.faNum(proposal.total) + ' → هدف ' + U.faNum(proposal.target), 'gray')
+        ),
+        h('p', {
+          class: 'muted small',
+          text: 'برای رسیدن به ' + U.faNum(proposal.target) + ' نمره، بارم این سؤال‌ها به‌صورت متناسب تغییر می‌کند:'
+        }),
+        scorePlanTable(proposal, positionOf)
+      )
+    );
+    // The primary action belongs in the footer, where every modal keeps it.
+    modal.footer.appendChild(applyBtn);
   }
 
   async function renderExams(body) {
@@ -4149,13 +4256,33 @@
     const duration = D.input({ type: 'number', min: '0', step: '1', value: '' });
     const shuffle = h('input', { type: 'checkbox' });
     const lockBack = h('input', { type: 'checkbox' });
+    // The settings this assignment will carry, stated in one line before it is
+    // saved — the same summary the list shows afterwards.
+    const summaryHost = h('div', { class: 'assignment-summary-line', role: 'status' });
+    function updateSummary() {
+      const from = start.getValue();
+      const to = due.getValue();
+      const minutes = Math.max(0, Number(duration.value) || 0);
+      summaryHost.textContent = 'خلاصه: ' + [
+        from ? 'شروع ' + U.formatDateTime(from) : 'شروع بی‌درنگ',
+        to ? 'پایان ' + U.formatDateTime(to) : 'بدون مهلت',
+        minutes ? U.faNum(minutes) + ' دقیقه' : 'بدون محدودیت زمانی',
+        shuffle.checked ? 'ترتیب تصادفی' : 'ترتیب اصلی سؤال‌ها',
+        lockBack.checked ? 'بازگشت به سؤال قبلی بسته' : 'بازگشت به سؤال قبلی مجاز'
+      ].join(' · ');
+    }
     function applyExamDefaults() {
       const exam = published.find((row) => row.id === examSelect.value) || null;
       duration.value = String(exam && exam.durationMinutes != null ? exam.durationMinutes : 0);
       const settings = (exam && exam.settings) || {};
       shuffle.checked = settings.shuffleQuestions === true;
       lockBack.checked = settings.allowPreviousQuestion === false;
+      updateSummary();
     }
+    [start.el, due.el, duration, shuffle, lockBack].forEach((el) => {
+      el.addEventListener('input', updateSummary);
+      el.addEventListener('change', updateSummary);
+    });
     examSelect.addEventListener('change', applyExamDefaults);
     applyExamDefaults();
     const classField = D.field('کلاس', classSelect);
@@ -4218,15 +4345,27 @@
       D.field('مقصد', target),
       classField,
       studentField,
-      h('div', { class: 'form-grid' },
-        D.field('شروع تخصیص (اختیاری)', start.el, 'تا این زمان آزمون برای دانش‌آموز باز نمی‌شود.'),
-        D.field('مهلت شرکت (اختیاری)', due.el, 'پایان پنجرهٔ تخصیص؛ ساعت به وقت محلی دستگاه ثبت می‌شود.')
+      h('div', { class: 'form-section-head' }, h('h4', { text: 'زمان‌بندی' })),
+      h('div', { class: 'form-grid-3' },
+        D.field('شروع تخصیص (اختیاری)', start.el, 'تا این زمان آزمون باز نمی‌شود.'),
+        D.field('مهلت شرکت (اختیاری)', due.el, 'پایان پنجرهٔ تخصیص؛ ساعت به وقت محلی.'),
+        D.field('مدت آزمون (دقیقه)', duration, 'پیش‌فرض از مدت آزمون اصلی؛ قابل ویرایش.')
       ),
-      D.field('مدت آزمون (دقیقه)', duration, 'مقدار پیش‌فرض از مدت آزمون اصلی گرفته شده و برای همین تخصیص قابل ویرایش است.'),
-      h('div', { class: 'check-row' },
-        h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
-        h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' }))
-      )
+      h(
+        'div',
+        { class: 'assignment-rules' },
+        h(
+          'div',
+          { class: 'form-section-head' },
+          h('h4', { text: 'تنظیمات اجرا' }),
+          D.badge('پیش‌فرض: خاموش', 'gray')
+        ),
+        h('div', { class: 'check-grid' },
+          h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
+          h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' }))
+        )
+      ),
+      summaryHost
     ]);
   }
 
@@ -4271,16 +4410,22 @@
       ]
     });
     D.append(m.body, [
-      h('div', { class: 'form-grid' },
+      h('div', { class: 'form-section-head' }, h('h4', { text: 'زمان‌بندی' })),
+      h('div', { class: 'form-grid-3' },
         D.field('شروع تخصیص', start.el, 'خالی یعنی آزمون بی‌درنگ باز است.'),
-        D.field('مهلت شرکت', due.el, 'پایان پنجرهٔ تخصیص؛ ساعت به وقت محلی دستگاه ثبت می‌شود.')
+        D.field('مهلت شرکت', due.el, 'پایان پنجرهٔ تخصیص؛ ساعت به وقت محلی.'),
+        D.field('مدت آزمون (دقیقه)', duration, 'پیش‌فرض از مدت آزمون اصلی؛ قابل ویرایش.')
       ),
-      D.field('مدت آزمون (دقیقه)', duration, 'مقدار پیش‌فرض از مدت آزمون اصلی گرفته شده و برای همین تخصیص قابل ویرایش است.'),
-      h('div', { class: 'check-row' },
-        h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
-        h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' }))
-      ),
-      h('label', { class: 'check' }, active, h('span', { text: 'تخصیص فعال باشد' }))
+      h(
+        'div',
+        { class: 'assignment-rules' },
+        h('div', { class: 'form-section-head' }, h('h4', { text: 'تنظیمات اجرا' })),
+        h('div', { class: 'check-grid' },
+          h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
+          h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' })),
+          h('label', { class: 'check' }, active, h('span', { text: 'تخصیص فعال باشد' }))
+        )
+      )
     ]);
   }
 
@@ -4315,10 +4460,38 @@
         result.items.length
           ? D.dataTable({
               columns: [
-                { title: 'آزمون', render: (row) => row.examTitle },
+                {
+                  // The exam and the rules this assignment runs under, so the
+                  // per-assignment settings are readable after they are saved.
+                  title: 'آزمون',
+                  render: (row) =>
+                    h(
+                      'div',
+                      null,
+                      h('div', { class: 'row-title', text: row.examTitle }),
+                      h(
+                        'div',
+                        { class: 'assignment-summary' },
+                        D.badge(U.faNum(row.durationMinutes || 0) + ' دقیقه', 'gray'),
+                        row.settings && row.settings.shuffleQuestions ? D.badge('ترتیب تصادفی', 'violet') : null,
+                        row.settings && row.settings.allowPreviousQuestion === false
+                          ? D.badge('بدون بازگشت', 'orange')
+                          : null
+                      )
+                    )
+                },
                 { title: 'کلاس', render: (row) => row.className || '—' },
                 { title: 'دانش‌آموز', render: (row) => row.studentName || '—' },
-                { title: 'مهلت', render: (row) => (row.dueAt ? U.formatDateTime(row.dueAt) : 'بدون مهلت') },
+                {
+                  title: 'زمان‌بندی',
+                  render: (row) =>
+                    h(
+                      'div',
+                      null,
+                      h('span', { class: 'sub', text: 'شروع: ' + (row.startsAt ? U.formatDateTime(row.startsAt) : 'بی‌درنگ') }),
+                      h('span', { class: 'sub', text: 'پایان: ' + (row.dueAt ? U.formatDateTime(row.dueAt) : 'بدون مهلت') })
+                    )
+                },
                 { title: 'شرکت', render: (row) => U.faNum(row.attemptCount) },
                 { title: 'وضعیت', render: (row) => D.badge(row.active ? 'فعال' : 'غیرفعال', row.active ? 'green' : 'gray') },
                 {
@@ -4472,7 +4645,15 @@
         // mark and the mark this answer will actually carry.
         const finalBadge = D.badge('نمرهٔ نهایی: —', 'green');
         const markInputs = [];
-        const updateMarks = () => {
+        // A manual answer nobody has marked yet has no final mark to show: the
+        // box is prefilled with the automatic zero, and printing it as «نمرهٔ
+        // نهایی: ۰» would claim a zero the teacher never gave.
+        const awaitingManual = question.requiresManual === true && question.teacherScore == null;
+        const updateMarks = (edited) => {
+          if (awaitingManual && edited !== true) {
+            finalBadge.textContent = 'نمرهٔ نهایی: —';
+            return;
+          }
           const total = U.sum(markInputs, (entry) => {
             const raw = entry.input.value.trim();
             return raw === '' ? Number(entry.auto) || 0 : Number(raw) || 0;
@@ -4489,7 +4670,7 @@
             value: prefillScore(question),
             placeholder: U.faNum(autoMark)
           });
-          score.addEventListener('input', updateMarks);
+          score.addEventListener('input', () => updateMarks(true));
           markInputs.push({ input: score, auto: autoMark });
           scoreInputs.push({ index: index, input: score });
         }
@@ -4503,7 +4684,7 @@
             value: prefillScore(statement),
             placeholder: U.faNum(statementAuto)
           });
-          input.addEventListener('input', updateMarks);
+          input.addEventListener('input', () => updateMarks(true));
           markInputs.push({ input: input, auto: statementAuto });
           statementInputs.push({ index: index, id: statement.id, input: input });
           const given = statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : '—';
@@ -4526,6 +4707,7 @@
               h('div', { class: 'inline' },
                 D.badge('بارم سؤال: ' + U.faNum(question.points), 'violet'),
                 D.badge('نمرهٔ خودکار: ' + U.faNum(autoMark), 'gray'),
+                awaitingManual ? D.badge('در انتظار نمرهٔ دستی', 'orange') : null,
                 finalBadge)
             ),
             h('p', { text: question.text }),
@@ -4539,9 +4721,10 @@
               ? h('div', {},
                   h('p', { class: 'muted', text: 'این سؤال گزاره‌به‌گزاره تصحیح می‌شود؛ نمرهٔ خودکار: ' + U.faNum(autoMark) }),
                   statementRows)
-              : D.field('نمرهٔ نهایی (۰ تا ' + U.faNum(question.points) + ')', score,
-                  'بارم سؤال ' + U.faNum(question.points) + ' — نمرهٔ خودکار ' + U.faNum(autoMark) +
-                  ' — هر مقدار مضربی از ۰٫۲۵ باشد.')
+              // The marks above already state the question's own mark and the
+              // automatic one; the box only needs its own range and step.
+              : D.field('نمرهٔ نهایی', score,
+                  'بین ۰ و ' + U.faNum(question.points) + ' نمره، مضربی از ۰٫۲۵.')
           )
         );
         updateMarks();
@@ -4688,18 +4871,20 @@
           });
         });
       });
-      const table = (items, metricTitle, tone) =>
+      // Two metrics that never replace one another: how many answers of this
+      // question went the stated way (out of the answers given), and the share
+      // they are. The header always names the count it shows.
+      const table = (items, countTitle, count, tone) =>
         D.dataTable({
           columns: [
-            { title: 'سؤال', render: (row) => row.text || '—' },
-            { title: 'پاسخ‌داده', render: (row) => U.faNum(row.answered) },
+            { title: 'سؤال', render: (row) => h('div', { class: 'report-q', text: row.text || '—' }) },
             {
-              title: metricTitle,
-              render: (row) =>
-                D.badge(
-                  row.accuracy == null ? U.faNum(row.correct) + ' درست' : U.faNum(row.accuracy) + '٪ دقت',
-                  tone
-                )
+              title: countTitle,
+              render: (row) => U.faNum(count(row)) + ' از ' + U.faNum(row.answered)
+            },
+            {
+              title: 'دقت',
+              render: (row) => D.badge(row.accuracy == null ? '—' : U.faNum(row.accuracy) + '٪', tone)
             }
           ],
           rows: items
@@ -4719,7 +4904,7 @@
             null,
             h('h4', { text: 'بیشترین خطا' }),
             (report.mostMissed || []).length
-              ? table(report.mostMissed, 'دقت', 'red')
+              ? table(report.mostMissed, 'غلط', (row) => (row.wrong != null ? row.wrong : row.answered - row.correct), 'red')
               : D.emptyState('هنوز پاسخ خودکار تصحیح‌شده‌ای ثبت نشده است.')
           ),
           h(
@@ -4727,7 +4912,7 @@
             null,
             h('h4', { text: 'بیشترین پاسخ درست' }),
             (report.mostCorrect || []).length
-              ? table(report.mostCorrect, 'تعداد درست', 'green')
+              ? table(report.mostCorrect, 'درست', (row) => row.correct, 'green')
               : D.emptyState('هنوز پاسخ خودکار تصحیح‌شده‌ای ثبت نشده است.')
           )
         ),
