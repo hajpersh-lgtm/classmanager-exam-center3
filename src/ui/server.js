@@ -166,7 +166,31 @@
 
   // ------------------------------------------------------------------ boot
 
-  async function start() {
+  /**
+   * A boot probe can never hold the page on the connection screen forever: a
+   * request that neither answers nor fails (a stalled connection, a proxy that
+   * never times out) settles to its fallback after this window. Both probes run
+   * together, so the window covers the slower of the two, not each in turn.
+   */
+  const BOOT_PROBE_TIMEOUT_MS = 10000;
+
+  function bootProbe(promise, fallback, timeoutMs) {
+    let timer = null;
+    const settled = Promise.resolve(promise).then(
+      (value) => value,
+      () => fallback
+    );
+    const expired = new Promise((resolve) => {
+      timer = setTimeout(() => resolve(fallback), timeoutMs);
+    });
+    return Promise.race([settled, expired]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  }
+
+  async function start(options) {
+    const opts = options || {};
+    const timeoutMs = Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : BOOT_PROBE_TIMEOUT_MS;
     state.client = CM.api.createClient();
     state.client.on((event) => {
       if (event.type === 'unauthorized' && state.session) {
@@ -183,15 +207,35 @@
       }
     });
     renderChecking();
-    const healthy = await state.client.health();
-    state.health = healthy;
-    if (!healthy) return renderOffline();
-    try {
-      const me = await state.client.get('/auth/me');
-      return enterSession(me);
-    } catch (error) {
-      return renderAuth();
-    }
+    /*
+     * The readiness probe and the session probe are independent requests, and
+     * the probe only decides whether an unreachable API is reported as such
+     * (the sign-in screen is the answer when the API answered at all). Waiting
+     * for it before asking who is signed in added a full round trip to every
+     * boot, in front of the shell and the dashboard's LCP heading.
+     */
+    const healthPromise = bootProbe(state.client.health(), false, timeoutMs).then((healthy) => {
+      state.health = healthy === true;
+      return healthy === true;
+    });
+    const session = await bootProbe(
+      state.client.get('/auth/me').then((me) => ({ me: me })),
+      { me: null },
+      timeoutMs
+    );
+    /*
+     * A session the API still recognises wins over a failed readiness probe:
+     * `/auth/me` is the stronger signal that the API answered, and a transient
+     * `/health/db` failure must not throw a signed-in user back to the offline
+     * screen. It also opens the panel as soon as it answers, while the
+     * readiness probe finishes in the background and records its result. Only
+     * when nobody is signed in does the probe decide between the sign-in form
+     * and the offline message.
+     */
+    if (session && session.me) return enterSession(session.me);
+    const healthy = await healthPromise;
+    if (healthy !== true) return renderOffline();
+    return renderAuth();
   }
 
   function renderChecking() {
@@ -494,7 +538,10 @@
       showProfileGate();
       return;
     }
-    const workspaces = await state.client.get('/workspaces');
+    // The session payload already carries the teacher's workspace list; the
+    // separate request is only for an older API that does not send the field.
+    // An empty array is a real answer and never triggers the fallback.
+    const workspaces = Array.isArray(me.workspaces) ? me.workspaces : await state.client.get('/workspaces');
     state.workspace = workspaces[0] || null;
     state.workspaceId = state.workspace ? state.workspace.id : null;
     if (!state.workspaceId) {

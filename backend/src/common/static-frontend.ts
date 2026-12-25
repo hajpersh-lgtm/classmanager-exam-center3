@@ -94,6 +94,28 @@ export function pageSecurityHeaders(connectSrc: string, secure: boolean): Record
   return headers;
 }
 
+/**
+ * Cache policy for a published static file, decided from its own name.
+ *
+ * The production build names every asset whose content it hashes with a
+ * 16-hex fingerprint (`app.<hash>.js`, `brand-logo.<hash>.png`). Such a URL can
+ * never describe different bytes, so it is immutable for a year. Stylesheets
+ * and fonts the build copies without a fingerprint keep the default
+ * revalidating cache (`max-age=0` + ETag/Last-Modified), and the HTML is
+ * `no-cache` so every release is discovered on the next visit.
+ *
+ * The decision is made from the resolved file path, never from the request
+ * URL: a query string cannot change or bypass the policy.
+ */
+const FINGERPRINTED_ASSET = /\.[a-f0-9]{16}\.(?:js|mjs|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|otf)$/i;
+
+export function staticFileCacheControl(filePath: string): string | null {
+  const name = path.basename(String(filePath || ''));
+  if (FINGERPRINTED_ASSET.test(name)) return 'public, max-age=31536000, immutable';
+  if (/\.html?$/i.test(name)) return 'no-cache';
+  return null;
+}
+
 export type StaticDecision = 'api' | 'deny' | 'file' | 'robots' | 'sitemap' | 'spa';
 
 /**
@@ -191,12 +213,13 @@ export function installStaticFrontend(app: INestApplication, options: StaticFron
     dotfiles: 'ignore',
     fallthrough: true,
     redirect: false,
-    // Only content-fingerprinted production assets may be cached for a year.
-    // The HTML remains no-cache, so each release discovers its new asset URLs.
+    // The cache policy is applied here, on the response this process actually
+    // sends. Passenger/LiteSpeed forwards the request to the application (the
+    // production responses carry Express's own `x-powered-by`), so a web-server
+    // rules file such as an `.htaccess` is never consulted for these files.
     setHeaders: (res: any, filePath: string) => {
-      if (/\.[a-f0-9]{16}\.(?:js|png)$/i.test(path.basename(filePath))) {
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      }
+      const cacheControl = staticFileCacheControl(filePath);
+      if (cacheControl) res.setHeader('Cache-Control', cacheControl);
     }
   });
 

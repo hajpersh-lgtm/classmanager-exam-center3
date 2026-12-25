@@ -28,6 +28,15 @@ test('the cPanel package follows fingerprinted app, recovery and brand assets', 
 
   assert.equal(productionFrontendProblem(root), null);
 
+  // A second, web-server-level cache rules file must not ship: the application
+  // sets Cache-Control on the responses it serves.
+  fs.writeFileSync(path.join(assetsDir, '.htaccess'), 'Header set Cache-Control "max-age=1"\n');
+  assert.equal(
+    productionFrontendProblem(root),
+    'public/assets/.htaccess must not ship: the application sets asset cache headers itself'
+  );
+  fs.unlinkSync(path.join(assetsDir, '.htaccess'));
+
   fs.unlinkSync(path.join(assetsDir, icon));
   assert.equal(
     productionFrontendProblem(root),

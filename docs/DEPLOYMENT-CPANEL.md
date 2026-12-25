@@ -88,7 +88,7 @@ misconfigured `.htaccess` or a disabled application can never expose source file
 ├── tools/                                 build-frontend.mjs
 └── public/                                the served page (generated)
     ├── index.html
-    ├── assets/app.js
+    ├── assets/app.<16-hex-fingerprint>.js
     └── src/{styles,assets}/
 ```
 
@@ -97,6 +97,94 @@ the application. `src/` must be present at runtime: `backend/src/shared/engine.t
 `src/core/{util,scoring,schema,taxonomy,grading,game-engine,html5-package,html5-prompt}.js`
 from `CMEC_REPO_ROOT`. A build that uploads only `backend/dist` fails at boot with
 `Shared exam engine not found`.
+
+### Static-asset cache policy
+
+Passenger forwards the request to the Node.js application — the production
+responses carry Express's own `x-powered-by` header — so a web-server rules file
+such as `public/assets/.htaccess` is never consulted for these files and is not
+generated or shipped. The policy is applied by the application itself, in the
+`setHeaders` hook of the `express.static` middleware
+(`backend/src/common/static-frontend.ts`):
+
+- a file whose name carries the build's 16-hex content fingerprint
+  (`app.<hash>.js`, `brand-logo.<hash>.png`, and the same shape for CSS, images
+  and fonts if a future build fingerprints them) is sent with
+  `Cache-Control: public, max-age=31536000, immutable`;
+- a file without a fingerprint (for example `src/styles/app.css` or the KaTeX
+  fonts) keeps the default revalidating cache (`max-age=0` with `ETag` and
+  `Last-Modified`);
+- `index.html` and the SPA fallback answer `Cache-Control: no-cache`, so every
+  release is discovered on the next visit;
+- every `/api/v1` response stays `Cache-Control: no-store` (set in
+  `backend/src/main.ts`);
+- a missing file under `/assets/` answers a real `404` (`text/plain`), never the
+  HTML page;
+- the decision is made from the resolved file path, so a query string cannot
+  change it; `HEAD`, `Range`, `ETag` and `Last-Modified` are handled by
+  `express.static` unchanged.
+
+Do not edit or replace the cPanel/Passenger-managed `.htaccess` at
+`public/.htaccess` or `public_html/exam`; no release needs one under `public/`.
+
+#### Manual check against a deployed host
+
+Run these from any machine with `curl` (replace the host; nothing is changed on
+the server):
+
+```sh
+BASE=https://exam.example.ir
+APP=$(curl -fsS "$BASE/" | sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p')
+
+# fingerprinted JS: 200 + immutable one-year cache (GET and HEAD)
+curl -sSI "$BASE/assets/$APP" | grep -iE '^(HTTP/|cache-control|etag|last-modified|x-powered-by)'
+curl -sS -D - -o /dev/null -H 'Range: bytes=0-15' "$BASE/assets/$APP" | grep -iE '^(HTTP/|content-range|cache-control)'
+
+# query string does not bypass the policy
+curl -sSI "$BASE/assets/$APP?v=1" | grep -i '^cache-control'
+
+# un-fingerprinted stylesheet: no immutable
+curl -sSI "$BASE/src/styles/app.css" | grep -i '^cache-control'
+
+# HTML: no-cache
+curl -sSI "$BASE/" | grep -i '^cache-control'
+
+# missing asset: 404 text/plain, not the SPA page
+curl -sS -o /dev/null -w '%{http_code} %{content_type}\n' "$BASE/assets/does-not-exist.0123456789abcdef.js"
+
+# sensitive API: no-store
+curl -sSI "$BASE/api/v1/auth/me" | grep -i '^cache-control'
+```
+
+#### Lighthouse (mobile and desktop)
+
+Lighthouse needs a real Chrome/Chromium; it was **not** run in the build
+environment (no Chrome is installed there), so no score is claimed here. Run it
+on a machine with Chrome against the deployed host (or a local production
+build). The product target is above 98 in all four categories, measured without
+disabling audits or editing the scores:
+
+```sh
+BASE=https://exam.example.ir
+CHROME_PATH=$(command -v google-chrome || command -v chromium || command -v chromium-browser)
+
+# mobile (Lighthouse's default mobile emulation and throttling)
+npx --yes lighthouse "$BASE/" \
+  --only-categories=performance,accessibility,best-practices,seo \
+  --chrome-path="$CHROME_PATH" --output=json --output-path=./lh-mobile.json --quiet
+
+# desktop
+npx --yes lighthouse "$BASE/" \
+  --preset=desktop \
+  --only-categories=performance,accessibility,best-practices,seo \
+  --chrome-path="$CHROME_PATH" --output=json --output-path=./lh-desktop.json --quiet
+```
+
+The sign-in page is the only screen reachable without a session; screens behind
+the sign-in (teacher dashboard, exam runner) need a manual authenticated run
+with `--extra-headers` or Chrome's user-data-dir after signing in. Note that
+the `noindex, nofollow` policy intentionally caps the SEO category's
+indexability audit; do not remove it to raise the score.
 
 ## 4. Build
 
@@ -148,15 +236,15 @@ as an unrelated `tsc`/`terser` error. Nothing is installed or built before the g
 1. `npm ci --include=dev` at the root — installs `terser`, the only frontend build
    dependency. `--include=dev` is explicit because cPanel's *Production* application mode
    exports `NODE_ENV=production`, which would otherwise skip it.
-2. `node tools/build-frontend.mjs` — writes `public/index.html` + the single minified
-   `public/assets/app.js`, copies `src/styles` and `src/assets`, and publishes **no**
-   source maps and **no** source modules.
+2. `node tools/build-frontend.mjs` — writes `public/index.html`, the fingerprinted
+   app/recovery/brand assets; copies `src/styles` and `src/assets`; and publishes
+   **no** source maps and **no** source modules.
 3. `rm -rf node_modules` at the root: the root package exists only to build the page, and
    the served tree must not carry it.
 4. `npm ci --include=dev` in `backend/`, `npm run build` (TypeScript → `backend/dist`),
    then `npm prune --omit=dev` so the running application has production dependencies only.
 5. A runtime-tree check, before the script reports success: `public/index.html`,
-   `public/assets/app.js`, `public/src/{styles,assets}`, `backend/dist/main.js`,
+   `public/assets/app.<fingerprint>.js`, `public/src/{styles,assets}`, `backend/dist/main.js`,
    `backend/dist/database/run-migrations.js`, `deploy/csp.js`, `deploy/cpanel/server.js`,
    the eight `src/core/*` modules the API loads at run time, `backend/node_modules/@nestjs/core`
    and `backend/node_modules/typeorm` must exist — and `backend/node_modules/typescript`

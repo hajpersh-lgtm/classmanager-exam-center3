@@ -67,7 +67,10 @@ test('the bell shows the unread count and lists the inbox', async () => {
   assert.equal(count.textContent, '۳');
   assert.equal(count.hidden, false);
 
-  buttons(bell).find((button) => button.getAttribute('aria-label') === 'اعلان‌ها').click();
+  // The unread count is part of the button's accessible name, so a screen
+  // reader hears how many notifications are waiting.
+  assert.equal(count.getAttribute('aria-hidden'), 'true');
+  buttons(bell).find((button) => button.getAttribute('aria-label') === 'اعلان‌ها (۳ خوانده‌نشده)').click();
   await settle();
   assert.equal(client.calls[1], '/notifications?pageSize=10');
   assert.match(bell.textContent, /پاسخ جدید پشتیبانی/);
@@ -78,6 +81,22 @@ test('the bell shows the unread count and lists the inbox', async () => {
   await settle();
   assert.deepEqual(client.calls[2], ['POST', '/notifications/n1/read', undefined, undefined]);
   assert.equal(opened && opened.link, 'support:t1');
+});
+
+test('the notification counter is named for screen readers at every count', async () => {
+  globalThis.document.body.textContent = '';
+  const client = makeClient([{ unreadCount: 12 }]);
+  const host = withClient(client);
+  const bell = N.bell({ scope: 'teacher', onOpen: () => null });
+  host.appendChild(bell);
+  await settle();
+  const count = findAll(bell, (node) => node.classList.contains('notif-count'))[0];
+  const dot = findAll(bell, (node) => node.classList.contains('notif-dot'))[0];
+  assert.equal(count.textContent, '۹+', 'the badge caps its visible digits');
+  assert.equal(count.getAttribute('aria-hidden'), 'true');
+  assert.equal(dot.getAttribute('aria-hidden'), 'true', 'the decoration is hidden from assistive tech');
+  const toggle = buttons(bell).find((button) => button.getAttribute('aria-label') === 'اعلان‌ها (۱۲ خوانده‌نشده)');
+  assert.ok(toggle, 'the accessible name carries the real count, not the capped digits');
 });
 
 test('an empty inbox shows the empty state', async () => {

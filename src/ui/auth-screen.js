@@ -172,7 +172,9 @@
         { class: 'auth-stage is-' + role },
         compact ? null : brandPanel(o.brand, role),
         h(
-          'section',
+          // The form column is the page's main landmark; the brand column is a
+          // complementary region. `.auth-form-panel` styles it either way.
+          'main',
           { class: 'auth-form-panel' },
           h(
             'div',

@@ -1595,6 +1595,7 @@ test('the packager ships only the runtime tree and describes it exactly', tarTes
 
   const paths = result.manifest.files.map((entry) => entry.path);
   assert.ok(paths.includes('public/index.html'));
+  assert.equal(paths.some((entry) => entry.endsWith('.htaccess')), false, 'cache headers are set by the application, not a web-server rules file');
   assert.ok(paths.includes('backend/dist/main.js'));
   assert.ok(paths.includes('src/core/grading.js'));
   assert.ok(paths.includes('deploy/cpanel/server.js'));

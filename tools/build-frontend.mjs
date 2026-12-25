@@ -40,6 +40,10 @@ const outputDir = path.join(root, 'public');
 const assetDir = path.join(outputDir, 'assets');
 fs.rmSync(outputDir, { recursive: true, force: true });
 fs.mkdirSync(assetDir, { recursive: true });
+// Cache headers are not published into the tree: the single-process host serves
+// these files through the application (backend/src/common/static-frontend.ts),
+// which sets Cache-Control on the response it sends. An .htaccess would never
+// be consulted and would only duplicate the policy.
 const bundle = sources.map((source) => {
   const absolute = path.join(root, source);
   if (!fs.existsSync(absolute)) throw new Error('Missing frontend module: ' + source);

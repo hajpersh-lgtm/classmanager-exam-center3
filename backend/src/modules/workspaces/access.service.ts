@@ -4,6 +4,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { TeacherProfile, User, Workspace, WorkspaceMembership } from '../../database/entities';
 import { errors } from '../../common/errors';
 import { teacherProfileComplete } from '../auth/teacher-profile';
+import { listWorkspacesForUser } from './workspace-list';
 
 export interface MembershipContext {
   workspace: Workspace;
@@ -48,19 +49,7 @@ export class WorkspaceAccess {
 
   async listForUser(userId: string) {
     const memberships = await this.memberships.find({ where: { userId, status: 'active' } });
-    const ids = memberships.map((m) => m.workspaceId);
-    const owned = await this.workspaces.find({ where: { ownerUserId: userId, status: 'active' } });
-    const ownedIds = owned.map((w) => w.id);
-    const all = Array.from(new Set([...ids, ...ownedIds]));
-    if (!all.length) return [];
-    const workspaces = await this.workspaces.findByIds(all);
-    return workspaces.map((workspace) => ({
-      ...workspace,
-      role:
-        workspace.ownerUserId === userId
-          ? 'owner'
-          : memberships.find((m) => m.workspaceId === workspace.id)?.role || 'teacher'
-    }));
+    return listWorkspacesForUser(this.workspaces, memberships, userId);
   }
 
   private async readMembership(
