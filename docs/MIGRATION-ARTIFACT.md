@@ -39,7 +39,8 @@ official TypeORM registry.
 | --- | --- | --- |
 | Artifact builder | `tools/build-migration-artifact.mjs` | Collects the compiled registry, the compiled data source it imports, the dependency closure from the lockfile and the runner; hashes every file; signs the manifest with `RELEASE_PROVENANCE_KEY`. |
 | Host runner | `deploy/cpanel/migration-runner.mjs` | Verifies the artifact, proves the target, checks the backup, takes the lock, applies the pending migrations and writes a signed report. |
-| Build workflow | `.github/workflows/migration-artifact.yml` | Owner-only dispatch on `main`; waits for CI on that commit; builds, verifies, and optionally stages the tree in `<staging>/migrations/<artifactId>/` over FTPS. |
+| Build workflow | `.github/workflows/migration-artifact.yml` | Owner-only dispatch on `main`; waits for CI on that commit; builds, verifies, uploads the tree as the run's `migration-artifact-<artifactId>` download, and optionally stages the same tree in `<staging>/migrations/<artifactId>/` over FTPS. |
+| Download gate | `tools/prepare-migration-download.mjs` | Runs before the upload: refuses a tree with a missing file, a changed byte, no signature or the wrong approval digest, and writes the companion `migration-metadata.json`. |
 | Report verifier | `tools/verify-migration-report.mjs` | Verifies the host report's signature and its commit/artifact/database binding. |
 | Publish gate | `tools/verify-deployed-state.mjs --gate`, `publish.yml` | A migration-bearing release needs a verified report, not only the owner's attestation. |
 
@@ -104,6 +105,13 @@ Actions → **Approved migration artifact** → Run workflow, on `main`:
 The run waits for green CI on that commit, builds, signs, verifies, and prints the **artifact id**
 and the **approval digest**. Copy the digest: it is the approval token for step 5.3 and the
 `migration_artifact_digest` for step 5.5.
+
+The run also publishes a downloadable artifact named `migration-artifact-<artifactId>` (kept 30
+days), whether or not the host staging box was checked. It holds `migration/` — the signed tree
+with `manifest.json` — and `migration-metadata.json` (commit, approval digest, migrations, file
+count and the provenance signature). The upload only happens when the gate in
+`tools/prepare-migration-download.mjs` confirms every signed file is present and unchanged, so a
+green run always leaves a complete, verifiable tree to download.
 
 ### 5.2 Back up and verify (owner, on the host)
 

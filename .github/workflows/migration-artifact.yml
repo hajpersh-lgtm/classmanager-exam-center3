@@ -25,6 +25,8 @@ name: Approved migration artifact
 #
 # What the owner does afterwards (not done here)
 # ----------------------------------------------
+# 0. download the run's `migration-artifact-<artifactId>` (the signed tree plus
+#    `migration-metadata.json`), unless it was already staged on the host;
 # 1. take and verify a production dump (docs/MIGRATION-ARTIFACT.md §4);
 # 2. run one command on the host with the artifact digest printed in this run's
 #    summary as --approval;
@@ -201,6 +203,31 @@ jobs:
             console.log("The host agent refuses this artifact as a release: " + verdict.errors.slice(0, 3).join("; "));
           '
 
+      # Run 51754919457 built and signed the artifact and finished green with no
+      # downloadable artifact at all: nothing handed the tree to
+      # actions/upload-artifact. The artifact is now offered for download, but
+      # only after this gate proves it is the complete, approved tree.
+      - name: Require a complete artifact before it is offered for download
+        run: |
+          set -eu
+          node tools/prepare-migration-download.mjs \
+            --artifact "$RUNNER_TEMP/migration" \
+            --metadata "$RUNNER_TEMP/migration-metadata.json" \
+            --expected-digest "$MANIFEST_DIGEST"
+
+      - name: Upload the signed migration artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # One name per signed tree: the commit and the content digest, so two
+          # runs of the same main commit cannot be confused.
+          name: migration-artifact-${{ env.ARTIFACT_ID }}
+          path: |
+            ${{ runner.temp }}/migration
+            ${{ runner.temp }}/migration-metadata.json
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
+
       - name: Stage the artifact on the host over explicit FTPS
         if: inputs.upload_to_host
         env:
@@ -264,8 +291,12 @@ jobs:
             echo "| approval digest | \`$MANIFEST_DIGEST\` |"
             echo "| migrations | $MIGRATIONS |"
             echo "| files | $FILES |"
+            echo "| download | \`migration-artifact-$ARTIFACT_ID\` (30 days) |"
             echo
             echo "Staged on the host: ${{ inputs.upload_to_host }}"
+            echo
+            echo "The downloaded artifact holds \`migration/\` (the signed tree with \`manifest.json\`) and"
+            echo "\`migration-metadata.json\` (commit, approval digest, migrations and the signature that makes it eligible)."
             echo
             echo "After the backup is taken and verified, run on the host:"
             echo
