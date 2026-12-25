@@ -157,7 +157,7 @@ require_dir() {
 }
 
 require_file public/index.html
-app_asset=$(sed -n 's#.*<script src="/assets/\\(app\\.[a-f0-9]\\{16\\}\\.js\\)"></script>.*#\\1#p' "$APP_ROOT/public/index.html")
+app_asset=$(sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p' "$APP_ROOT/public/index.html")
 if [ -z "$app_asset" ] || [ ! -f "$APP_ROOT/public/assets/$app_asset" ]; then
   missing="$missing public/assets/<fingerprinted app bundle referenced by public/index.html>"
 fi
