@@ -1602,6 +1602,7 @@ test('the packager ships only the runtime tree and describes it exactly', tarTes
 
   const paths = result.manifest.files.map((entry) => entry.path);
   assert.ok(paths.includes('public/index.html'));
+  assert.ok(paths.includes('public/.htaccess'), 'the reviewed Passenger cache policy ships in the signed runtime tree');
   assert.ok(paths.includes('backend/dist/main.js'));
   assert.ok(paths.includes('src/core/grading.js'));
   assert.ok(paths.includes('deploy/cpanel/server.js'));
