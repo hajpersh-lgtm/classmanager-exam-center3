@@ -131,7 +131,7 @@ for (const asset of earlyAssets) {
 // The dashboard and authentication screens use Vazirmatn immediately. Preload
 // the existing local font so discovery does not wait for app.css to download.
 const fontPreload = '<link rel="preload" href="/src/styles/fonts/Vazirmatn-Variable.woff2" as="font" type="font/woff2" crossorigin>';
-if (!fs.existsSync(path.join(outputDir, 'src', 'styles', 'fonts', 'Vazirmatn-Variable.woff2'))) {
+if (!fs.existsSync(path.join(root, 'src', 'styles', 'fonts', 'Vazirmatn-Variable.woff2'))) {
   throw new Error('The primary Vazirmatn font is missing from the public tree.');
 }
 if (!publicHtml.includes('<link rel="stylesheet" href="/src/styles/app.css">')) {
@@ -183,6 +183,6 @@ if (missingStylesheets.length) {
   throw new Error('Stylesheet missing from the public tree: ' + missingStylesheets.join(', '));
 }
 process.stdout.write(
-  'Built public frontend: ' + sources.length + ' modules -> public/assets/app.js (' +
+  'Built public frontend: ' + sources.length + ' modules -> public/assets/' + appAssetName + ' (' +
   bundle.length + ' -> ' + minified.code.length + ' bytes)\n'
 );
