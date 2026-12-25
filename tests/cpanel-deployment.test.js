@@ -70,6 +70,7 @@ test('the cPanel build keeps the runtime files src/core and deploy/csp.js in the
   assert.ok(build.includes('deploy/csp.js'), 'the build must check deploy/csp.js');
   assert.match(build, /backend\/dist\/database\/run-migrations\.js/);
   assert.match(build, /require_file public\/index\.html/);
+  assert.match(build, /require_file public\/\.htaccess/);
   assert.match(build, /app_asset=\$\(sed -n/);
   assert.match(build, /public\/assets\/\$app_asset/);
   assert.doesNotMatch(build, /require_file public\/assets\/app\.js/);
@@ -97,6 +98,7 @@ function makeBuildSandbox() {
   fs.writeFileSync(path.join(project, 'deploy', 'cpanel', 'build.sh'), read('deploy/cpanel/build.sh'));
   fs.chmodSync(path.join(project, 'deploy', 'cpanel', 'build.sh'), 0o755);
   fs.writeFileSync(path.join(project, 'deploy', 'csp.js'), 'module.exports = {};\n');
+  fs.writeFileSync(path.join(project, 'deploy', 'cpanel', 'public-assets.htaccess'), read('deploy/cpanel/public-assets.htaccess'));
   fs.writeFileSync(path.join(project, 'deploy', 'cpanel', 'server.js'), '// stub\n');
   for (const module of ['util', 'scoring', 'schema', 'taxonomy', 'grading', 'game-engine', 'html5-package', 'html5-prompt']) {
     fs.writeFileSync(path.join(project, 'src', 'core', module + '.js'), '// stub\n');
@@ -119,6 +121,7 @@ function makeBuildSandbox() {
       '  app_asset=app.0123456789abcdef.js',
       '  printf "<html><body><script src=\\"/assets/%s\\"></script></body></html>\\n" "$app_asset" > public/index.html',
       '  printf "/* app */" > "public/assets/$app_asset"',
+      '  cp deploy/cpanel/public-assets.htaccess public/.htaccess',
       '  exit 0',
       'fi',
       'if [ "$1" = "$FAKE_NPM_CLI" ]; then',
@@ -192,6 +195,7 @@ test('the cPanel build runs from a foreign cwd with a nodevenv environment expor
   // The stub created them; the real script checks them, so a release that
   // loses src/core or deploy/csp.js cannot pass the build.
   assert.ok(fs.existsSync(path.join(sandbox.project, 'public', 'index.html')));
+  assert.ok(fs.existsSync(path.join(sandbox.project, 'public', '.htaccess')));
   assert.ok(fs.existsSync(path.join(sandbox.project, 'backend', 'dist', 'main.js')));
   assert.equal(fs.existsSync(path.join(sandbox.project, 'node_modules')), false, 'build-only dependencies must not stay');
 });
