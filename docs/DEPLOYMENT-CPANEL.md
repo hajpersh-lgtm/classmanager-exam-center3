@@ -94,15 +94,15 @@ misconfigured `.htaccess` or a disabled application can never expose source file
 ```
 
 `/home/<CPANEL_USER>/public_html` stays empty apart from the `.htaccess` cPanel writes for
-the application. `src/` must be present at runtime:
+the application. `src/` must be present at runtime: `backend/src/shared/engine.ts` loads
+`src/core/{util,scoring,schema,taxonomy,grading,game-engine,html5-package,html5-prompt}.js`
+from `CMEC_REPO_ROOT`. A build that uploads only `backend/dist` fails at boot with
+`Shared exam engine not found`.
+
 The generated `public/.htaccess` applies immutable one-year caching only to
 16-hex-fingerprinted JavaScript and PNG assets. It is separate from the
 CloudLinux/Passenger-managed `.htaccess` at `public_html/exam`; do not replace or
 edit that host-managed file as part of a release.
- `backend/src/shared/engine.ts` loads
-`src/core/{util,scoring,schema,taxonomy,grading,game-engine,html5-package,html5-prompt}.js`
-from `CMEC_REPO_ROOT`. A build that uploads only `backend/dist` fails at boot with
-`Shared exam engine not found`.
 
 ## 4. Build
 
