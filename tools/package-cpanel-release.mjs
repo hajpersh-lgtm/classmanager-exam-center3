@@ -68,7 +68,6 @@ export const RELEASE_PATHS = [
 /** Files the release must contain once the tree is collected. */
 export const REQUIRED_FILES = [
   'public/index.html',
-  'public/assets/app.js',
   'backend/dist/main.js',
   'backend/dist/database/run-migrations.js',
   'deploy/cpanel/server.js',
@@ -204,6 +203,50 @@ export function collectTree(root, treeDir, releasePaths = RELEASE_PATHS) {
   return { files, skipped };
 }
 
+/**
+ * Validates the fingerprinted browser entry points from the built public page.
+ * The bundle name is content-addressed, so the packager must follow the URL
+ * referenced by index.html rather than require the former fixed app.js name.
+ */
+export function productionFrontendProblem(treeDir) {
+  const publicDir = path.join(treeDir, 'public');
+  let html;
+  try {
+    html = fs.readFileSync(path.join(publicDir, 'index.html'), 'utf8');
+  } catch {
+    return 'public/index.html is missing';
+  }
+
+  const appMatch = /<script src="\\/assets\\/(app\\.[a-f0-9]{16}\\.js)"><\\/script>/.exec(html);
+  if (!appMatch) return 'public/index.html does not reference a fingerprinted app bundle';
+  const appPath = path.join(publicDir, 'assets', appMatch[1]);
+  if (!fs.existsSync(appPath) || !fs.statSync(appPath).isFile()) {
+    return 'public/index.html references a missing app bundle: ' + appMatch[1];
+  }
+
+  const recoveryMatch = /<script src="\\/assets\\/(recovery-token\\.[a-f0-9]{16}\\.js)"><\\/script>/.exec(html);
+  if (!recoveryMatch) return 'public/index.html does not reference a fingerprinted early recovery asset';
+  const recoveryPath = path.join(publicDir, 'assets', recoveryMatch[1]);
+  if (!fs.existsSync(recoveryPath) || !fs.statSync(recoveryPath).isFile()) {
+    return 'public/index.html references a missing early recovery asset: ' + recoveryMatch[1];
+  }
+
+  const bundle = fs.readFileSync(appPath, 'utf8');
+  const brandAssets = [...bundle.matchAll(/\\/assets\\/(brand-(?:logo|icon)\\.[a-f0-9]{16}\\.png)/g)]
+    .map((match) => match[1]);
+  const uniqueBrandAssets = [...new Set(brandAssets)];
+  if (uniqueBrandAssets.length !== 2) {
+    return 'the production app bundle does not reference both fingerprinted Xdars brand PNG assets';
+  }
+  for (const filename of uniqueBrandAssets) {
+    const assetPath = path.join(publicDir, 'assets', filename);
+    if (!fs.existsSync(assetPath) || !fs.statSync(assetPath).isFile()) {
+      return 'the production app bundle references a missing brand asset: ' + filename;
+    }
+  }
+  return null;
+}
+
 /** Every regular file under `dir`, as sorted release paths with digests. */
 export function listTree(dir) {
   const entries = [];
@@ -299,6 +342,8 @@ export function packageRelease(options) {
   const paths = new Set(files.map((entry) => entry.path));
   const missing = REQUIRED_FILES.filter((required) => !paths.has(required));
   if (missing.length > 0) throw new Error(`the release tree is incomplete: ${missing.join(', ')}`);
+  const frontendProblem = productionFrontendProblem(treeDir);
+  if (frontendProblem) throw new Error('the release frontend is incomplete: ' + frontendProblem);
 
   const archivePath = createArchive(treeDir, path.join(outDir, ARCHIVE_NAME), tarBin);
   const archiveStat = fs.statSync(archivePath);
