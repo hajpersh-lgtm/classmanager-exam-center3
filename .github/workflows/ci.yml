@@ -392,8 +392,13 @@ jobs:
           echo "API never became ready at $E2E_BASE_URL/health/ready"
           tail -n 200 /tmp/xdars-e2e-api.log
           exit 1
+      # These suites share one throwaway database and change database-wide
+      # state (the append-only audit trigger and auth rate-limit buckets).
+      # Running files concurrently lets one suite observe another's fixture
+      # setup/cleanup; keep the files serial while preserving each suite's own
+      # HTTP-level assertions.
       - name: Run the API-level E2E suite
-        run: node --test --test-timeout=30000 tests/e2e/*.test.js
+        run: node --test --test-concurrency=1 --test-timeout=30000 tests/e2e/*.test.js
       - name: Print the API server log on failure
         if: failure()
         run: tail -n 200 /tmp/xdars-e2e-api.log
