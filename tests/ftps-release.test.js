@@ -1554,6 +1554,13 @@ function buildFakeCheckout() {
   const recoveryAsset = 'recovery-token.fedcba9876543210.js';
   const logoAsset = 'brand-logo.1111111111111111.png';
   const iconAsset = 'brand-icon.2222222222222222.png';
+  // Match the real cPanel build: the public root carries the reviewed
+  // Passenger/LiteSpeed cache policy as a dotfile alongside the assets.
+  writeFile(
+    dir,
+    'public/.htaccess',
+    fs.readFileSync(path.join(root, 'deploy/cpanel/public-assets.htaccess'), 'utf8')
+  );
   writeFile(
     dir,
     'public/index.html',
