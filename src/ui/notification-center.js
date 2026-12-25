@@ -47,8 +47,11 @@
 
   function bell(options) {
     const opts = options || {};
-    const dot = h('span', { class: 'notif-dot', hidden: true });
-    const count = h('span', { class: 'notif-count', hidden: true });
+    // The badge is decoration: its number is part of the button's accessible
+    // name (see setUnread), so a screen reader never reads a bare digit and the
+    // visible label still matches that name.
+    const dot = h('span', { class: 'notif-dot', hidden: true, 'aria-hidden': 'true' });
+    const count = h('span', { class: 'notif-count', hidden: true, 'aria-hidden': 'true' });
     const list = h('div', { class: 'notif-list' }, h('div', { class: 'notif-loading', text: 'در حال بارگذاری…' }));
     const panel = h('div', { class: 'notif-panel', hidden: true, role: 'dialog', 'aria-label': 'اعلان‌ها' });
     const toggle = h(
@@ -75,6 +78,7 @@
       dot.hidden = value === 0;
       count.hidden = value === 0;
       count.textContent = value > 9 ? '۹+' : U.faNum(value);
+      toggle.setAttribute('aria-label', value ? 'اعلان‌ها (' + U.faNum(value) + ' خوانده‌نشده)' : 'اعلان‌ها');
     }
 
     async function refresh() {

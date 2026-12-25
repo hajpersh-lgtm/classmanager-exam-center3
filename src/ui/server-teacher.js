@@ -237,7 +237,10 @@
   async function render(view) {
     state().view = view;
     const host = ctx().app();
-    const body = h('div', { class: 'view' });
+    // The page content is the main landmark: the sidebar (complementary), the
+    // topbar (banner) and the mobile bar (navigation) are the other landmarks,
+    // and nothing outside them belongs to a landmark on its own.
+    const body = h('main', { class: 'view' });
     ctx().setView(host, [
       h('div', { class: 'app-shell' + (isCollapsed() ? ' nav-collapsed' : '') }, sidebar(), h('div', { class: 'main' }, topbar(view), body)),
       mobileNav(),
@@ -411,7 +414,9 @@
         {
           type: 'button',
           class: 'more-btn' + (inPrimary ? '' : ' active'),
-          'aria-label': 'همه بخش‌های برنامه',
+          // The accessible name must contain the visible label ("بیشتر"),
+          // otherwise the two disagree for screen readers and voice control.
+          'aria-label': 'بیشتر — همه بخش‌های برنامه',
           'aria-controls': DRAWER_ID,
           'aria-expanded': 'false',
           'aria-current': inPrimary ? null : 'page',

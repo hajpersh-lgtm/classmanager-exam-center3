@@ -43,9 +43,11 @@
     );
   }
 
+  // h2, not h3: the hero is the page's only h1, so a card title is the next
+  // level. The size stays the shared card-head size (see app.css).
   function cardHead(title, action) {
     return h('div', { class: 'card-head' },
-      h('h3', { text: title }),
+      h('h2', { text: title }),
       action ? D.button(action.label, { variant: 'ghost', small: true, onclick: action.onclick }) : null
     );
   }
@@ -97,7 +99,7 @@
       h('span', { class: 'hero-eyebrow', style: { background: 'rgba(255,255,255,.16)', borderColor: 'rgba(255,255,255,.3)', color: '#fff' } },
         D.icon('reports', 13), 'کار در انتظار شما'),
       h('span', { class: 'focus-count', text: U.faNum(pending.count) }),
-      h('h3', { text: pending.title }),
+      h('h2', { text: pending.title }),
       h('p', { text: pending.text }),
       D.button(pending.action.label, { icon: 'arrowLeft', onclick: pending.action.onclick })
     );
@@ -119,8 +121,10 @@
 
   function modeCard(mode) {
     return h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h3', { text: mode.title }), D.badge(mode.badge.text, mode.badge.tone)),
-      h('div', { class: 'kv' }, mode.rows.map((row) => [h('dt', { text: row[0] }), h('dd', { text: row[1] })])),
+      h('div', { class: 'card-head' }, h('h2', { text: mode.title }), D.badge(mode.badge.text, mode.badge.tone)),
+      // A real definition list: dt/dd are only valid inside <dl>. The grid
+      // layout lives on .kv, which a <dl> keeps unchanged.
+      h('dl', { class: 'kv' }, mode.rows.map((row) => [h('dt', { text: row[0] }), h('dd', { text: row[1] })])),
       mode.notice ? D.notice(mode.notice.text, mode.notice.tone || 'info') : null
     );
   }
