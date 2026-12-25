@@ -102,5 +102,8 @@ test('creator profile — the public page loads its assets from the site root', 
   for (const href of links) assert.ok(href.startsWith('/'), href + ' must be root-absolute');
 
   const build = fs.readFileSync(path.join(root, 'tools', 'build-frontend.mjs'), 'utf8');
-  assert.match(build, /<script src="\/assets\/app\.js"><\/script>/, 'the built page must reference the bundle from the root');
+  assert.ok(
+    build.includes("'<script src=\"/assets/' + appAssetName + '\"></script>"),
+    'the built page must reference its fingerprinted bundle from the site root'
+  );
 });

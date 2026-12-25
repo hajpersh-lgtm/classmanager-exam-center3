@@ -2,7 +2,7 @@
 # Production build for a cPanel / LiteSpeed host (no Docker, no nginx).
 #
 # Produces the tree a Passenger application needs:
-#   public/index.html + public/assets/app.js   the page this process serves
+#   public/index.html + fingerprinted public/assets/*   the page this process serves
 #   backend/dist/main.js                       the compiled NestJS API
 #   backend/node_modules                       production dependencies only
 #
@@ -157,7 +157,10 @@ require_dir() {
 }
 
 require_file public/index.html
-require_file public/assets/app.js
+app_asset=$(sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p' "$APP_ROOT/public/index.html")
+if [ -z "$app_asset" ] || [ ! -f "$APP_ROOT/public/assets/$app_asset" ]; then
+  missing="$missing public/assets/<fingerprinted app bundle referenced by public/index.html>"
+fi
 require_dir public/src/styles
 require_dir public/src/assets
 require_file backend/dist/main.js

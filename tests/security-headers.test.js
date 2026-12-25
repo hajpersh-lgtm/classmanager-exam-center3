@@ -95,6 +95,18 @@ test('the production build never publishes source maps or source modules', () =>
   assert.equal(build.includes('sourceMappingURL'), false);
   // The public page is derived from index.html and loads the single bundle.
   assert.match(build, /publicHtml = html/);
-  assert.match(build, /assets\/app\.js/);
+  assert.ok(build.includes("const appAssetName = 'app.' + fingerprint(minified.code) + '.js';"));
+  assert.ok(build.includes(".replace('</body>', '<script src=\"/assets/' + appAssetName + '\"></script>"));
   assert.match(build, /fs\.cpSync\(path\.join\(root, 'src', 'styles'\)/);
+});
+
+test('the production page never preloads the local font', () => {
+  const build = read('tools/build-frontend.mjs');
+  // Measured on a throttled mobile profile: the preload competed with the
+  // critical stylesheet and the bundle and cost ~500 ms of first paint without
+  // improving LCP, so the page discovers the font from @font-face instead.
+  assert.equal(build.includes('rel="preload"'), false, 'the build must not inject a font preload');
+  assert.equal(build.includes('Vazirmatn-Variable.woff2'), false, 'the build must not name the font file');
+  // The font itself stays published and declared where the page asks for it.
+  assert.match(read('src/styles/app.css'), /@font-face[\s\S]*?Vazirmatn-Variable\.woff2/);
 });

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
 /*
  * Which source modules the published production bundle carries.
  *
@@ -15,6 +16,43 @@
  * back into the bundle, its API names reappear and the build fails instead of
  * publishing a page the audit already refused.
  */
+
+/**
+ * Moves the two official PNG data URIs out of the production JavaScript.
+ *
+ * The standalone HTML build intentionally keeps these data URIs inline. The
+ * served production build writes the same PNG bytes as fingerprinted assets so
+ * the browser does not parse and compile more than 170 KB of base64 text.
+ */
+export function externalizeBrandPngDataUris(code) {
+  const assets = [];
+  const rewritten = String(code).replace(
+    /\b(logo|icon):\s*'(data:image\/png;base64,([A-Za-z0-9+/=]+))'/g,
+    (match, key, dataUri, base64) => {
+      const bytes = Buffer.from(base64, 'base64');
+      if (!bytes.length || bytes.toString('base64') !== base64) {
+        throw new Error('Invalid embedded Xdars brand PNG: ' + key);
+      }
+      const signature = bytes.subarray(0, 8).toString('hex');
+      if (signature !== '89504e470d0a1a0a') {
+        throw new Error('Embedded Xdars brand asset is not a PNG: ' + key);
+      }
+      const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+      const filename = 'brand-' + key + '.' + digest + '.png';
+      assets.push({ key, filename, bytes });
+      return key + ": '/assets/" + filename + "'";
+    }
+  );
+
+  const keys = assets.map((asset) => asset.key).sort();
+  if (assets.length !== 2 || keys[0] !== 'icon' || keys[1] !== 'logo') {
+    throw new Error('Expected exactly the official Xdars logo and icon PNG data URIs.');
+  }
+  if (rewritten.includes('data:image/png;base64,')) {
+    throw new Error('An embedded brand PNG remains in the production source.');
+  }
+  return { code: rewritten, assets };
+}
 
 /** The attribute index.html uses to mark a module as local-preview only. */
 export const LOCAL_PREVIEW_ATTRIBUTE = 'data-local-preview';

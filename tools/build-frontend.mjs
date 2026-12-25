@@ -8,7 +8,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { minify } from 'terser';
-import { assignsLocalPreviewStarter, findLocalPreviewLeaks, selectProductionSources } from './production-bundle.mjs';
+import { createHash } from 'node:crypto';
+import { assignsLocalPreviewStarter, externalizeBrandPngDataUris, findLocalPreviewLeaks, selectProductionSources } from './production-bundle.mjs';
 
 // One resolver for the page base and the CSP: a CMEC_API_BASE whose origin is
 // not listed in CMEC_API_ORIGIN fails the build instead of shipping a page
@@ -17,6 +18,7 @@ const require = createRequire(import.meta.url);
 const { buildApiBaseAttribute } = require('../deploy/csp.js');
 
 const root = process.cwd();
+const fingerprint = (value) => createHash('sha256').update(value).digest('hex').slice(0, 16);
 const htmlPath = path.join(root, 'index.html');
 const html = fs.readFileSync(htmlPath, 'utf8');
 const apiBaseAttribute = buildApiBaseAttribute(process.env);
@@ -41,7 +43,16 @@ fs.mkdirSync(assetDir, { recursive: true });
 const bundle = sources.map((source) => {
   const absolute = path.join(root, source);
   if (!fs.existsSync(absolute)) throw new Error('Missing frontend module: ' + source);
-  const code = fs.readFileSync(absolute, 'utf8');
+  let code = fs.readFileSync(absolute, 'utf8');
+  if (source === '/src/ui/brand.js') {
+    // Keep the offline single-file build self-contained, but move the same
+    // official PNG bytes out of the production JavaScript payload.
+    const externalized = externalizeBrandPngDataUris(code);
+    externalized.assets.forEach((asset) => {
+      fs.writeFileSync(path.join(assetDir, asset.filename), asset.bytes);
+    });
+    code = externalized.code;
+  }
   if (code.includes('</script>')) throw new Error('Unsafe closing script tag in ' + source);
   return '\n/* ' + source.replaceAll('*/', '') + ' */\n' + code;
 }).join('\n;\n');
@@ -59,7 +70,7 @@ const minified = await minify(bundle, {
   format: { comments: false },
   sourceMap: false
 });
-if (!minified.code) throw new Error('Terser produced no output for public/assets/app.js');
+if (!minified.code) throw new Error('Terser produced no output for public frontend bundle');
 // The published asset is checked, not assumed: a marked module that leaked back
 // into the bundle brings its API names with it, and the build refuses to ship.
 const leakedMarkers = findLocalPreviewLeaks(minified.code);
@@ -69,7 +80,11 @@ if (leakedMarkers.length) {
 if (assignsLocalPreviewStarter(minified.code)) {
   throw new Error('The production bundle assigns the local-preview starter');
 }
-fs.writeFileSync(path.join(assetDir, 'app.js'), minified.code, 'utf8');
+if (minified.code.includes('data:image/png;base64,')) {
+  throw new Error('The production JavaScript still embeds a PNG data URI.');
+}
+const appAssetName = 'app.' + fingerprint(minified.code) + '.js';
+fs.writeFileSync(path.join(assetDir, appAssetName), minified.code, 'utf8');
 const earlyAssets = [];
 for (const source of earlySources) {
   const absolute = path.join(root, source);
@@ -83,7 +98,10 @@ for (const source of earlySources) {
     sourceMap: false
   });
   if (!early.code) throw new Error('Terser produced no output for ' + source);
-  const name = path.basename(source);
+  const sourceName = path.basename(source);
+  const extension = path.extname(sourceName);
+  const baseName = path.basename(sourceName, extension);
+  const name = baseName + '.' + fingerprint(early.code) + extension;
   fs.writeFileSync(path.join(assetDir, name), early.code, 'utf8');
   earlyAssets.push({ source, name });
 }
@@ -101,7 +119,7 @@ let publicHtml = html
     String(attributes).includes('data-early-recovery') ? tag : ''
   )
   // Root-absolute so a nested route (/c/<slug>) still resolves the bundle.
-  .replace('</body>', '<script src="/assets/app.js"></script>\n</body>')
+  .replace('</body>', '<script src="/assets/' + appAssetName + '"></script>\n</body>')
   .replace(/<html([^>]*)>/, (tag, attributes) => '<html' + attributes + ' data-runtime="server"' + apiBaseAttribute + '>');
 // The early asset keeps its own tag in <head>, ahead of every other resource.
 for (const asset of earlyAssets) {
@@ -110,6 +128,11 @@ for (const asset of earlyAssets) {
     '<script src="/assets/' + asset.name + '"></script>'
   );
 }
+// The page deliberately carries no font preload: on a throttled mobile profile
+// the preload competed with the critical stylesheet and bundle and cost first
+// paint without improving LCP, so the font is discovered from its @font-face in
+// app.css instead. The missing-stylesheet check below still guarantees the page
+// it links is published.
 // A served page without the flag would silently re-open the client-only
 // workspace, so the build refuses to emit one.
 if (!/data-runtime="server"/.test(publicHtml)) {
@@ -152,6 +175,6 @@ if (missingStylesheets.length) {
   throw new Error('Stylesheet missing from the public tree: ' + missingStylesheets.join(', '));
 }
 process.stdout.write(
-  'Built public frontend: ' + sources.length + ' modules -> public/assets/app.js (' +
+  'Built public frontend: ' + sources.length + ' modules -> public/assets/' + appAssetName + ' (' +
   bundle.length + ' -> ' + minified.code.length + ' bytes)\n'
 );

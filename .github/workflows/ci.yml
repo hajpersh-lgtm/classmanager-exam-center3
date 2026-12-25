@@ -191,8 +191,10 @@ jobs:
         run: |
           set -eu
           test -f public/index.html
-          test -f public/assets/app.js
-          grep -q 'assets/app.js' public/index.html
+          app_asset=$(sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p' public/index.html)
+          test -n "$app_asset"
+          test -f "public/assets/$app_asset"
+          grep -q "assets/$app_asset" public/index.html
           test -f backend/dist/main.js
           test -f backend/dist/database/run-migrations.js
           test -f deploy/csp.js

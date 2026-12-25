@@ -70,7 +70,9 @@ test('the cPanel build keeps the runtime files src/core and deploy/csp.js in the
   assert.ok(build.includes('deploy/csp.js'), 'the build must check deploy/csp.js');
   assert.match(build, /backend\/dist\/database\/run-migrations\.js/);
   assert.match(build, /require_file public\/index\.html/);
-  assert.match(build, /require_file public\/assets\/app\.js/);
+  assert.match(build, /app_asset=\$\(sed -n/);
+  assert.match(build, /public\/assets\/\$app_asset/);
+  assert.doesNotMatch(build, /require_file public\/assets\/app\.js/);
   assert.match(build, /require_file backend\/dist\/main\.js/);
 });
 
@@ -114,8 +116,9 @@ function makeBuildSandbox() {
       'if [ "$1" = "tools/build-frontend.mjs" ]; then',
       '  printf "frontend\\t%s\\n" "$PWD" >> "$log"',
       '  mkdir -p public/assets public/src/styles public/src/assets',
-      '  printf "<html></html>" > public/index.html',
-      '  printf "/* app */" > public/assets/app.js',
+      '  app_asset=app.0123456789abcdef.js',
+      '  printf "<html><body><script src=\\"/assets/%s\\"></script></body></html>\\n" "$app_asset" > public/index.html',
+      '  printf "/* app */" > "public/assets/$app_asset"',
       '  exit 0',
       'fi',
       'if [ "$1" = "$FAKE_NPM_CLI" ]; then',

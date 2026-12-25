@@ -100,6 +100,9 @@ test('static: HSTS is only sent over TLS', () => {
  */
 test('static: the host answers /robots.txt, noindexes pages and refuses a sitemap', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-seo-'));
+  fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'assets', 'app.0123456789abcdef.js'), 'window.__hashedAsset = true;');
+  fs.writeFileSync(path.join(dir, 'assets', 'app.js'), 'window.__legacyAsset = true;');
   fs.writeFileSync(
     path.join(dir, 'index.html'),
     '<!doctype html><html><head><meta name="robots" content="noindex, nofollow"></head><body><div id="app">boot</div></body></html>'
@@ -114,6 +117,17 @@ test('static: the host answers /robots.txt, noindexes pages and refuses a sitema
   });
   const base = 'http://127.0.0.1:' + String(server.address().port);
   try {
+    // Only content-fingerprinted assets are safe to cache across releases.
+    const immutableAsset = await fetch(base + '/assets/app.0123456789abcdef.js');
+    assert.equal(immutableAsset.status, 200);
+    assert.equal(
+      immutableAsset.headers.get('cache-control'),
+      'public, max-age=31536000, immutable'
+    );
+    const legacyAsset = await fetch(base + '/assets/app.js');
+    assert.equal(legacyAsset.status, 200);
+    assert.doesNotMatch(legacyAsset.headers.get('cache-control') || '', /immutable/);
+
     // The rules file: plain text, the closed rules, not the page.
     const robots = await fetch(base + '/robots.txt');
     assert.equal(robots.status, 200);

@@ -537,10 +537,26 @@
   // --------------------------------------------------------------- overview
 
   async function renderOverview(body) {
-    const dashboard = await client().get(wsPath('/dashboard'));
     const workspace = state().workspace || {};
     const session = state().session || {};
     const teacherName = (session.user && session.user.name) || workspace.teacherName || '';
+    const greeting = teacherName ? teacherName + ' عزیز، خوش آمدید' : 'به فضای کاری خود خوش آمدید';
+    const primary = { label: 'آزمون جدید', icon: 'plus', onclick: () => openExamForm(null, []) };
+    const secondary = { label: 'تخصیص آزمون', icon: 'assignment', onclick: () => refresh('assignments') };
+
+    // Paint the real, personalized LCP heading before waiting for dashboard
+    // metrics. The data-backed cards replace this temporary hero after the
+    // dashboard endpoint responds; auth and workspace data are already known.
+    ctx().setView(body, []);
+    body.appendChild(CM.dashboardView.renderHero({
+      eyebrow: 'نمای کلی فضای کاری',
+      greeting: greeting,
+      meta: workspace.name || 'در حال بارگذاری اطلاعات فضای کاری…',
+      primary: primary,
+      secondary: secondary
+    }));
+
+    const dashboard = await client().get(wsPath('/dashboard'));
     const counts = dashboard.counts;
     const countsLine = [
       U.faNum(counts.classes) + ' کلاس',
@@ -550,10 +566,10 @@
     ].join(' · ');
     const model = {
       eyebrow: 'نمای کلی فضای کاری',
-      greeting: teacherName ? teacherName + ' عزیز، خوش آمدید' : 'به فضای کاری خود خوش آمدید',
+      greeting: greeting,
       meta: (workspace.name ? workspace.name + ' — ' : '') + countsLine,
-      primary: { label: 'آزمون جدید', icon: 'plus', onclick: () => openExamForm(null, []) },
-      secondary: { label: 'تخصیص آزمون', icon: 'assignment', onclick: () => refresh('assignments') },
+      primary: primary,
+      secondary: secondary,
       stats: [
         { label: 'کلاس‌ها', value: U.faNum(counts.classes), hint: '', icon: 'school', tone: 'blue' },
         { label: 'دانش‌آموزان', value: U.faNum(counts.students), hint: '', icon: 'users', tone: 'green' },

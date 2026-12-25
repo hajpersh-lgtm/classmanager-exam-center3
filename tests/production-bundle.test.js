@@ -96,6 +96,30 @@ test('index.html marks the local workspace and its browser-local data layer', ()
 
 // ------------------------------------------------------ the published asset
 
+test('production brand PNG data URIs become byte-identical fingerprinted assets', async () => {
+  const { externalizeBrandPngDataUris } = await loadBundleTools();
+  const source = read('src/ui/brand.js');
+  const result = externalizeBrandPngDataUris(source);
+
+  assert.deepEqual(result.assets.map((asset) => asset.key).sort(), ['icon', 'logo']);
+  assert.equal(result.code.includes('data:image/png;base64,'), false);
+  for (const asset of result.assets) {
+    const marker = asset.key + ": 'data:image/png;base64,";
+    const start = source.indexOf(marker);
+    assert.notEqual(start, -1, 'the source still contains the original ' + asset.key + ' data URI');
+    const base64Start = start + marker.length;
+    const end = source.indexOf("'", base64Start);
+    const originalBase64 = source.slice(base64Start, end);
+    assert.equal(asset.bytes.toString('base64'), originalBase64, 'the emitted PNG bytes are unchanged');
+    assert.equal(asset.bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.ok(asset.filename.startsWith('brand-' + asset.key + '.'));
+    assert.ok(asset.filename.endsWith('.png'));
+    const fingerprint = asset.filename.slice(('brand-' + asset.key + '.').length, -4);
+    assert.match(fingerprint, /^[a-f0-9]{16}$/);
+    assert.ok(result.code.includes("'/assets/" + asset.filename + "'"));
+  }
+});
+
 test('the published bundle carries no local-workspace API', async () => {
   const { selectProductionSources, findLocalPreviewLeaks, LOCAL_PREVIEW_MARKERS } = await loadBundleTools();
   const { selected, excluded } = selectProductionSources(html);
