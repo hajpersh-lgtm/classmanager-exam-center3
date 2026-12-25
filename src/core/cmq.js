@@ -478,6 +478,106 @@
   }
 
   /**
+   * A stable hash so a package's option layout is identical every time it is
+   * read — no Math.random, so re-opening the same package never moves the key.
+   */
+  function stableHash(text) {
+    let hash = 2166136261;
+    const str = String(text == null ? '' : text);
+    for (let i = 0; i < str.length; i += 1) {
+      hash ^= str.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return hash >>> 0;
+  }
+
+  /**
+   * Spreads the correct option across every position. A model tends to put the
+   * key first; the package must not. Option texts and their relation to the
+   * answer are untouched — only the position changes, and `correct` is remapped
+   * to the new position, so the stored key still points at the right option.
+   *
+   * Targets are handed out from a scrambled question order and always pick the
+   * least-used position, so across the set every position is used equally often
+   * (differing by at most one) while the sequence stays unpredictable.
+   */
+  function balanceOptionPositions(drafts) {
+    const rows = [];
+    (drafts || []).forEach((draft) => {
+      if (!draft || draft.type !== 'mcq') return;
+      const options = Array.isArray(draft.options) ? draft.options : [];
+      if (options.length < 2) return;
+      if (!Number.isInteger(draft.correct) || draft.correct < 0 || draft.correct >= options.length) return;
+      rows.push(draft);
+    });
+    if (rows.length < 2) return;
+    const order = rows
+      .map((draft, index) => ({ draft: draft, key: stableHash(draft.text + '|' + draft.cmqId), index: index }))
+      .sort((a, b) => (a.key - b.key) || (a.index - b.index));
+    const used = new Map();
+    order.forEach((entry) => {
+      const draft = entry.draft;
+      const count = draft.options.length;
+      let target = 0;
+      let best = Infinity;
+      for (let pos = 0; pos < count; pos += 1) {
+        const seen = used.get(pos) || 0;
+        if (seen < best) {
+          best = seen;
+          target = pos;
+        }
+      }
+      used.set(target, (used.get(target) || 0) + 1);
+      if (target === draft.correct) return;
+      const next = draft.options.slice();
+      const moved = next.splice(draft.correct, 1)[0];
+      next.splice(target, 0, moved);
+      draft.options = next;
+      draft.correct = target;
+    });
+  }
+
+  /**
+   * Review flags (never rejections) for a distractor that repeats the stem, or
+   * options so close to each other that the key blurs. They mark the question
+   * for the teacher instead of refusing the whole package.
+   */
+  function optionQualityWarnings(type, stem, options, correct) {
+    const rows = [];
+    const texts = Array.isArray(options) ? options : [];
+    const keySet = new Set(type === 'multi'
+      ? (Array.isArray(correct && correct.correctIndexes) ? correct.correctIndexes : [])
+      : (Number.isInteger(correct && correct.correct) ? [correct.correct] : []));
+    const stemNorm = U.normalizeAnswer(stem || '');
+    if (stemNorm) {
+      texts.forEach((text, index) => {
+        const norm = U.normalizeAnswer(text || '');
+        if (!norm || keySet.has(index)) return;
+        if (norm === stemNorm) {
+          rows.push(issue('OPTION_REPEATS_STEM', 'گزینهٔ «' + U.safeText(text, 60) + '» همان متن صورت سؤال است؛ آن را بازنویسی کنید.', 'warn'));
+        } else if (norm.length >= 4 && stemNorm.indexOf(norm) >= 0) {
+          rows.push(issue('OPTION_REPEATS_STEM', 'گزینهٔ «' + U.safeText(text, 60) + '» عبارتی از صورت سؤال را تکرار می‌کند و پاسخ را لو می‌دهد.', 'warn'));
+        }
+      });
+    }
+    // Two options where one contains the other are not a real choice.
+    for (let i = 0; i < texts.length; i += 1) {
+      const a = U.normalizeAnswer(texts[i] || '');
+      if (!a || a.length < 4) continue;
+      for (let j = 0; j < texts.length; j += 1) {
+        if (i === j) continue;
+        const b = U.normalizeAnswer(texts[j] || '');
+        if (!b || b.length < 4) continue;
+        if (a !== b && b.indexOf(a) >= 0) {
+          rows.push(issue('OPTION_TOO_SIMILAR', 'گزینه‌های «' + U.safeText(texts[i], 40) + '» و «' + U.safeText(texts[j], 40) + '» بیش از حد به هم نزدیک‌اند.', 'warn'));
+          return rows;
+        }
+      }
+    }
+    return rows;
+  }
+
+  /**
    * Resolves a CMQ answer value to the shape this application grades:
    * {correct} for mcq/tf, {acceptedAnswers} for short/fill.
    */
@@ -672,6 +772,64 @@
     };
   }
 
+  /**
+   * A note the extractor writes about its own work — how it converted a
+   * question, where it took the answer from, what the source did not say — is
+   * review material, not feedback for the student. The auto-grade prompt asks
+   * the model to describe its conversion "in explanation", so the note arrives
+   * in the explanation field and used to travel all the way into the released
+   * result. It is separated once, here, where the draft is built.
+   *
+   * The markers are deliberately narrow: each one is about the question or the
+   * source document itself, never about the subject the question teaches
+   * («انرژی پتانسیل به جنبشی تبدیل شده است» is an explanation, not a note).
+   */
+  const INTERNAL_NOTE_PATTERNS = [
+    /روش تبدیل/,
+    /(?:سؤال|پرسش|صورت سؤال|متن سؤال)[^.؟!\n]{0,60}?تبدیل\s*(?:شده|شد)(?:\s*(?:است|بود))?/,
+    /عیناً از\s*(?:متن|جدول|سند|فایل|پاسخنامه)/,
+    /^\s*این سؤال از\s*(?:متن|جدول|سند)/,
+    /(?:متن|صورت) سؤال[^.؟!\n]{0,40}?(?:بازنویسی|تغییر)\s*شد/
+  ];
+
+  function isInternalExtractionNote(value) {
+    const text = String(value == null ? '' : value).trim();
+    if (!text) return false;
+    return INTERNAL_NOTE_PATTERNS.some((pattern) => pattern.test(text));
+  }
+
+  /**
+   * Splits an extractor-supplied explanation into the part a student may read
+   * and the extraction note that stays with the review (`qcNote`). The result
+   * says where the explanation came from, so nothing downstream has to guess
+   * again: `extraction_note` is never released, `source` and `author` are.
+   */
+  function splitExtractedExplanation(value) {
+    const text = U.safeText(value == null ? '' : value, LIMITS.maxQuestionText);
+    if (!text) return { explanation: '', qcNote: '', explanationSource: '' };
+    if (isInternalExtractionNote(text)) {
+      return { explanation: '', qcNote: text, explanationSource: 'extraction_note' };
+    }
+    return { explanation: text, qcNote: '', explanationSource: 'source' };
+  }
+
+  /**
+   * The explanation a student's result may show.
+   *
+   * The stored `explanationSource` decides for a question drafted under this
+   * rule, and the same narrow markers decide for a question stored before it
+   * (those rows carry no flag). A question whose explanation is an extraction
+   * note releases nothing.
+   */
+  function releaseableExplanation(question) {
+    const q = question || {};
+    const text = String(q.explanation == null ? '' : q.explanation).trim();
+    if (!text) return '';
+    if (q.explanationSource === 'extraction_note') return '';
+    if (isInternalExtractionNote(text)) return '';
+    return text;
+  }
+
   function normalizeQuestion(raw, index, ctx) {
     const warnings = [];
     const invalid = [];
@@ -728,6 +886,11 @@
     warnings.forEach((w) => {
       if (w.severity === 'error') invalid.push(w);
     });
+    // A shallow question whose distractors repeat the stem or each other is
+    // kept for the teacher but flagged, not silently approved.
+    if (needsOptions) {
+      optionQualityWarnings(appType, text, options, normalized).forEach((w) => warnings.push(w));
+    }
 
     // The package's score is kept exactly as stated: no rounding, no fallback.
     // A missing score and an unusable one stay distinct, because the teacher
@@ -848,6 +1011,11 @@
       .filter(Boolean)
       .slice(0, 20);
 
+    // The package's explanation is separated once, before it can reach the
+    // student: an extraction note stays with the review, an explanation of the
+    // subject travels as the question's explanation.
+    const extractedExplanation = splitExtractedExplanation(q.explanation || q.rubric || '');
+
     const draft = {
       id: null,
       cmqId: cmqId,
@@ -880,7 +1048,11 @@
       lesson: lessonRange.lesson,
       lessonTo: lessonRange.lessonTo,
       difficulty: difficulty,
-      explanation: U.safeText(q.explanation || q.rubric || '', LIMITS.maxQuestionText),
+      explanation: extractedExplanation.explanation,
+      // An extraction note is review material: it stays in the review and the
+      // student's result never receives it (see releaseableExplanation).
+      qcNote: extractedExplanation.qcNote,
+      explanationSource: extractedExplanation.explanationSource,
       page: toNumber(q.page != null ? q.page : q.sourcePage),
       formulas: formulas,
       assets: assetPaths,
@@ -2145,6 +2317,10 @@
       const draft = normalizeQuestion(raw, index, ctx);
       if (draft) drafts.push(draft);
     });
+    // The key must not sit in the same slot on every question. This runs after
+    // every question is read and before the structural checks, so the stored
+    // key and the option that is displayed always agree.
+    balanceOptionPositions(drafts);
 
     if (manifest.questionCount != null && manifest.questionCount !== drafts.length) {
       warnings.push(issue('COUNT_MISMATCH', 'تعداد سؤال اعلام‌شده در manifest با محتوای بسته یکسان نیست.', 'warn'));
@@ -2500,6 +2676,10 @@
       lessonTo: lessonRange.lessonTo,
       difficulty: CM.schema.DIFFICULTIES.indexOf(data.difficulty) >= 0 ? data.difficulty : '',
       explanation: U.safeText(data.explanation || '', LIMITS.maxQuestionText),
+      // A question the teacher writes carries their own explanation, which is
+      // educational feedback the student's result may show.
+      qcNote: '',
+      explanationSource: data.explanation ? 'author' : '',
       page: null,
       formulas: CM.schema.normalizeFormulas(data.formulas),
       assets: [],
@@ -2631,7 +2811,12 @@
       next.lessonTo = lessonRange.lessonTo;
     }
     if (p.difficulty != null && CM.schema.DIFFICULTIES.indexOf(p.difficulty) >= 0) next.difficulty = p.difficulty;
-    if (p.explanation != null) next.explanation = U.safeText(p.explanation, LIMITS.maxQuestionText);
+    if (p.explanation != null) {
+      next.explanation = U.safeText(p.explanation, LIMITS.maxQuestionText);
+      // The wording is the teacher's own now, so it is educational feedback; an
+      // emptied field releases nothing. The extraction note stays in `qcNote`.
+      next.explanationSource = next.explanation ? 'author' : '';
+    }
     // The teacher can correct the page the package claimed: a location the
     // source can not have is what makes a question look out-of-source.
     if (Object.prototype.hasOwnProperty.call(p, 'page')) {
@@ -2788,6 +2973,11 @@
     createDraftQuestion,
     applyDraftPatch,
     toServerPayload,
+    // An extractor's own note never reaches a student: the draft keeps it in
+    // `qcNote`, and only a real explanation is released.
+    isInternalExtractionNote,
+    splitExtractedExplanation,
+    releaseableExplanation,
     normalizeConfidence,
     summarize,
     scoreSummary,

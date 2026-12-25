@@ -267,7 +267,8 @@ test('CMQ questions can only join an exam on a teacher’s signed approval', asy
       ctx,
       'POST',
       `/workspaces/${actor.workspaceId}/exams`,
-      { title, questions: questionIds.map((questionId) => ({ questionId, points: 2 })) },
+      // The publish gate requires the whole exam to add up to exactly 20 points.
+      { title, questions: questionIds.map((questionId) => ({ questionId, points: 20 })) },
       actor.token
     );
   }
@@ -422,8 +423,8 @@ test('CMQ questions can only join an exam on a teacher’s signed approval', asy
     const snapshot = published.body.snapshot;
     assert.equal(snapshot.questions.length, 1);
     assert.equal(snapshot.questions[0].text, 'نیروی وارد بر جسم برابر است با');
-    assert.equal(Number(snapshot.totalScore), 2, 'the points stated on the exam are kept exactly');
-    assert.equal(Number(snapshot.questions[0].points), 2);
+    assert.equal(Number(snapshot.totalScore), 20, 'the points stated on the exam are kept exactly');
+    assert.equal(Number(snapshot.questions[0].points), 20);
   });
 
   await t.test('an archive that commits while an exam is being created can not slip through', async () => {
@@ -694,7 +695,7 @@ test('CMQ questions can only join an exam on a teacher’s signed approval', asy
       ctx,
       'PATCH',
       `/exams/${received.body.examId}`,
-      { questions: original.concat([{ questionId, points: 2 }]) },
+      { questions: original.concat([{ questionId, points: 20 }]) },
       receiver.token
     );
     assert.equal(refused.status, 422, JSON.stringify(refused.body));

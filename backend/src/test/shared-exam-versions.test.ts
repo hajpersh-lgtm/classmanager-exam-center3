@@ -178,9 +178,11 @@ test('shared exam versioning — immutable versions, notices, approved replaceme
       `/exams/${sourceExamId}`,
       {
         title: 'آزمون ریاضی پایه ششم — ویرایش دوم',
+        // Version 2 has to total exactly 20 points: the receiver's copy of it
+        // is published to their own students through the publish gate.
         questions: [
           { questionId: firstQuestion.id, points: 4 },
-          { questionId: question2.id, points: 2 }
+          { questionId: question2.id, points: 16 }
         ]
       },
       designer.token

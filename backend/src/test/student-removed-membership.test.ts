@@ -162,11 +162,13 @@ test('removed membership — a deleted workspace membership closes exactly that 
   const classA = await createClass(teacherA, 'کلاس الف');
   const classB = await createClass(teacherB, 'کلاس ب');
 
+  // Publishing needs a 20-point score table in whole quarters, so each
+  // single-question exam carries the whole exam mark on its question.
   const examA = await publishExam(teacherA, 'آزمون فضای الف', 30, [
-    { questionId: await createQuestion(teacherA, 'حاصل ۲ + ۲ چند است؟', ['۳', '۴', '۵'], 1, 2), points: 2 }
+    { questionId: await createQuestion(teacherA, 'حاصل ۲ + ۲ چند است؟', ['۳', '۴', '۵'], 1, 2), points: 20 }
   ]);
   const examB = await publishExam(teacherB, 'آزمون فضای ب', 30, [
-    { questionId: await createQuestion(teacherB, 'حاصل ۳ + ۳ چند است؟', ['۵', '۶', '۷'], 1, 2), points: 2 }
+    { questionId: await createQuestion(teacherB, 'حاصل ۳ + ۳ چند است؟', ['۵', '۶', '۷'], 1, 2), points: 20 }
   ]);
   const assignmentA = await assignExam(teacherA, examA, classA);
   const assignmentB = await assignExam(teacherB, examB, classB);

@@ -987,7 +987,11 @@
             h('div', null, h('small', { text: 'تصحیح دستی' }), h('b', { text: U.faNum(manualCount) })),
             h('div', null, h('small', { text: 'زمان' }), h('b', { text: draft.duration ? U.faNum(draft.duration) + ' دقیقه' : 'آزاد' }))
           ),
-          h('div', { class: 'small muted', style: { textAlign: 'center' }, text: draft.questions.length ? 'نمره کل با مجموع بارم‌ها هم‌خوان است.' : 'برای انتشار، حداقل یک سؤال لازم است.' })
+          h('div', { class: 'small muted', style: { textAlign: 'center' }, text: !draft.questions.length
+            ? 'برای انتشار، حداقل یک سؤال لازم است.'
+            : Math.abs(total - CM.scoring.DEFAULT_TOTAL) < 1e-9
+              ? 'نمره کل آزمون دقیقاً ' + U.faNum(CM.scoring.DEFAULT_TOTAL) + ' نمره است.'
+              : 'مجموع بارم ' + U.faNum(total) + ' است؛ برای انتشار باید دقیقاً ' + U.faNum(CM.scoring.DEFAULT_TOTAL) + ' نمره باشد و پیش از ذخیره پیشنهاد توزیع نمایش داده می‌شود.' })
         ));
       }
 
@@ -1008,6 +1012,36 @@
 
       function save(statusOverride) {
         errorHost.textContent = '';
+        // Every exam is worth exactly 20 points. A table that does not add up is
+        // rescaled in proportion — shown to the teacher as a proposal they can
+        // edit — never saved silently and never applied to a published exam.
+        const goal = CM.scoring.DEFAULT_TOTAL;
+        const total = U.roundTo(U.sum(draft.questions, (q) => Number(q.points) || 0), 2);
+        if (draft.questions.length && Math.abs(total - goal) > 1e-9) {
+          const stored = draft.examId ? CM.Service.getExam(draft.examId) : null;
+          const alreadyPublished = !!(stored && stored.status === 'published');
+          if (alreadyPublished) {
+            errorHost.appendChild(D.notice('این آزمون منتشر شده و بارم‌های آن به‌طور خودکار تغییر نمی‌کند؛ مجموع بارم باید دقیقاً ' + U.faNum(goal) + ' باشد (اکنون ' + U.faNum(total) + ').', 'error'));
+            errorHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+          }
+          const plan = CM.scoring.allocateTotal(draft.questions, goal);
+          if (!plan.ok) {
+            errorHost.appendChild(D.notice(plan.message || 'توزیع بارم برای رسیدن به ' + U.faNum(goal) + ' نمره ممکن نشد.', 'error'));
+            errorHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return;
+          }
+          draft.questions = plan.items;
+          persistDraft(draft);
+          renderQuestions();
+          const lines = plan.changes.slice(0, 6).map((change) =>
+            'سؤال ' + U.faNum(change.index + 1) + ': ' + U.faNum(change.from) + ' ← ' + U.faNum(change.to)
+          );
+          const more = plan.changes.length > lines.length ? ' و ' + U.faNum(plan.changes.length - lines.length) + ' تغییر دیگر' : '';
+          errorHost.appendChild(D.notice('مجموع بارم ' + U.faNum(total) + ' بود؛ برای رسیدن به ' + U.faNum(goal) + ' نمره این بارم‌ها پیشنهاد می‌شود: ' + lines.join(' · ') + more + '. بارم‌ها را بررسی یا ویرایش کنید و دوباره ذخیره/انتشار بزنید.', 'warn'));
+          errorHost.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
         const payload = {
           title: draft.title,
           subject: draft.subject,
@@ -1121,6 +1155,11 @@
                   }
                 })
               : D.iconButton('publish', 'انتشار آزمون', () => {
+                  const total = CM.scoring.totalOf(exam.questions || []);
+                  if (Math.abs(total - CM.scoring.DEFAULT_TOTAL) > 1e-9) {
+                    D.toast('مجموع بارم آزمون ' + U.faNum(total) + ' است؛ برای انتشار باید دقیقاً ' + U.faNum(CM.scoring.DEFAULT_TOTAL) + ' نمره باشد. آزمون را در آزمون‌ساز ویرایش کنید.', 'error');
+                    return;
+                  }
                   try {
                     CM.Service.setExamStatus(exam.id, 'published');
                     D.toast('آزمون منتشر شد.');

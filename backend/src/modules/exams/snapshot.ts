@@ -4,6 +4,12 @@ import { Exam, ExamQuestion, Question } from '../../database/entities';
 export interface SnapshotQuestion {
   id: string;
   order: number;
+  /**
+   * The question's position in the published snapshot. A shuffled attempt
+   * renumbers `order` for the student; this keeps the original position so the
+   * teacher always reviews the exam in the order it was written.
+   */
+  sourceOrder?: number;
   type: string;
   text: string;
   points: number;
@@ -311,6 +317,9 @@ export function orderedForAttempt(snapshot: ExamSnapshot, seedKey: string): Exam
   if (!attemptControls(snapshot.settings).shuffleQuestions) return snapshot;
   const questions = (snapshot.questions || []).slice();
   if (questions.length < 2) return snapshot;
+  // Each question's position in the published snapshot, captured before the
+  // shuffle so the teacher-facing order survives the renumbering below.
+  const sourceOrder = new Map(questions.map((question, index) => [question, index]));
   // Fisher–Yates over a seeded LCG: deterministic for one key, different across
   // keys, and no dependence on Math.random (which would differ per process).
   let seed = 0;
@@ -325,6 +334,13 @@ export function orderedForAttempt(snapshot: ExamSnapshot, seedKey: string): Exam
   }
   return {
     ...snapshot,
-    questions: questions.map((question, index) => ({ ...question, order: index }))
+    questions: questions.map((question, index) => ({
+      ...question,
+      // `order` is what the student sees (the shuffled position); `sourceOrder`
+      // is the position the question had in the published exam, which the
+      // teacher's grading sheet and answer review sort by.
+      sourceOrder: question.sourceOrder != null ? question.sourceOrder : (sourceOrder.get(question) ?? index),
+      order: index
+    }))
   };
 }

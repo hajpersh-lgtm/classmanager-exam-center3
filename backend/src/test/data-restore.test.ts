@@ -174,10 +174,12 @@ test('workspace restore — student answers survive export and import', async (t
 
   // ------------------------------------------------------------ the fixture
 
+  // Publishing needs a score table of exactly 20 points in whole quarters, so
+  // the three questions are marked 6 + 6 + 8.
   const owner = await scenario('owner', [
-    { type: 'mcq', text: '۲ + ۲ = ?', options: ['۳', '۴'], correct: 1, points: 2 },
-    { type: 'multi', text: 'کدام گزینه‌ها زوج‌اند؟', options: ['۲', '۳', '۴'], correctIndexes: [0, 2], points: 2 },
-    { type: 'essay', text: 'انرژی جنبشی را توضیح دهید.', points: 3 }
+    { type: 'mcq', text: '۲ + ۲ = ?', options: ['۳', '۴'], correct: 1, points: 6 },
+    { type: 'multi', text: 'کدام گزینه‌ها زوج‌اند؟', options: ['۲', '۳', '۴'], correctIndexes: [0, 2], points: 6 },
+    { type: 'essay', text: 'انرژی جنبشی را توضیح دهید.', points: 8 }
   ]);
   const [mcq, multi, essay] = owner.questions;
   const essayText = 'انرژی جنبشی به جرم و مربع سرعت بستگی دارد.';
@@ -187,9 +189,9 @@ test('workspace restore — student answers survive export and import', async (t
   await saveAnswer(owner.studentToken, owner.attemptId, essay.id, essayText);
   const submitted = await api(ctx, 'POST', `/student/attempts/${owner.attemptId}/submit`, {}, owner.studentToken);
   assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
-  const graded = await api(ctx, 'PATCH', `/submissions/${owner.attemptId}/grade`, { scores: { '2': 3 } }, owner.teacher.token);
+  const graded = await api(ctx, 'PATCH', `/submissions/${owner.attemptId}/grade`, { scores: { '2': 8 } }, owner.teacher.token);
   assert.equal(graded.status, 200, JSON.stringify(graded.body));
-  assert.equal(graded.body.score, 7);
+  assert.equal(graded.body.score, 20);
   assert.equal((await api(ctx, 'POST', `/submissions/${owner.attemptId}/finalize`, {}, owner.teacher.token)).status, 201);
 
   // A second, still-running attempt proves the resume path too.
@@ -197,7 +199,7 @@ test('workspace restore — student answers survive export and import', async (t
     ctx,
     'POST',
     `/workspaces/${owner.teacher.workspaceId}/exams`,
-    { title: 'live exam', durationMinutes: 30, questions: [{ questionId: mcq.id, points: 2 }] },
+    { title: 'live exam', durationMinutes: 30, questions: [{ questionId: mcq.id, points: 20 }] },
     owner.teacher.token
   );
   assert.equal(liveExam.status, 201, JSON.stringify(liveExam.body));
@@ -216,7 +218,7 @@ test('workspace restore — student answers survive export and import', async (t
   await saveAnswer(owner.studentToken, liveAttemptId, mcq.id, 1);
 
   // A second workspace, so a crafted file can be checked against a foreign sheet.
-  const stranger = await scenario('stranger', [{ type: 'mcq', text: '۱ + ۱ = ?', options: ['۱', '۲'], correct: 1, points: 2 }]);
+  const stranger = await scenario('stranger', [{ type: 'mcq', text: '۱ + ۱ = ?', options: ['۱', '۲'], correct: 1, points: 20 }]);
   const strangerQuestion = stranger.questions[0];
   await saveAnswer(stranger.studentToken, stranger.attemptId, strangerQuestion.id, 0);
 
@@ -266,7 +268,7 @@ test('workspace restore — student answers survive export and import', async (t
   await t.test('the grading view and the grading pipeline see the restored answers', async () => {
     const sheet = await api(ctx, 'GET', `/submissions/${owner.attemptId}`, undefined, owner.teacher.token);
     assert.equal(sheet.status, 200);
-    assert.equal(sheet.body.score, 7, 'the restored score is untouched');
+    assert.equal(sheet.body.score, 20, 'the restored score is untouched');
     assert.equal(sheet.body.gradingStatus, 'finalized');
     assert.equal(sheet.body.status, 'graded', 'the attempt status is untouched');
     const byQuestion = new Map<string, any>(sheet.body.questions.map((row: any) => [row.questionId, row]));
@@ -281,7 +283,7 @@ test('workspace restore — student answers survive export and import', async (t
     const submitted = await api(ctx, 'POST', `/student/attempts/${liveAttemptId}/submit`, {}, owner.studentToken);
     assert.equal(submitted.status, 201, JSON.stringify(submitted.body));
     const liveSheet = await api(ctx, 'GET', `/submissions/${liveAttemptId}`, undefined, owner.teacher.token);
-    assert.equal(liveSheet.body.score, 2, 'the restored answer was graded as correct');
+    assert.equal(liveSheet.body.score, 20, 'the restored answer was graded as correct');
     assert.equal(liveSheet.body.questions[0].answer, 1);
     assert.equal(liveSheet.body.questions[0].answerText, '۴');
   });

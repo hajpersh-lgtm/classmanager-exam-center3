@@ -111,8 +111,11 @@ export class AttemptsService {
         examId: exam.id,
         examTitle: exam.title,
         type: exam.type,
-        duration: exam.durationMinutes,
+        // The assignment's own duration wins; NULL follows the exam.
+        duration: row.durationMinutes ?? exam.durationMinutes,
+        startsAt: row.startsAt,
         dueAt: row.dueAt,
+        notStarted: !!(row.startsAt && row.startsAt.getTime() > now.getTime()),
         closed: !!(row.dueAt && row.dueAt.getTime() <= now.getTime()),
         attemptId: attempt?.id || null,
         attemptStatus: attempt?.status || null,
@@ -120,7 +123,10 @@ export class AttemptsService {
         gradingStatus: submission?.status || null,
         // The student may only see a score once the teacher released it.
         released: !!released,
-        canStart: !attempt && !(row.dueAt && row.dueAt.getTime() <= now.getTime()),
+        canStart:
+          !attempt &&
+          !(row.dueAt && row.dueAt.getTime() <= now.getTime()) &&
+          !(row.startsAt && row.startsAt.getTime() > now.getTime()),
         canResume: !!attempt && attempt.status === 'in_progress'
       });
     }
@@ -149,20 +155,41 @@ export class AttemptsService {
     // A snapshot published before the right column had its own id is re-keyed
     // for this attempt, so the answer key never travels to the student.
     const published = ensureSnapshotRightIds(exam.publishedSnapshot as unknown as ExamSnapshot);
+    // The assignment may override the exam's navigation rules. The effective
+    // controls are resolved once, here, and written onto the attempt's own
+    // frozen snapshot, so every later read (the sheet, the server's
+    // "no going back" rule, the student's explanation) sees the same rules the
+    // student sat with — and an older attempt keeps the exam's.
+    const assignmentSettings = (assignment.settings || {}) as Record<string, unknown>;
+    const effectiveSettings: Record<string, unknown> = Object.assign({}, published.settings || {});
+    if (assignmentSettings.shuffleQuestions !== undefined) {
+      effectiveSettings.shuffleQuestions = assignmentSettings.shuffleQuestions === true;
+    }
+    if (assignmentSettings.allowPreviousQuestion !== undefined) {
+      effectiveSettings.allowPreviousQuestion = assignmentSettings.allowPreviousQuestion !== false;
+    }
     // The attempt's own frozen order. An exam that shuffles its questions is
-    // shuffled once, here, and the order is stored on the attempt — never
+    // shuffled once, here, and the order is stored on that attempt — never
     // recomputed when the sheet is rendered, so a reload, a resumed attempt and
     // the teacher's answer sheet all see exactly the order the student sat.
-    const snapshot = orderedForAttempt(published, assignmentId + '|' + student.id);
+    const snapshot = orderedForAttempt(
+      Object.assign({}, published, { settings: effectiveSettings }) as ExamSnapshot,
+      assignmentId + '|' + student.id
+    );
 
     const existing = await this.attempts.findOne({ where: { assignmentId, studentId: student.id } });
     if (existing) return this.answerForExistingAttempt(existing);
 
     const now = new Date();
+    if (assignment.startsAt && now.getTime() < assignment.startsAt.getTime()) {
+      throw errors.conflict('زمان شروع این آزمون هنوز فرا نرسیده است.');
+    }
     if (assignment.dueAt && now.getTime() >= assignment.dueAt.getTime()) {
       throw errors.expired('مهلت شرکت در این آزمون به پایان رسیده است.');
     }
-    const durationMs = (Number(exam.durationMinutes) || 0) * 60000;
+    // The assignment's own duration wins; NULL follows the exam's duration.
+    const effectiveMinutes = assignment.durationMinutes == null ? exam.durationMinutes : assignment.durationMinutes;
+    const durationMs = (Number(effectiveMinutes) || 0) * 60000;
     // The assignment deadline is a hard stop: an attempt started moments before
     // it must not keep running for the full duration past the teacher's due date.
     let expiresAt = durationMs > 0 ? new Date(now.getTime() + durationMs) : assignment.dueAt || null;
@@ -387,7 +414,7 @@ export class AttemptsService {
       const payload: any = released.payload || {};
       const answers = (payload.answers || []).map((row: any) => {
         const question = findSnapshotQuestion(snapshot, row.questionId);
-        return {
+        const out: any = {
           ...row,
           // Results released before formulas travelled in the payload are
           // completed from the snapshot at read time, exactly like answerText.
@@ -399,6 +426,14 @@ export class AttemptsService {
           answerText:
             row.answerText != null ? row.answerText : studentAnswerText(question as any, row.answer)
         };
+        // A result released before extraction notes were separated may still
+        // carry one in its frozen payload; the note never reaches the student.
+        if (row.explanation) {
+          const explanation = shared.cmq.releaseableExplanation({ explanation: row.explanation });
+          if (explanation) out.explanation = explanation;
+          else delete out.explanation;
+        }
+        return out;
       });
       return { released: true, result: { ...payload, answers } };
     }
@@ -827,7 +862,13 @@ export class AttemptsService {
           feedback: row.feedback || ''
         };
         if (settings.releaseAnswers !== false) out.correctAnswer = correctAnswerText(question as any);
-        if (settings.releaseExplanation !== false && question?.explanation) out.explanation = question.explanation;
+        // An extractor's own note about how it built the question (a conversion,
+        // where the answer was taken from) is review material, never feedback:
+        // only an explanation that is not an extraction note is released.
+        if (settings.releaseExplanation !== false) {
+          const explanation = shared.cmq.releaseableExplanation(question);
+          if (explanation) out.explanation = explanation;
+        }
         return out;
       });
 
@@ -970,11 +1011,18 @@ export class AttemptsService {
       average,
       maxScore: exam.publishedSnapshot ? (exam.publishedSnapshot as any).totalScore : 0,
       questions,
-      mostMissed: questions.filter((row: any) => row.incorrect > 0).slice(0, 5),
+      // A missed question is one somebody actually got wrong, read from the
+      // grading records themselves: the accuracy is over real answers only, so
+      // a question nobody answered (accuracy null) can never be listed here.
+      mostMissed: questions
+        .filter((row: any) => row.incorrect > 0)
+        .slice()
+        .sort((a: any, b: any) => (a.accuracy ?? 101) - (b.accuracy ?? 101))
+        .slice(0, 5),
       mostCorrect: questions
         .filter((row: any) => row.correct > 0)
         .slice()
-        .sort((a: any, b: any) => b.correct - a.correct || b.accuracy - a.accuracy)
+        .sort((a: any, b: any) => b.correct - a.correct || (b.accuracy ?? -1) - (a.accuracy ?? -1))
         .slice(0, 5),
       rows: page.rows,
       rowsPage: rowsWindow.page,
@@ -1068,7 +1116,15 @@ export class AttemptsService {
             accuracy: row.answered > 0 ? U.roundTo((row.correct / row.answered) * 100, 1) : null
           })
         ),
-        accuracy: entry.autoGraded > 0 ? U.roundTo((entry.correct / entry.autoGraded) * 100, 1) : null
+        // Accuracy is over the real answers only — the auto-graded sheets that
+        // carry an answer (correct + incorrect) — never over every graded sheet:
+        // a question everyone answered correctly stays at 100% even when other
+        // students left it blank, and a question nobody answered has no accuracy
+        // at all (null), never 0%.
+        accuracy:
+          entry.correct + entry.incorrect > 0
+            ? U.roundTo((entry.correct / (entry.correct + entry.incorrect)) * 100, 1)
+            : null
       }))
       .sort((a: any, b: any) => {
         const left = a.accuracy == null ? 101 : a.accuracy;
@@ -1469,6 +1525,11 @@ export class AttemptsService {
         teacherScore: null,
         feedback: '',
         requiresManual: result.requiresManual,
+        // A near short/fill answer carries the partial mark the shared grader
+        // suggests, so the sheet can prefill it; the teacher still decides.
+        needsReview: result.needsReview === true,
+        suggestedScore: result.suggestedScore == null ? null : result.suggestedScore,
+        reviewReason: result.reviewReason || '',
         // Grouped true/false: the per-statement result the teacher reviews. Each
         // statement keeps its automatic mark so an adjustment can be undone.
         statements: Array.isArray(result.statements)
@@ -1486,6 +1547,9 @@ export class AttemptsService {
               teacherScore: null
             }))
           : null,
+        // The teacher always reviews the original exam order, so the published
+        // position travels with the row even when this attempt was shuffled.
+        sourceOrder: question.sourceOrder != null ? question.sourceOrder : index,
         order: index
       };
     });

@@ -36,25 +36,26 @@ async function buildExam(context, teacher) {
     text: 'حاصل ۳ × ۳ چند است؟',
     options: ['۶', '۹', '۱۲', '۱۵'],
     correct: 1,
-    points: 2
+    // 5 + 15 = exactly 20 in whole quarters: the total publishing requires.
+    points: 5
   });
   context.track('questions', mcq.id);
   const tf = await H.createQuestion(teacher, {
     type: 'tf',
     text: 'گزاره‌های زیر را درست یا نادرست مشخص کنید.',
-    points: 6,
+    points: 15,
     statements: [
-      { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 2 },
-      { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 2 },
-      { text: 'یخ حالت جامد آب است.', correct: true, points: 2 }
+      { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 5 },
+      { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 5 },
+      { text: 'یخ حالت جامد آب است.', correct: true, points: 5 }
     ]
   });
   context.track('questions', tf.id);
   const exam = await H.createExam(teacher, {
     title: H.unique('آزمون بازخورد'),
     questions: [
-      { questionId: mcq.id, points: 2 },
-      { questionId: tf.id, points: 6 }
+      { questionId: mcq.id, points: 5 },
+      { questionId: tf.id, points: 15 }
     ]
   });
   context.track('exams', exam.id);
@@ -221,12 +222,12 @@ test('teacher feedback — bounds, audit trail and statement-level delivery', as
       );
       assert.deepEqual(
         tfRow.statements.map((row) => row.points),
-        [2, 2, 2],
+        [5, 5, 5],
         'each statement carries its own mark'
       );
       assert.deepEqual(
         tfRow.statements.map((row) => row.earned),
-        [2, 0, 2],
+        [5, 0, 5],
         'each statement carries the mark it earned'
       );
       assert.deepEqual(
@@ -239,7 +240,7 @@ test('teacher feedback — bounds, audit trail and statement-level delivery', as
         [true, false, true],
         'each statement carries its own verdict'
       );
-      assert.equal(tfRow.earned, 4, 'the question mark is the sum of its statements');
+      assert.equal(tfRow.earned, 10, 'the question mark is the sum of its statements');
       assert.equal(
         released.result.score,
         released.result.answers.reduce((sum, row) => sum + Number(row.earned), 0),

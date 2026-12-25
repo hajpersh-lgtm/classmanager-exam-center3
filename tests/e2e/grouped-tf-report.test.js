@@ -34,17 +34,19 @@ test('the exam report breaks a grouped true/false question down statement by sta
     const tf = await H.createQuestion(teacher, {
       type: 'tf',
       text: 'گزاره‌های زیر را درست یا نادرست مشخص کنید.',
-      points: 6,
+      // The question carries the whole 20-point total publishing requires, and
+      // its statements share it in whole quarters (8 + 6 + 6).
+      points: 20,
       statements: [
-        { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 2 },
-        { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 2 },
-        { text: 'یخ حالت جامد آب است.', correct: true, points: 2 }
+        { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 8 },
+        { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 6 },
+        { text: 'یخ حالت جامد آب است.', correct: true, points: 6 }
       ]
     });
     context.track('questions', tf.id);
     const exam = await H.createExam(teacher, {
       title: H.unique('آزمون گزارش چندعبارتی'),
-      questions: [{ questionId: tf.id, points: 6 }]
+      questions: [{ questionId: tf.id, points: 20 }]
     });
     context.track('exams', exam.id);
     expect(await H.publishExam(teacher, exam.id), 201, 'publish exam');
@@ -82,11 +84,11 @@ test('the exam report breaks a grouped true/false question down statement by sta
     const row = report.questions.find((question) => question.questionId === tf.id);
     assert.ok(row, 'the grouped question is in the report');
     assert.equal(row.type, 'tf');
-    assert.equal(row.points, 6);
+    assert.equal(row.points, 20);
     assert.equal(row.answered, 1, 'the question was answered');
     assert.equal(row.statements.length, 3, 'one report row per statement');
     assert.deepEqual(row.statements.map((statement) => statement.text), statements.map((statement) => statement.text));
-    assert.deepEqual(row.statements.map((statement) => statement.points), [2, 2, 2]);
+    assert.deepEqual(row.statements.map((statement) => statement.points), [8, 6, 6]);
     assert.deepEqual(row.statements.map((statement) => statement.answered), [1, 1, 1]);
     assert.deepEqual(row.statements.map((statement) => statement.correct), [1, 0, 1]);
     assert.deepEqual(row.statements.map((statement) => statement.accuracy), [100, 0, 100]);
@@ -95,7 +97,7 @@ test('the exam report breaks a grouped true/false question down statement by sta
       row.points,
       'the statement marks add up to the question mark'
     );
-    assert.equal(row.earnedTotal, 4, 'two of the three statements earned their marks');
+    assert.equal(row.earnedTotal, 14, 'two of the three statements earned their marks');
     assert.equal(row.accuracy, 0, 'the question as a whole is not fully correct');
     assert.equal(
       row.statements.reduce((sum, statement) => sum + statement.earnedTotal, 0),

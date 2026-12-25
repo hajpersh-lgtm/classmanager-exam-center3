@@ -8,7 +8,9 @@
  *   - the proportional rebalancing of the adjustable questions after the
  *     teacher edits one score. A score stated by the PDF, or one on a question
  *     the teacher already approved, is locked and is never touched by any of
- *     these helpers.
+ *     these helpers,
+ *   - the whole-exam rescale (`allocateTotal`) and its gate (`totalIssues`),
+ *     which keep every exam's total at exactly 20 points in whole quarters.
  */
 (function (root) {
   'use strict';
@@ -292,6 +294,190 @@
     return allocate(rows, target, () => 1);
   }
 
+  /**
+   * Rescales an exam's marks so its total is exactly `target` (20 by default).
+   *
+   * `items` is the exam's question list — `{ points, statements? }` — where a
+   * grouped question's `statements` carry their own marks. The target is shared
+   * over the leaves (a statement when the question has statements, otherwise the
+   * question itself) in proportion to the current marks, so a question worth
+   * twice another stays worth about twice as much. A question's mark is the sum
+   * of its leaves, which keeps a grouped question's statements adding up to it.
+   *
+   * Each leaf first receives one quarter; the remaining quarters are handed out
+   * by largest remainder. That is what makes the sum exact: rounding each share
+   * on its own cannot guarantee it. Every mark is therefore a whole quarter and
+   * no mark is below 0.25.
+   *
+   * The input is never edited — the caller gets an adjusted copy plus a per-item
+   * change list to show the teacher. When the structure cannot fit the target
+   * (more leaves than quarters), nothing is changed and the error names the
+   * items that cannot be given a mark.
+   */
+  function allocateTotal(items, target) {
+    const list = (items || []).map((row) => Object.assign({}, row));
+    const goal = target === undefined || target === null ? DEFAULT_TOTAL : Number(target);
+    if (!Number.isFinite(goal) || goal <= 0) return { ok: false, reason: 'TARGET_INVALID' };
+    // The target itself has to be a whole quarter, or no set of quarter marks
+    // can reach it.
+    const targetUnits = toQuarters(goal);
+    if (targetUnits == null) return { ok: false, reason: 'TARGET_NOT_QUARTER' };
+    if (!list.length) return { ok: false, reason: 'NO_ITEMS', message: 'آزمون بدون سؤال بارم کل ندارد.' };
+
+    const leaves = [];
+    list.forEach((item, index) => {
+      const statements = Array.isArray(item.statements) ? item.statements : [];
+      if (statements.length) {
+        statements.forEach((statement, statementIndex) => leaves.push({
+          itemIndex: index,
+          statementIndex: statementIndex,
+          points: Number(statement && statement.points)
+        }));
+      } else {
+        leaves.push({ itemIndex: index, statementIndex: null, points: Number(item.points) });
+      }
+    });
+
+    // A table that already adds up to the target in whole quarters is left
+    // exactly as the teacher wrote it.
+    const marksAreQuarters = leaves.every((leaf) => isQuarter(leaf.points) && leaf.points >= MIN_POINTS);
+    const leavesSum = marksAreQuarters ? leaves.reduce((sum, leaf) => sum + toQuarters(leaf.points), 0) : null;
+    const questionsMatch = list.every((item) => {
+      const statements = Array.isArray(item.statements) ? item.statements : [];
+      if (!statements.length) return true;
+      const sum = statements.reduce((total, statement) => total + (Number(statement && statement.points) || 0), 0);
+      return Math.abs(sum - Number(item.points)) < 1e-9;
+    });
+    if (leavesSum === targetUnits && questionsMatch) {
+      return { ok: true, items: list, total: fromQuarters(targetUnits), changes: [], leaves: leaves.length };
+    }
+
+    if (targetUnits < leaves.length) {
+      return {
+        ok: false,
+        reason: 'TARGET_TOO_LOW',
+        message: 'با ' + U.faNum(goal) + ' نمره نمی‌توان ' + U.faNum(leaves.length) +
+          ' قلم بارم را بارم‌گذاری کرد؛ هر قلم دست‌کم ۰٫۲۵ نمره می‌گیرد.',
+        items: list.map((item, index) => ({
+          index: index,
+          id: item.id != null ? item.id : null,
+          leaves: leaves.filter((leaf) => leaf.itemIndex === index).length
+        }))
+      };
+    }
+
+    const weights = leaves.map((leaf) => (Number.isFinite(leaf.points) && leaf.points > 0 ? leaf.points : MIN_POINTS));
+    const spare = targetUnits - leaves.length;
+    const weightSum = weights.reduce((sum, weight) => sum + weight, 0);
+    const raw = weights.map((weight) => (spare * weight) / weightSum);
+    const units = raw.map((value) => 1 + Math.floor(value));
+    // Largest remainder first, so the leftover quarters go to the leaves whose
+    // exact share was cut the most by the floor.
+    let left = spare - raw.reduce((sum, value) => sum + Math.floor(value), 0);
+    const order = raw
+      .map((value, index) => ({ index: index, fraction: value - Math.floor(value) }))
+      .sort((a, b) => b.fraction - a.fraction || a.index - b.index);
+    let cursor = 0;
+    while (left > 0) {
+      units[order[cursor % order.length].index] += 1;
+      left -= 1;
+      cursor += 1;
+    }
+
+    const unitOf = new Map();
+    leaves.forEach((leaf, leafIndex) => {
+      unitOf.set(leaf.itemIndex + ':' + (leaf.statementIndex == null ? '' : leaf.statementIndex), units[leafIndex]);
+    });
+
+    const out = list.map((item) => Object.assign({}, item));
+    const changes = [];
+    list.forEach((item, index) => {
+      const statements = Array.isArray(item.statements) ? item.statements : [];
+      const statementChanges = [];
+      if (statements.length) {
+        const nextStatements = statements.map((statement, statementIndex) => {
+          const points = fromQuarters(unitOf.get(index + ':' + statementIndex));
+          const before = Number(statement && statement.points) || 0;
+          if (Math.abs(points - before) > 1e-9) {
+            statementChanges.push({ index: statementIndex, from: before, to: points });
+          }
+          return Object.assign({}, statement, { points: points });
+        });
+        out[index].statements = nextStatements;
+        out[index].points = fromQuarters(nextStatements.reduce((sum, statement) => sum + toQuarters(statement.points), 0));
+      } else {
+        out[index].points = fromQuarters(unitOf.get(index + ':'));
+      }
+      const before = Number(item.points) || 0;
+      if (Math.abs(out[index].points - before) > 1e-9 || statementChanges.length) {
+        changes.push({
+          index: index,
+          id: item.id != null ? item.id : null,
+          from: before,
+          to: out[index].points,
+          statements: statementChanges
+        });
+      }
+    });
+
+    return {
+      ok: true,
+      items: out,
+      total: fromQuarters(targetUnits),
+      target: fromQuarters(targetUnits),
+      changes: changes,
+      leaves: leaves.length
+    };
+  }
+
+  /**
+   * Every reason the exam's score table is not «exactly `target` points, in
+   * whole quarters». An empty list means the exam can be saved and published.
+   *
+   * Exam save/publish gates on this, so a total that drifted away from 20 (or a
+   * mark that is not a quarter) is refused with the same message the teacher
+   * sees in the builder.
+   */
+  function totalIssues(items, target) {
+    const goal = target === undefined || target === null ? DEFAULT_TOTAL : Number(target);
+    const list = Array.isArray(items) ? items : [];
+    const issues = [];
+    const add = (code, message) => issues.push({ code: code, message: message });
+    if (!Number.isFinite(goal) || goal <= 0) add('TARGET_INVALID', 'بارم کل هدف معتبر نیست.');
+    if (!list.length) add('NO_QUESTIONS', 'آزمون بدون سؤال بارم کل ندارد.');
+    let total = 0;
+    list.forEach((item, index) => {
+      const label = U.faNum(index + 1);
+      const points = Number(item && item.points);
+      const valid = points > 0 && points >= MIN_POINTS && isQuarter(points);
+      if (!valid) {
+        add('MARK_NOT_QUARTER', 'بارم سؤال ' + label + ' باید مضربی از ۰٫۲۵ و دست‌کم ۰٫۲۵ باشد (اکنون ' + U.faNum(Number.isFinite(points) ? points : 0) + ').');
+      } else {
+        total += points;
+      }
+      const statements = Array.isArray(item && item.statements) ? item.statements : [];
+      if (statements.length && valid) {
+        let statementSum = 0;
+        statements.forEach((statement, statementIndex) => {
+          const value = Number(statement && statement.points);
+          if (!(value > 0) || value < MIN_POINTS || !isQuarter(value)) {
+            add('STATEMENT_NOT_QUARTER', 'بارم گزارهٔ ' + U.faNum(statementIndex + 1) + ' سؤال ' + label + ' باید مضربی از ۰٫۲۵ و دست‌کم ۰٫۲۵ باشد.');
+          } else {
+            statementSum += value;
+          }
+        });
+        if (Math.abs(statementSum - points) > 1e-9) {
+          add('STATEMENT_TOTAL', 'مجموع بارم گزاره‌های سؤال ' + label + ' (' + U.faNum(statementSum) + ') با بارم سؤال (' + U.faNum(points) + ') برابر نیست.');
+        }
+      }
+    });
+    const sum = U.roundTo(total, 2);
+    if (Math.abs(sum - goal) > 1e-9) {
+      add('TOTAL_MISMATCH', 'مجموع بارم آزمون باید دقیقاً ' + U.faNum(goal) + ' باشد (اکنون ' + U.faNum(sum) + ').');
+    }
+    return issues;
+  }
+
   /** Human-readable answer of a draft, for the AI score prompt only. */
   function answerSummary(question) {
     const q = question || {};
@@ -386,6 +572,8 @@
     allocateByComplexity,
     redistributeRemaining,
     allocateEven,
+    allocateTotal,
+    totalIssues,
     suggestionPrompt,
     readSuggestion
   };

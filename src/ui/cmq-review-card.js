@@ -642,6 +642,10 @@
         D.field('تا درس', lessonTo)
       ),
       D.field('توضیح / معیار تصحیح', explanation),
+      // A note the package carried about its own extraction or conversion is
+      // review material, never student feedback: it is shown here, beside the
+      // review, and is never saved as the question's explanation.
+      q.qcNote ? h('div', { class: 'notice notice-warn', role: 'note' }, h('span', { text: 'یادداشت استخراج (فقط برای بازبینی): ' + q.qcNote })) : null,
       D.field('فرمول‌ها (LaTeX)', formulas, null, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
       formulaPreview
     );

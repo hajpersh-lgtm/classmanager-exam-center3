@@ -208,7 +208,8 @@ test('CMQ path audit — every remaining path to an exam stays gated', async (t)
       ctx,
       'POST',
       `/workspaces/${actor.workspaceId}/exams`,
-      { title, questions: questionIds.map((questionId) => ({ questionId, points: 2 })) },
+      // The publish gate requires the whole exam to add up to exactly 20 points.
+      { title, questions: questionIds.map((questionId) => ({ questionId, points: 20 })) },
       actor.token
     );
   }

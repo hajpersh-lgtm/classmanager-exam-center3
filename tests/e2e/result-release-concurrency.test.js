@@ -54,12 +54,14 @@ test('releasing and reopening the same sheet never disagree', async (t) => {
       text: 'حاصل ۲ + ۲ چند است؟',
       options: ['۳', '۴', '۵', '۶'],
       correct: 1,
-      points: 2
+      // The exam holds a single question, so that question carries the whole
+      // 20-point total publishing requires.
+      points: 20
     });
     context.track('questions', question.id);
     const exam = await H.createExam(teacher, {
       title: H.unique('آزمون انتشار هم‌زمان'),
-      questions: [{ questionId: question.id, points: 2 }]
+      questions: [{ questionId: question.id, points: 20 }]
     });
     context.track('exams', exam.id);
     expect(await H.publishExam(teacher, exam.id), 201, 'publish the exam');

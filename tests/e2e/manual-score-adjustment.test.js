@@ -32,32 +32,38 @@ function expect(response, status, label) {
   return response.body;
 }
 
-/** A published exam with one multiple-choice question and one grouped true/false. */
+/**
+ * A published exam with one multiple-choice question and one grouped true/false.
+ *
+ * 5 + 15 = exactly 20 in whole quarters, the total publishing requires. The
+ * grouped question's three statements share its 15 marks equally (5 each), so a
+ * statement adjustment is still a readable fraction of the question.
+ */
 async function buildExam(context, teacher) {
   const mcq = await H.createQuestion(teacher, {
     type: 'mcq',
     text: 'حاصل ۲ + ۲ چند است؟',
     options: ['۳', '۴', '۵', '۶'],
     correct: 1,
-    points: 2
+    points: 5
   });
   context.track('questions', mcq.id);
   const tf = await H.createQuestion(teacher, {
     type: 'tf',
     text: 'گزاره‌های زیر را درست یا نادرست مشخص کنید.',
-    points: 6,
+    points: 15,
     statements: [
-      { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 2 },
-      { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 2 },
-      { text: 'یخ حالت جامد آب است.', correct: true, points: 2 }
+      { text: 'آب در فشار معمولی در ۱۰۰ درجه می‌جوشد.', correct: true, points: 5 },
+      { text: 'خورشید به دور زمین می‌گردد.', correct: false, points: 5 },
+      { text: 'یخ حالت جامد آب است.', correct: true, points: 5 }
     ]
   });
   context.track('questions', tf.id);
   const exam = await H.createExam(teacher, {
     title: H.unique('آزمون تصحیح دستی'),
     questions: [
-      { questionId: mcq.id, points: 2 },
-      { questionId: tf.id, points: 6 }
+      { questionId: mcq.id, points: 5 },
+      { questionId: tf.id, points: 15 }
     ]
   });
   context.track('exams', exam.id);
@@ -113,14 +119,14 @@ test('manual score adjustment — statements, limits and history', async (t) => 
     const statementMarks = () => sheet.questions[tfIndex].statements.map((row) => row.earned);
 
     await t.test('1. the automatic marks are already the row marks, with no teacher action', () => {
-      assert.equal(sheet.questions[mcqIndex].earned, 2, 'the automatic multiple-choice mark stands');
+      assert.equal(sheet.questions[mcqIndex].earned, 5, 'the automatic multiple-choice mark stands');
       assert.equal(sheet.questions[mcqIndex].teacherScore, null, 'no teacher adjustment is recorded yet');
-      assert.deepEqual(statementMarks(), [2, 0, 2], 'each statement carries its own automatic mark');
-      assert.equal(sheet.questions[tfIndex].earned, 4, 'the grouped question sums its statements');
-      assert.equal(sheet.questions[tfIndex].autoEarned, 4, 'the automatic mark is kept beside the row mark');
-      assert.equal(sheet.autoScore, 6, 'the sheet keeps the automatic score on its own');
+      assert.deepEqual(statementMarks(), [5, 0, 5], 'each statement carries its own automatic mark');
+      assert.equal(sheet.questions[tfIndex].earned, 10, 'the grouped question sums its statements');
+      assert.equal(sheet.questions[tfIndex].autoEarned, 10, 'the automatic mark is kept beside the row mark');
+      assert.equal(sheet.autoScore, 15, 'the sheet keeps the automatic score on its own');
       assert.equal(sheet.manualScore, 0, 'nothing has been adjusted by hand yet');
-      assert.equal(sheet.score, 6, 'the sheet total is the automatic total');
+      assert.equal(sheet.score, 15, 'the sheet total is the automatic total');
     });
 
     const grade = (scores) => teacher.session.patch(`/submissions/${attemptId}/grade`, { scores });
@@ -134,9 +140,9 @@ test('manual score adjustment — statements, limits and history', async (t) => 
 
     await t.test('3. a negative mark and one above the row mark are refused', async () => {
       assert.equal((await grade({ [mcqIndex]: -1 })).status, 422, 'a negative mark is refused');
-      assert.equal((await grade({ [mcqIndex]: 3 })).status, 422, 'a mark above the question mark is refused');
+      assert.equal((await grade({ [mcqIndex]: 6 })).status, 422, 'a mark above the question mark is refused');
       assert.equal(
-        (await grade({ [tfIndex]: { statements: { [statement.id]: 5 } } })).status,
+        (await grade({ [tfIndex]: { statements: { [statement.id]: 6 } } })).status,
         422,
         'a statement mark above its own mark is refused'
       );
@@ -164,7 +170,7 @@ test('manual score adjustment — statements, limits and history', async (t) => 
       assert.equal(foreignStatement.status, 422, JSON.stringify(foreignStatement.body));
       assert.match(JSON.stringify(foreignStatement.body), /گزاره/, 'the refusal names the statement');
       sheet = expect(await teacher.session.get(`/submissions/${attemptId}`), 200, 'read sheet after refusals');
-      assert.deepEqual(statementMarks(), [2, 0, 2], 'no refused request changed a statement');
+      assert.deepEqual(statementMarks(), [5, 0, 5], 'no refused request changed a statement');
     });
 
     await t.test('5. the teacher adjusts one statement and one automatic question', async () => {
@@ -174,16 +180,17 @@ test('manual score adjustment — statements, limits and history', async (t) => 
         'save adjustment'
       );
       sheet = saved;
-      assert.deepEqual(statementMarks(), [2, 1.5, 2], 'only the adjusted statement moved');
-      assert.equal(sheet.questions[tfIndex].earned, 5.5, 'the grouped mark is recomputed from its statements');
-      assert.equal(sheet.questions[tfIndex].autoEarned, 4, 'the automatic mark is still on the row');
+      assert.deepEqual(statementMarks(), [5, 1.5, 5], 'only the adjusted statement moved');
+      assert.equal(sheet.questions[tfIndex].earned, 11.5, 'the grouped mark is recomputed from its statements');
+      assert.equal(sheet.questions[tfIndex].autoEarned, 10, 'the automatic mark is still on the row');
       assert.equal(sheet.questions[mcqIndex].earned, 1.75, 'the teacher mark replaces the automatic one');
-      assert.equal(sheet.questions[mcqIndex].autoEarned, 2, 'the automatic multiple-choice mark is preserved');
-      assert.equal(sheet.autoScore, 6, 'the automatic score is unchanged by the adjustment');
-      // The manual part is the net difference the teacher made: −0.25 on the
-      // multiple-choice question and +1.5 on the statement.
-      assert.equal(sheet.manualScore, 1.25, 'the manual part is the difference the teacher made');
-      assert.equal(sheet.score, 7.25, 'the total follows the adjusted marks');
+      assert.equal(sheet.questions[mcqIndex].autoEarned, 5, 'the automatic multiple-choice mark is preserved');
+      assert.equal(sheet.autoScore, 15, 'the automatic score is unchanged by the adjustment');
+      // The manual part is the net difference the teacher made: −3.25 on the
+      // multiple-choice question and +1.5 on the statement, which had earned
+      // nothing automatically because the student answered it wrong.
+      assert.equal(sheet.manualScore, -1.75, 'the manual part is the difference the teacher made');
+      assert.equal(sheet.score, 13.25, 'the total follows the adjusted marks');
     });
 
     await t.test('6. the audit entry keeps the previous mark, the new one, the teacher and the moment', async () => {
@@ -202,14 +209,14 @@ test('manual score adjustment — statements, limits and history', async (t) => 
       assert.ok(Array.isArray(changes) && changes.length === 2, 'both adjusted rows are recorded');
       const tfChange = changes.find((row) => row.questionId === built.tf.id);
       const mcqChange = changes.find((row) => row.questionId === built.mcq.id);
-      assert.equal(tfChange.previousEarned, 4, 'the grouped previous mark is kept');
-      assert.equal(tfChange.earned, 5.5, 'the grouped new mark is kept');
+      assert.equal(tfChange.previousEarned, 10, 'the grouped previous mark is kept');
+      assert.equal(tfChange.earned, 11.5, 'the grouped new mark is kept');
       assert.deepEqual(
         tfChange.statements.map((row) => [row.previousEarned, row.earned]),
         [[0, 1.5]],
         'only the adjusted statement is listed, with its previous mark'
       );
-      assert.equal(mcqChange.previousEarned, 2, 'the automatic previous mark is kept');
+      assert.equal(mcqChange.previousEarned, 5, 'the automatic previous mark is kept');
       assert.equal(mcqChange.earned, 1.75, 'the teacher new mark is kept');
     });
 
@@ -217,7 +224,7 @@ test('manual score adjustment — statements, limits and history', async (t) => 
       const route = (questionId, body) =>
         teacher.session.patch(`/submissions/${attemptId}/questions/${questionId}/score`, body);
       assert.equal((await route(built.mcq.id, { score: 0.3 })).status, 422, 'a between-quarters value is refused');
-      assert.equal((await route(built.mcq.id, { score: 5 })).status, 422, 'a value above the mark is refused');
+      assert.equal((await route(built.mcq.id, { score: 6 })).status, 422, 'a value above the mark is refused');
       assert.equal(
         (await route(built.tf.id, { statements: { stmt_not_on_this_question: 1 } })).status,
         422,

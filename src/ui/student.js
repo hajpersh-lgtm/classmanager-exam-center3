@@ -32,6 +32,19 @@
     });
   }
 
+  /**
+   * The explanation a student's result may show. An extractor's own note about
+   * how it built the question (a conversion, where the answer was taken from)
+   * is review material, never feedback; it fails closed when the shared CMQ
+   * module is not loaded.
+   */
+  function answerExplanation(answer) {
+    if (!answer || !answer.explanation) return '';
+    return CM.CMQ && typeof CM.CMQ.releaseableExplanation === 'function'
+      ? CM.CMQ.releaseableExplanation(answer)
+      : '';
+  }
+
   function currentStudent() {
     const id = CM.auth.getStudentId();
     if (!id) return null;
@@ -169,7 +182,9 @@
           )
           : null,
         answer.feedback ? h('div', { class: 'notice', style: { marginTop: '8px' }, text: 'بازخورد: ' + answer.feedback }) : null,
-        answer.explanation ? h('div', { class: 'notice', style: { marginTop: '8px' }, text: 'توضیح: ' + answer.explanation }) : null
+        // Only an explanation that teaches the subject is shown; an extractor's
+        // note about how it built the question is review material.
+        answerExplanation(answer) ? h('div', { class: 'notice', style: { marginTop: '8px' }, text: 'توضیح: ' + answerExplanation(answer) }) : null
       ))
     ]);
   }

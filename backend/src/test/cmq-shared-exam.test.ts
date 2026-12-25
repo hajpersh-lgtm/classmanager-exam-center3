@@ -196,7 +196,9 @@ test('a CMQ question in a received exam is neither silently broken nor a bypass'
       ctx,
       'POST',
       `/workspaces/${actor.workspaceId}/exams`,
-      { title, questions: questionIds.map((questionId) => ({ questionId, points: 2 })) },
+      // Every exam here carries one question, and a publishable exam totals
+      // exactly 20 points.
+      { title, questions: questionIds.map((questionId) => ({ questionId, points: 20 })) },
       actor.token
     );
     assert.equal(created.status, 201, JSON.stringify(created.body));

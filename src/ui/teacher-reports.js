@@ -13,6 +13,29 @@
     return CM.Service.displayAnswerText(question, answer);
   }
 
+  /**
+   * A card the teacher still has to decide: a near answer the grader flagged for
+   * review, or a manual answer with no mark yet.
+   */
+  function needsTeacherLook(answer) {
+    return answer.needsReview === true || (answer.requiresManual === true && answer.teacherScore == null);
+  }
+
+  /**
+   * What a score box starts with: the teacher's own mark, else the partial mark
+   * suggested for a near answer, else the automatic mark. The box stays
+   * editable and the value it holds when the sheet is saved is the final mark.
+   */
+  function prefillScore(row) {
+    if (!row) return '';
+    if (row.teacherScore != null) return String(row.teacherScore);
+    if (row.suggestedScore != null) return String(row.suggestedScore);
+    const auto = row.autoEarned != null ? row.autoEarned : row.earned;
+    // A legacy mark that is not a whole quarter cannot be saved as it stands, so
+    // it stays out of the box instead of blocking the teacher's save.
+    return auto == null || !CM.scoring.isQuarter(auto) ? '' : String(auto);
+  }
+
   function openGrading(submissionId, onDone) {
     let submission;
     try {
@@ -72,8 +95,19 @@
 
     submission.answers.forEach((answer, index) => {
       const question = questions.find((q) => q.id === answer.questionId) || null;
-      const card = h('div', { class: 'grade-card' },
+      const auto = answer.autoEarned != null ? answer.autoEarned : answer.earned;
+      // The three marks stay apart: the question's own mark, the machine's mark
+      // and the mark this answer will actually carry.
+      const finalBadge = D.badge('نمرهٔ نهایی: —', 'green');
+      const marks = h('div', { class: 'grade-marks' },
+        D.badge('بارم سؤال: ' + U.faNum(answer.points), 'violet'),
+        D.badge('نمرهٔ خودکار: ' + U.faNum(auto), 'gray'),
+        finalBadge
+      );
+      let updateMarks = () => {};
+      const card = h('div', { class: 'grade-card' + (needsTeacherLook(answer) ? ' is-review' : '') },
         h('h4', { text: U.faNum(index + 1) + '. ' + answer.questionText + '  (' + U.faNum(answer.points) + ' نمره)' }),
+        marks,
         D.formulas(question),
         h('div', { class: 'grade-answer' }, h('span', { class: 'small muted', text: 'پاسخ دانش‌آموز: ' }), answerDisplay(question, answer.answer))
       );
@@ -86,54 +120,77 @@
       if (statements.length) {
         // A grouped true/false question is adjusted statement by statement; the
         // question's own mark is the sum of them.
+        const rows = [];
         statements.forEach((statement) => {
-          const auto = statement.autoEarned != null ? statement.autoEarned : statement.earned;
+          const statementAuto = statement.autoEarned != null ? statement.autoEarned : statement.earned;
           const input = D.input({
             type: 'number',
             min: '0',
             max: String(statement.points),
             step: '0.25',
-            value: statement.teacherScore == null ? '' : String(statement.teacherScore),
+            value: prefillScore(statement),
             dir: 'ltr',
             placeholder: '۰ تا ' + U.faNum(statement.points)
           });
-          input.addEventListener('input', renderSummary);
+          input.addEventListener('input', () => {
+            renderSummary();
+            updateMarks();
+          });
+          rows.push({ input: input, autoEarned: statementAuto });
           inputs.push({
             index: index,
             input: input,
             max: Number(statement.points),
             answer: answer,
             statementId: statement.id,
-            autoEarned: auto
+            autoEarned: statementAuto
           });
           controls.appendChild(h('div', { class: 'field-row' },
             h('span', { text: statement.text }),
-            h('span', { class: 'grade-status', text: 'نمره خودکار: ' + U.faNum(auto) }),
+            h('span', { class: 'grade-status', text: 'نمرهٔ خودکار: ' + U.faNum(statementAuto) }),
             input
           ));
         });
+        updateMarks = () => {
+          const total = U.sum(rows, (item) => {
+            const raw = item.input.value.trim();
+            return raw === '' ? Number(item.autoEarned) || 0 : Number(raw) || 0;
+          });
+          finalBadge.textContent = 'نمرهٔ نهایی: ' + U.faNum(U.roundTo(total, 2));
+        };
       } else {
         if (answer.requiresManual && answer.teacherScore == null) controls.appendChild(D.badge('در انتظار نمره دستی', 'orange'));
-        const auto = answer.autoEarned != null ? answer.autoEarned : answer.earned;
+        if (answer.needsReview === true) {
+          controls.appendChild(D.badge(answer.reviewReason || 'پاسخ نزدیک به پاسخ صحیح', 'orange'));
+        }
         const scoreInput = D.input({
           type: 'number',
           min: '0',
           max: String(answer.points),
           step: '0.25',
-          value: answer.teacherScore == null ? '' : String(answer.teacherScore),
+          value: prefillScore(answer),
           dir: 'ltr',
           placeholder: '۰ تا ' + U.faNum(answer.points)
         });
         scoreInput.setAttribute('aria-label', 'نمره سؤال ' + U.faNum(index + 1));
-        scoreInput.addEventListener('input', renderSummary);
+        updateMarks = () => {
+          const raw = scoreInput.value.trim();
+          finalBadge.textContent = 'نمرهٔ نهایی: ' + U.faNum(raw === '' ? auto : Number(raw) || 0);
+        };
+        scoreInput.addEventListener('input', () => {
+          renderSummary();
+          updateMarks();
+        });
         inputs.push({ index: index, input: scoreInput, max: Number(answer.points), answer: answer, autoEarned: auto });
         if (!answer.requiresManual) {
           const tone = answer.isCorrect === true ? 'green' : answer.isCorrect === false ? 'red' : 'gray';
           controls.appendChild(D.badge(answer.isCorrect === true ? 'پاسخ صحیح' : answer.isCorrect === false ? 'پاسخ نادرست' : 'بدون پاسخ', tone));
         }
-        controls.appendChild(D.field('نمره سؤال', scoreInput,
-          'نمره خودکار: ' + U.faNum(auto) + ' — بین صفر و ' + U.faNum(answer.points) + ' و مضربی از ۰٫۲۵'));
+        controls.appendChild(D.field('نمرهٔ نهایی', scoreInput,
+          'بارم سؤال ' + U.faNum(answer.points) + ' — نمرهٔ خودکار ' + U.faNum(auto) +
+          ' — بین صفر و ' + U.faNum(answer.points) + ' و مضربی از ۰٫۲۵'));
       }
+      updateMarks();
       card.appendChild(controls);
       questionHost.appendChild(card);
     });

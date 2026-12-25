@@ -223,12 +223,20 @@ export class ExamsController {
         const attempts = await tx.getRepository(ExamAttempt).count({ where: { examId: id } });
         if (attempts > 0) throw errors.conflict('این آزمون شرکت‌کننده دارد؛ نسخه منتشرشده تغییر نمی‌کند.');
       }
-      const { bank } = await this.validatedRows(
+      const { list, bank } = await this.validatedRows(
         tx,
         locked.workspaceId,
         links.map((link) => ({ questionId: link.questionId, points: Number(link.points) })),
         'publish'
       );
+      // The score table is a server rule, not a form hint: an exam is published
+      // only when its questions and their statements add up to exactly 20 points
+      // in whole quarters. The shared scoring module does the arithmetic in
+      // quarter units, so no floating-point residue can pass or block a publish.
+      const scoreIssues = shared.scoring.totalIssues(this.scoreItems(list, bank)) as Array<{ code: string; message: string }>;
+      if (scoreIssues.length) {
+        throw errors.validation(scoreIssues[0].message, { code: scoreIssues[0].code, issues: scoreIssues });
+      }
       const built = buildSnapshot(locked, links, Array.from(bank.values()), workspaceGrading);
       if (!(Number(built.totalScore) > 0)) throw errors.validation('مجموع بارم آزمون باید بیشتر از صفر باشد.');
       await tx.update(
@@ -240,6 +248,38 @@ export class ExamsController {
     });
     await this.audit.record({ workspaceId: exam.workspaceId, actorUserId: userId, action: 'exam.published', entity: 'exam', entityId: id });
     return this.view(await this.exams.findOneOrFail({ where: { id } }), true);
+  }
+
+  /**
+   * The proposal a teacher confirms before a draft can be published.
+   *
+   * It only reads: the current score table, the reasons it is not publishable,
+   * and — when the marks can be rescaled — the question points that would make
+   * the total exactly 20 in whole quarters. The teacher applies the proposal
+   * through the normal exam update, then publishes; nothing here writes.
+   */
+  @Post('exams/:id/score-plan')
+  async scorePlan(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    const exam = await this.exams.findOne({ where: { id } });
+    if (!exam) throw errors.notFound('آزمون پیدا نشد.');
+    await this.access.requireManager(actor(principal), exam.workspaceId);
+    if (exam.status !== 'draft') {
+      throw errors.conflict('بارم آزمون منتشرشده تغییر نمی‌کند؛ ابتدا نسخه جدید بسازید.');
+    }
+    const links = await this.links.find({ where: { examId: id }, order: { position: 'ASC' } });
+    if (!links.length) throw errors.validation('آزمون بدون سؤال بارم کل ندارد.');
+    const items = links.map((link) => ({ id: link.questionId, points: Number(link.points) }));
+    const issues = shared.scoring.totalIssues(items) as Array<{ code: string; message: string }>;
+    const plan = shared.scoring.allocateTotal(items) as any;
+    return {
+      total: shared.scoring.totalOf(items),
+      target: shared.scoring.DEFAULT_TOTAL,
+      issues,
+      ok: plan.ok === true,
+      message: plan.ok ? '' : plan.message || '',
+      changes: plan.ok ? plan.changes.map((change: any) => ({ questionId: change.id, from: change.from, to: change.to })) : [],
+      items: plan.ok ? plan.items.map((item: any) => ({ questionId: item.id, points: item.points })) : []
+    };
   }
 
   @Post('exams/:id/archive')
@@ -309,6 +349,28 @@ export class ExamsController {
    * server signed for exactly this row and this content, and it is not carrying
    * the teacher's recorded rejection. No source document is opened.
    */
+  /**
+   * The score table the shared validator reads: each question with its exam
+   * mark and, for a grouped true/false question, its statements re-spread over
+   * that mark exactly as the published snapshot will carry them.
+   */
+  private scoreItems(
+    list: Array<{ questionId: string; points: number }>,
+    bank: Map<string, Question>
+  ): Array<{ id: string; points: number; statements?: any[] }> {
+    return list.map((link) => {
+      const payload = (bank.get(link.questionId)?.payload || {}) as any;
+      const statements = Array.isArray(payload.statements)
+        ? payload.statements.filter((statement: any) => statement && typeof statement === 'object')
+        : [];
+      return {
+        id: link.questionId,
+        points: Number(link.points),
+        statements: statements.length ? (shared.schema.rescaleStatements(statements, link.points) as any[]) : undefined
+      };
+    });
+  }
+
   private async validatedRows(
     manager: EntityManager,
     workspaceId: string,

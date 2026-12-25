@@ -46,6 +46,42 @@ function mayPurge(row: ExamAssignment, viewer: Viewer): boolean {
   return viewer.isPlatformAdmin || (row.createdBy !== null && row.createdBy === viewer.userId);
 }
 
+/** A timestamp from the request body, or null for "not set". */
+function parseTimestamp(value: unknown, message: string): Date | null {
+  if (value === null || value === undefined || value === '') return null;
+  const parsed = new Date(String(value));
+  if (Number.isNaN(parsed.getTime())) throw errors.validation(message);
+  return parsed;
+}
+
+/**
+ * The per-assignment control overrides. Only the two navigation rules a teacher
+ * can set on an assignment are kept; every other key is ignored rather than
+ * stored, so the row can never carry a rule the API does not enforce.
+ */
+function assignmentSettings(value: unknown): Record<string, boolean> {
+  const source: any = value && typeof value === 'object' ? value : {};
+  const out: Record<string, boolean> = {};
+  if (source.shuffleQuestions !== undefined) out.shuffleQuestions = source.shuffleQuestions === true;
+  if (source.allowPreviousQuestion !== undefined) out.allowPreviousQuestion = source.allowPreviousQuestion !== false;
+  return out;
+}
+
+/** A duration in whole minutes, or null for "use the exam's own duration". */
+function parseDuration(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const minutes = Number(value);
+  if (!Number.isFinite(minutes) || minutes < 0) throw errors.validation('مدت آزمون واردشده معتبر نیست.');
+  return Math.floor(minutes);
+}
+
+/** The window is checked before it is stored: a start after the end is refused. */
+function assertWindow(startsAt: Date | null, dueAt: Date | null): void {
+  if (startsAt && dueAt && startsAt.getTime() >= dueAt.getTime()) {
+    throw errors.validation('زمان شروع باید پیش از زمان پایان باشد.');
+  }
+}
+
 @Controller()
 @UseGuards(SessionGuard)
 export class AssignmentsController {
@@ -106,12 +142,13 @@ export class AssignmentsController {
       if (!members.has(studentId)) throw errors.validation('دانش‌آموز انتخاب‌شده متعلق به این فضای کاری نیست.');
     }
 
-    let dueAt: Date | null = null;
-    if (body?.dueAt) {
-      const parsed = new Date(body.dueAt);
-      if (Number.isNaN(parsed.getTime())) throw errors.validation('مهلت واردشده معتبر نیست.');
-      dueAt = parsed;
-    }
+    const startsAt = parseTimestamp(body?.startsAt, 'زمان شروع واردشده معتبر نیست.');
+    const dueAt = parseTimestamp(body?.dueAt, 'مهلت واردشده معتبر نیست.');
+    assertWindow(startsAt, dueAt);
+    // The editable duration starts from the exam's own duration; NULL keeps
+    // following the exam, which is what every older assignment does.
+    const durationMinutes =
+      body?.durationMinutes === undefined ? (exam.durationMinutes || null) : parseDuration(body.durationMinutes);
 
     const row = await this.assignments.save({
       workspaceId,
@@ -119,7 +156,10 @@ export class AssignmentsController {
       classId,
       studentId,
       type: exam.type,
+      startsAt,
       dueAt,
+      durationMinutes,
+      settings: assignmentSettings(body?.settings),
       active: true,
       createdBy: userId
     });
@@ -134,14 +174,18 @@ export class AssignmentsController {
     const userId = actor(principal);
     await this.access.requireManager(userId, row.workspaceId);
     const patch: any = { updatedAt: new Date() };
-    if (body?.dueAt !== undefined) {
-      if (body.dueAt === null || body.dueAt === '') patch.dueAt = null;
-      else {
-        const parsed = new Date(body.dueAt);
-        if (Number.isNaN(parsed.getTime())) throw errors.validation('مهلت واردشده معتبر نیست.');
-        patch.dueAt = parsed;
-      }
+    if (body?.startsAt !== undefined) {
+      patch.startsAt = parseTimestamp(body.startsAt, 'زمان شروع واردشده معتبر نیست.');
     }
+    if (body?.dueAt !== undefined) {
+      patch.dueAt = parseTimestamp(body.dueAt, 'مهلت واردشده معتبر نیست.');
+    }
+    assertWindow(
+      patch.startsAt !== undefined ? patch.startsAt : row.startsAt,
+      patch.dueAt !== undefined ? patch.dueAt : row.dueAt
+    );
+    if (body?.durationMinutes !== undefined) patch.durationMinutes = parseDuration(body.durationMinutes);
+    if (body?.settings !== undefined) patch.settings = assignmentSettings(body.settings);
     if (body?.active !== undefined) patch.active = body.active === true;
     await this.assignments.update({ id }, patch);
     await this.audit.record({ workspaceId: row.workspaceId, actorUserId: userId, action: 'assignment.updated', entity: 'assignment', entityId: id });
@@ -280,7 +324,12 @@ export class AssignmentsController {
         studentId: row.studentId,
         studentName: student?.fullName || '',
         type: row.type,
+        startsAt: row.startsAt,
         dueAt: row.dueAt,
+        // The effective duration: the assignment's own value, or the exam's.
+        durationMinutes: row.durationMinutes ?? exam?.durationMinutes ?? 0,
+        durationMinutesOverride: row.durationMinutes,
+        settings: row.settings || {},
         active: row.active,
         attemptCount: countByAssignment.get(row.id) || 0,
         canPurge: mayPurge(row, viewer),
@@ -308,7 +357,11 @@ export class AssignmentsController {
       studentId: row.studentId,
       studentName: student?.fullName || '',
       type: row.type,
+      startsAt: row.startsAt,
       dueAt: row.dueAt,
+      durationMinutes: row.durationMinutes ?? exam?.durationMinutes ?? 0,
+      durationMinutesOverride: row.durationMinutes,
+      settings: row.settings || {},
       active: row.active,
       attemptCount,
       canPurge: mayPurge(row, viewer),

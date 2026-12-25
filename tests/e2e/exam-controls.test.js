@@ -33,7 +33,13 @@ function expect(response, status, label) {
   return response.body;
 }
 
-/** Five single-answer questions, so a shuffle has something to move. */
+/**
+ * Five single-answer questions, so a shuffle has something to move.
+ *
+ * Four marks each: the five-question exam adds up to exactly 20 in whole
+ * quarters, the total publishing requires. The controls under test never depend
+ * on a question's mark.
+ */
 async function fiveQuestions(context, teacher) {
   const questions = [];
   for (let index = 1; index <= 5; index += 1) {
@@ -41,7 +47,7 @@ async function fiveQuestions(context, teacher) {
       text: 'سؤال ' + index + ' — حاصل جمع را انتخاب کنید.',
       options: ['۱', '۲', '۳', '۴'],
       correct: 0,
-      points: 1
+      points: 4
     });
     context.track('questions', question.id);
     questions.push(question);
@@ -68,7 +74,7 @@ test('exam controls — shuffle, previous-question lock and proctoring', async (
   const controlled = await H.createExam(teacher, {
     title: H.unique('آزمون کنترل‌شده'),
     settings: { shuffleQuestions: true, allowPreviousQuestion: false, proctoring: true },
-    questions: questions.map((question) => ({ questionId: question.id, points: 1 }))
+    questions: questions.map((question) => ({ questionId: question.id, points: 4 }))
   });
   context.track('exams', controlled.id);
 
@@ -215,7 +221,9 @@ test('exam controls — shuffle, previous-question lock and proctoring', async (
     const plain = await H.createExam(teacher, {
       title: H.unique('آزمون آزاد'),
       settings: {},
-      questions: questions.slice(0, 3).map((question) => ({ questionId: question.id, points: 1 }))
+      // Three questions carrying the 20-point total between them (7 + 7 + 6):
+      // the exam mark is the exam's own, not the bank row's.
+      questions: questions.slice(0, 3).map((question, index) => ({ questionId: question.id, points: [7, 7, 6][index] }))
     });
     context.track('exams', plain.id);
     expect(await H.publishExam(teacher, plain.id), 201, 'publish the plain exam');

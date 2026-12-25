@@ -222,7 +222,8 @@ test('CMQ teacher approval — a server-signed approval over complete content, w
       ctx,
       'POST',
       `/workspaces/${actor.workspaceId}/exams`,
-      { title, durationMinutes: 10, questions: questionIds.map((questionId) => ({ questionId, points: 2 })) },
+      // The publish gate requires the whole exam to add up to exactly 20 points.
+      { title, durationMinutes: 10, questions: questionIds.map((questionId) => ({ questionId, points: 20 })) },
       actor.token
     );
   }

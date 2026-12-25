@@ -247,7 +247,8 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
     ctx,
     'POST',
     `/workspaces/${owner.workspaceId}/exams`,
-    { title: 'آزمون منبع CMQ', durationMinutes: 30, questions: [{ questionId: sourceQuestionId, points: 2 }] },
+    // A publishable exam totals exactly 20 points.
+    { title: 'آزمون منبع CMQ', durationMinutes: 30, questions: [{ questionId: sourceQuestionId, points: 20 }] },
     owner.token
   );
   assert.equal(exam.status, 201, JSON.stringify(exam.body));
@@ -412,7 +413,7 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
       ctx,
       'POST',
       `/workspaces/${receiver.workspaceId}/exams`,
-      { title: 'آزمون پس از بازیابی', durationMinutes: 30, questions: [{ questionId: targetQuestionId, points: 2 }] },
+      { title: 'آزمون پس از بازیابی', durationMinutes: 30, questions: [{ questionId: targetQuestionId, points: 20 }] },
       receiver.token
     );
     assert.equal(attempted.status, 422, JSON.stringify(attempted.body));
@@ -429,7 +430,9 @@ test('a CMQ question restored into another workspace is re-keyed and re-proven, 
     );
     assert.equal(draft.status, 201, JSON.stringify(draft.body));
     await ctx.dataSource.query(
-      `INSERT INTO exam_questions (exam_id, question_id, position, points) VALUES ($1, $2, 0, 2)`,
+      // A full 20-point mark, so the refusal below is the CMQ gate and not the
+      // score table.
+      `INSERT INTO exam_questions (exam_id, question_id, position, points) VALUES ($1, $2, 0, 20)`,
       [draft.body.id, targetQuestionId]
     );
     const published = await api(ctx, 'POST', `/exams/${draft.body.id}/publish`, {}, receiver.token);

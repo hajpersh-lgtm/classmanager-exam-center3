@@ -237,7 +237,9 @@ test('student portal R6 — hard deadlines, workspace tenancy, role and concurre
   await t.test('1. an assignment deadline is a hard stop for the attempt expiry', async () => {
     const question = await createQuestion(teacherA, 'حاصل ۲ + ۳ چند است؟', ['۴', '۵', '۶'], 1, 2);
     // Three hours of exam time against a deadline three minutes away.
-    const examId = await publishExam(teacherA, 'آزمون با مهلت نزدیک', 180, [{ questionId: question, points: 2 }]);
+    // Publishing needs a 20-point score table in whole quarters, so the single
+    // question carries the whole exam mark.
+    const examId = await publishExam(teacherA, 'آزمون با مهلت نزدیک', 180, [{ questionId: question, points: 20 }]);
     const dueAt = new Date(Date.now() + 3 * 60 * 1000);
     const assignment = await assignExam(teacherA, examId, classA, { dueAt: dueAt.toISOString() });
     assert.equal(
@@ -442,9 +444,10 @@ test('student portal R6 — hard deadlines, workspace tenancy, role and concurre
   await t.test('5. parallel saves and submits deliver exactly one stable sheet', async () => {
     const qa = await createQuestion(teacherA, 'حاصل ۴ + ۴ چند است؟', ['۶', '۷', '۸', '۹'], 2, 2);
     const qb = await createQuestion(teacherA, 'حاصل ۳ + ۳ چند است؟', ['۵', '۶', '۷', '۸'], 1, 2);
+    // Two questions sharing the mandatory 20-point exam mark.
     const examId = await publishExam(teacherA, 'آزمون هم‌زمانی', 60, [
-      { questionId: qa, points: 2 },
-      { questionId: qb, points: 2 }
+      { questionId: qa, points: 10 },
+      { questionId: qb, points: 10 }
     ]);
     const assignment = await assignExam(teacherA, examId, classA);
     const started = await helpers.api(ctx, 'POST', `/student/assignments/${assignment.id}/start`, undefined, tokenS2);
@@ -536,7 +539,7 @@ test('student portal R6 — hard deadlines, workspace tenancy, role and concurre
     assert.equal(before.body.deliveredExams, 0, 'the fixture student starts with no delivered exam');
 
     const question = await createQuestion(teacherA, 'حاصل ۱ + ۱ چند است؟', ['۱', '۲', '۳'], 1, 2);
-    const examId = await publishExam(teacherA, 'آزمون رهاشده', 60, [{ questionId: question, points: 2 }]);
+    const examId = await publishExam(teacherA, 'آزمون رهاشده', 60, [{ questionId: question, points: 20 }]);
     const assignment = await assignExam(teacherA, examId, classA);
     const started = await helpers.api(ctx, 'POST', `/student/assignments/${assignment.id}/start`, undefined, tokenS3);
     assert.equal(started.status, 201, JSON.stringify(started.body));

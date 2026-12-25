@@ -229,32 +229,37 @@ test('student performance — released results only, taxonomy analysis and isola
   const essay = await createQuestion(owner, {
     type: 'essay',
     text: 'محیط یک مثلث را توضیح دهید.',
-    points: 2,
+    points: 4,
     subject: 'ریاضی',
     grade: 'ششم',
     chapter: 'هندسه',
     topic: 'محیط'
   });
 
+  // A published exam must total exactly 20 points. exam1 spreads them evenly
+  // over its five questions (5 × 4), so every percentage below is the same as
+  // it would be on a 10-point exam. exam2/exam3 have three questions, so the
+  // total is 7 + 6.5 + 6.5 — q1, the question this student always answers,
+  // carries 7 and a sheet with only q1 right scores 35%.
   const exam1 = await createExam(owner, 'آزمون جامع', [
-    { questionId: q1.id, points: 2 },
-    { questionId: q2.id, points: 2 },
-    { questionId: q3.id, points: 2 },
-    { questionId: untagged.id, points: 2 },
-    { questionId: essay.id, points: 2 }
+    { questionId: q1.id, points: 4 },
+    { questionId: q2.id, points: 4 },
+    { questionId: q3.id, points: 4 },
+    { questionId: untagged.id, points: 4 },
+    { questionId: essay.id, points: 4 }
   ]);
   const exam2 = await createExam(owner, 'آزمون دوم', [
-    { questionId: q1.id, points: 2 },
-    { questionId: q2.id, points: 2 },
-    { questionId: q3.id, points: 2 }
+    { questionId: q1.id, points: 7 },
+    { questionId: q2.id, points: 6.5 },
+    { questionId: q3.id, points: 6.5 }
   ]);
   const exam3 = await createExam(owner, 'آزمون سوم', [
-    { questionId: q1.id, points: 2 },
-    { questionId: q2.id, points: 2 },
-    { questionId: q3.id, points: 2 }
+    { questionId: q1.id, points: 7 },
+    { questionId: q2.id, points: 6.5 },
+    { questionId: q3.id, points: 6.5 }
   ]);
-  const exam4 = await createExam(owner, 'آزمون ناتمام', [{ questionId: q1.id, points: 2 }]);
-  const exam5 = await createExam(owner, 'آزمون تصحیح‌نشده', [{ questionId: q1.id, points: 2 }]);
+  const exam4 = await createExam(owner, 'آزمون ناتمام', [{ questionId: q1.id, points: 20 }]);
+  const exam5 = await createExam(owner, 'آزمون تصحیح‌نشده', [{ questionId: q1.id, points: 20 }]);
 
   const assignment1 = await assign(owner, exam1.id, classA.body.id);
   const assignment2 = await assign(owner, exam2.id, classA.body.id);
@@ -304,12 +309,13 @@ test('student performance — released results only, taxonomy analysis and isola
   assert.deepEqual(beforeRelease.timeline, []);
   assert.match(beforeRelease.notes.join(' '), /منتشر نشده/);
 
-  await finalizeAndRelease(owner, attempt1, { 4: 2 });
+  // The essay is worth 4 of the exam's 20 points; the teacher awards it fully.
+  await finalizeAndRelease(owner, attempt1, { 4: 4 });
 
   const firstRelease = await performance(student.token);
   assert.equal(firstRelease.summary.analyzable, 1);
   assert.equal(firstRelease.summary.graded, 2, 'both corrected sheets count as corrected, only the released one is analysed');
-  assert.equal(firstRelease.summary.averagePercentage, 60, '6 of 10 points');
+  assert.equal(firstRelease.summary.averagePercentage, 60, '12 of 20 points');
   assert.equal(firstRelease.summary.averageSuccessRate, 50, '2 correct out of 4 gradable questions');
   assert.equal(firstRelease.summary.correct, 2);
   assert.equal(firstRelease.summary.wrong, 1);
@@ -352,7 +358,7 @@ test('student performance — released results only, taxonomy analysis and isola
 
   const threeExams = await performance(student.token);
   assert.equal(threeExams.summary.analyzable, 3);
-  assert.equal(threeExams.summary.averagePercentage, 64.4, '(60 + 100 + 33.3) / 3');
+  assert.equal(threeExams.summary.averagePercentage, 65, '(60 + 100 + 35) / 3');
   assert.equal(threeExams.timeline.length, 3);
   assert.deepEqual(
     threeExams.timeline.map((point: any) => point.examTitle),
@@ -361,7 +367,7 @@ test('student performance — released results only, taxonomy analysis and isola
   );
   assert.equal(threeExams.trend.available, true);
   assert.equal(threeExams.trend.samples, 3);
-  assert.equal(threeExams.trend.delta, -26.7);
+  assert.equal(threeExams.trend.delta, -25);
   assert.equal(threeExams.trend.direction, 'down');
   assert.match(threeExams.trend.message, /افت/);
 
@@ -405,9 +411,9 @@ test('student performance — released results only, taxonomy analysis and isola
   const corrected = await performance(student.token);
   assert.equal(corrected.summary.analyzable, 3);
   const correctedFirst = corrected.exams.find((row: any) => row.examTitle === 'آزمون جامع');
-  assert.equal(correctedFirst.score, 4, 'the corrected essay score is reflected');
+  assert.equal(correctedFirst.score, 8, 'the corrected essay score is reflected (8 of 20 without it)');
   assert.equal(correctedFirst.percentage, 40);
-  assert.equal(corrected.summary.averagePercentage, 57.8);
+  assert.equal(corrected.summary.averagePercentage, 58.3, '(40 + 100 + 35) / 3');
 
   // ------------------------------- 6. a second teacher: real multi-workspace
 
@@ -428,7 +434,7 @@ test('student performance — released results only, taxonomy analysis and isola
     chapter: 'نور',
     topic: 'بازتاب'
   });
-  const otherExam = await createExam(other, 'آزمون فیزیک', [{ questionId: physicsQuestion.id, points: 2 }]);
+  const otherExam = await createExam(other, 'آزمون فیزیک', [{ questionId: physicsQuestion.id, points: 20 }]);
   const otherAssignment = await assign(other, otherExam.id, classB.body.id);
   const otherAttempt = await runAttempt(student, otherAssignment.id, { [physicsQuestion.id]: 0 });
   await finalizeAndRelease(other, otherAttempt);
@@ -504,7 +510,7 @@ test('student performance — released results only, taxonomy analysis and isola
     [untagged.id]: 1,
     [essay.id]: 'پاسخ دوم'
   });
-  await finalizeAndRelease(owner, attempt1Again, { 4: 2 });
+  await finalizeAndRelease(owner, attempt1Again, { 4: 4 });
 
   const deduped = await performance(student.token);
   assert.equal(deduped.summary.analyzable, 4, 'one exam is one point of the history');

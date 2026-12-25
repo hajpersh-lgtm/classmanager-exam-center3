@@ -669,7 +669,23 @@ export class ExamAssignment {
   @Column({ name: 'class_id', type: 'uuid', nullable: true }) classId: string | null;
   @Column({ name: 'student_id', type: 'uuid', nullable: true }) studentId: string | null;
   @Column({ type: 'varchar', length: 20, default: 'graded' }) type: string;
+  /**
+   * The assignment's own window. `due_at` (the end) predates this version and
+   * stays as it was; `starts_at` is NULL on every assignment created before it,
+   * which means "open immediately".
+   */
+  @Column({ name: 'starts_at', ...ts, nullable: true }) startsAt: Date | null;
   @Column({ name: 'due_at', ...ts, nullable: true }) dueAt: Date | null;
+  /**
+   * The assignment's editable duration in minutes. NULL means "use the exam's
+   * own duration", the behaviour every existing assignment already had.
+   */
+  @Column({ name: 'duration_minutes', type: 'int', nullable: true }) durationMinutes: number | null;
+  /**
+   * Per-assignment overrides of the exam controls (`shuffleQuestions`,
+   * `allowPreviousQuestion`). An empty object inherits the exam.
+   */
+  @Column({ type: 'jsonb', default: () => "'{}'::jsonb" }) settings: Record<string, unknown>;
   @Column({ type: 'boolean', default: true }) active: boolean;
   @Column({ name: 'created_by', type: 'uuid', nullable: true }) createdBy: string | null;
   @CreateDateColumn({ name: 'created_at', ...ts }) createdAt: Date;

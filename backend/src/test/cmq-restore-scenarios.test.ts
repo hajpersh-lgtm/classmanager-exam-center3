@@ -366,9 +366,10 @@ test('workspace restore scenarios: idempotence, chaining, collisions and rollbac
     {
       title: 'آزمون سناریوها',
       durationMinutes: 30,
+      // A publishable exam totals exactly 20 points in whole quarters.
       questions: [
-        { questionId: sourceCmqId, points: 2 },
-        { questionId: sourceOrdinaryId, points: 1 }
+        { questionId: sourceCmqId, points: 12 },
+        { questionId: sourceOrdinaryId, points: 8 }
       ]
     },
     owner.token
@@ -1099,7 +1100,7 @@ test('workspace restore scenarios: idempotence, chaining, collisions and rollbac
       ctx,
       'POST',
       `/workspaces/${receiver1.workspaceId}/exams`,
-      { title: 'آزمون پس از بازیابی', durationMinutes: 30, questions: [{ questionId: cmqTargetId, points: 2 }] },
+      { title: 'آزمون پس از بازیابی', durationMinutes: 30, questions: [{ questionId: cmqTargetId, points: 20 }] },
       receiver1.token
     );
     assert.equal(attempted.status, 422, JSON.stringify(attempted.body));
