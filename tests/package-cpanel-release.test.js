@@ -1,5 +1,4 @@
 import test from 'node:test';
-  fs.writeFileSync(path.join(publicDir, '.htaccess'), publicHtaccess);
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,14 +17,15 @@ test('the cPanel package follows fingerprinted app, recovery and brand assets', 
   const publicDir = path.join(root, 'public');
   const assetsDir = path.join(publicDir, 'assets');
   fs.mkdirSync(assetsDir, { recursive: true });
+  fs.writeFileSync(path.join(publicDir, '.htaccess'), publicHtaccess);
 
   const app = 'app.0123456789abcdef.js';
   const recovery = 'recovery-token.fedcba9876543210.js';
   const logo = 'brand-logo.1111111111111111.png';
   const icon = 'brand-icon.2222222222222222.png';
   fs.writeFileSync(path.join(publicDir, 'index.html'),
-    '<script src="/assets/' + recovery + '"></script>\n' +
-    '<script src="/assets/' + app + '"></script>\n');
+    '<script src="/assets/' + recovery + '"></script>\\n' +
+    '<script src="/assets/' + app + '"></script>\\n');
   fs.writeFileSync(path.join(assetsDir, app),
     "CM.brand.logo='/assets/" + logo + "'; CM.brand.icon='/assets/" + icon + "';");
   fs.writeFileSync(path.join(assetsDir, recovery), '/* recovery */');
@@ -48,6 +48,7 @@ test('the cPanel packager rejects a fixed-name or missing app bundle', (t) => {
   const publicDir = path.join(root, 'public');
   const assetsDir = path.join(publicDir, 'assets');
   fs.mkdirSync(assetsDir, { recursive: true });
+  fs.writeFileSync(path.join(publicDir, '.htaccess'), publicHtaccess);
   fs.writeFileSync(path.join(publicDir, 'index.html'), '<script src="/assets/app.js"></script>');
   fs.writeFileSync(path.join(assetsDir, 'app.js'), 'legacy');
 
@@ -56,7 +57,6 @@ test('the cPanel packager rejects a fixed-name or missing app bundle', (t) => {
     'public/index.html does not reference a fingerprinted app bundle'
   );
 });
-
 
 test('the cPanel packager rejects a public tree without the generated cache policy', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-package-no-htaccess-'));
@@ -85,5 +85,8 @@ test('the cPanel package collection and tar archive preserve public/.htaccess', 
   createArchive(treeDir, archive);
   const listing = spawnSync('tar', ['-tzf', archive], { encoding: 'utf8' });
   assert.equal(listing.status, 0, listing.stderr || listing.stdout);
-  assert.match(listing.stdout, /(?:^|\\n)\\.\\/public\\/\\.htaccess(?:\\n|$)/);
+  assert.ok(
+    listing.stdout.split(/\\r?\\n/).includes('./public/.htaccess'),
+    'the deterministic release archive must include the public .htaccess dotfile'
+  );
 });
