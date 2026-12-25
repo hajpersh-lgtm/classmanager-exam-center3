@@ -1567,6 +1567,11 @@ function buildFakeCheckout() {
     'public/assets/' + appAsset,
     "CM.brand.logo='/assets/" + logoAsset + "'; CM.brand.icon='/assets/" + iconAsset + "';\\n"
   );
+  writeFile(
+    dir,
+    'public/assets/.htaccess',
+    fs.readFileSync(path.join(root, 'deploy', 'cpanel', 'public-assets.htaccess'), 'utf8')
+  );
   writeFile(dir, 'public/assets/' + recoveryAsset, '/* recovery */\\n');
   writeFile(dir, 'public/assets/' + logoAsset, 'logo\\n');
   writeFile(dir, 'public/assets/' + iconAsset, 'icon\\n');

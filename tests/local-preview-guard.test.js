@@ -214,7 +214,17 @@ async function offlineScreen(attributes, options) {
   const withLocal = Boolean(options && options.withLocal);
   const files = (withLocal ? [ui('local-preview.js')] : []).concat([ui('server.js')]);
   const CM = load(attributes, files);
-  CM.api = { createClient: () => ({ on() {}, health: async () => false }) };
+  CM.api = {
+    createClient: () => ({
+      on() {},
+      health: async () => false,
+      get: async () => {
+        const error = new Error('offline');
+        error.status = 0;
+        throw error;
+      }
+    })
+  };
   await CM.server.start();
   return { CM, text: textOf(globalThis.document.getElementById('app')) };
 }

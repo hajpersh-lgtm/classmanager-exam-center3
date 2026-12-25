@@ -67,7 +67,10 @@ test('the bell shows the unread count and lists the inbox', async () => {
   assert.equal(count.textContent, '۳');
   assert.equal(count.hidden, false);
 
-  buttons(bell).find((button) => button.getAttribute('aria-label') === 'اعلان‌ها').click();
+  // The unread count is part of the button's accessible name, so a screen
+  // reader hears how many notifications are waiting.
+  assert.equal(count.getAttribute('aria-hidden'), 'true');
+  buttons(bell).find((button) => button.getAttribute('aria-label') === 'اعلان‌ها (۳ خوانده‌نشده)').click();
   await settle();
   assert.equal(client.calls[1], '/notifications?pageSize=10');
   assert.match(bell.textContent, /پاسخ جدید پشتیبانی/);
