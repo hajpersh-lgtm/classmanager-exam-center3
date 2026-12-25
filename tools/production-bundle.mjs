@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 export function externalizeBrandPngDataUris(code) {
   const assets = [];
   const rewritten = String(code).replace(
-    /\\b(logo|icon):\\s*'(data:image\\/png;base64,([A-Za-z0-9+/=]+))'/g,
+    /\b(logo|icon):\s*'(data:image\/png;base64,([A-Za-z0-9+/=]+))'/g,
     (match, key, dataUri, base64) => {
       const bytes = Buffer.from(base64, 'base64');
       if (!bytes.length || bytes.toString('base64') !== base64) {
