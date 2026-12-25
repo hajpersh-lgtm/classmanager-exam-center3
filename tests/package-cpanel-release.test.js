@@ -67,6 +67,19 @@ test('the cPanel packager rejects a public tree without the generated cache poli
   assert.equal(productionFrontendProblem(root), 'public/.htaccess is missing');
 });
 
+test('the cPanel packager rejects a modified public cache policy', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-package-altered-htaccess-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const publicDir = path.join(root, 'public');
+  fs.mkdirSync(publicDir, { recursive: true });
+  fs.writeFileSync(path.join(publicDir, '.htaccess'), publicHtaccess + '\\n# unexpected rule');
+  fs.writeFileSync(path.join(publicDir, 'index.html'), '<html></html>');
+  assert.equal(
+    productionFrontendProblem(root),
+    'public/.htaccess does not match the reviewed Passenger static-asset cache policy'
+  );
+});
+
 test('the cPanel package collection and tar archive preserve public/.htaccess', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-package-dotfile-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
