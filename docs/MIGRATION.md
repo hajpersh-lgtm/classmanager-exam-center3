@@ -8,7 +8,7 @@ Two migration paths exist and they are independent:
 
 ## 1. Server schema migrations
 
-Forty-six migrations are registered in `backend/src/database/migrations`, applied in registry
+Fifty migrations are registered in `backend/src/database/migrations`, applied in registry
 order by `npm run migrate` (`node dist/database/run-migrations.js`). The runner records each
 applied migration in the `migrations` table and skips it afterwards. Each migration runs in
 its own transaction (`transaction: 'each'`): a failing migration rolls itself back and stops
@@ -33,6 +33,10 @@ the run, leaving earlier ones applied.
 | 43 | `1700000004300-CmqSourceDocuments` | The uploaded source document a CMQ review is grounded in: the digest of the bytes the server read and the extracted text of every page. |
 | 44 | `1700000004400-CmqIntegrityConstraints` | Foreign keys and guards for those grounding tables, so a document cannot outlive its workspace and a review cannot cite a document that is gone. |
 | 45 | `1700000004500-CmqQuestionRegistry` | `cmq_question_registry`: the server's own record of each question's CMQ classification, outside the editable payload, back-filled from the payloads as `cmq` or `legacy_unclassified`. **The API reads this table during bootstrap**, so a release started before this migration is applied does not boot at all (§1.4.1). |
+| 46 | `1700000004600-CmqAnswerConfirmations` | Server-authenticated teacher confirmation of CMQ answer keys, including answer/content fingerprints and a server signature. Existing review sessions are not back-filled. |
+| 47 | `1700000004700-ExamNavigationProgress` | `exam_attempts.furthest_index`, initialized to `0` for existing attempts and made `NOT NULL DEFAULT 0`, to enforce the no-previous-question rule server-side. |
+| 48 | `1700000004800-ExamProctoringEvents` | Append-only `exam_proctoring_events` table and indexes for attempt/time and workspace/time. |
+| 49 | `1700000004900-ExamAssignmentWindows` | `exam_assignments.starts_at`, `duration_minutes`, `settings`, and a validated constraint requiring start before due time when both exist. |
 
 The cPanel runtime does **not** apply migrations on startup: `deploy/cpanel/server.js` starts
 only the API. The GitHub production-publish workflow builds and uploads the release over FTPS;
@@ -178,6 +182,88 @@ SELECT count(*) FROM students
 C1 returns both names, C2 contains `rejected`, C3's two counts are equal, and C4 equals the
 number of legacy students (they register a national code after the upgrade).
 
+### 1.3.1 Checks for migrations 46–49 (PR #146)
+
+These are the four additive migrations introduced by commit
+`adc70d45ca5b8350f14778c91f2e0488e91494f5`. They are applied in registry order after
+`CmqQuestionRegistry1700000004500`. The expected production baseline must be confirmed from
+the live `xdars_exam` ledger; do not infer it from the deployed application version alone.
+
+**Before applying:**
+
+```sql
+SELECT current_database(), current_user;
+SELECT name FROM migrations ORDER BY id DESC LIMIT 5;
+```
+
+The target must be exactly `xdars_exam`. If the last applied migration is not
+`CmqQuestionRegistry1700000004500` (or the four target migrations are already recorded), stop
+and reconcile the live ledger with the signed artifact. Do not manually insert ledger rows or
+skip migrations. The migration runner itself enforces that the applied ledger is a prefix of the
+signed registry.
+
+**After applying:**
+
+```sql
+-- 46: the answer-confirmation evidence table and its uniqueness rule exist
+SELECT to_regclass('public.cmq_answer_confirmations') AS table_name;
+SELECT indexname FROM pg_indexes
+ WHERE schemaname = 'public' AND tablename = 'cmq_answer_confirmations'
+ ORDER BY indexname;
+SELECT conname FROM pg_constraint
+ WHERE conrelid = 'public.cmq_answer_confirmations'::regclass
+   AND conname = 'cmq_answer_confirmations_review_draft_uq';
+
+-- 47: all existing and new attempts have a defined progress counter
+SELECT count(*) FILTER (WHERE furthest_index IS NULL) AS null_progress,
+       min(furthest_index) AS min_progress
+  FROM exam_attempts;
+SELECT column_name, is_nullable, column_default
+  FROM information_schema.columns
+ WHERE table_schema = 'public' AND table_name = 'exam_attempts'
+   AND column_name = 'furthest_index';
+
+-- 48: the event table and both access indexes exist
+SELECT to_regclass('public.exam_proctoring_events') AS table_name;
+SELECT indexname FROM pg_indexes
+ WHERE schemaname = 'public' AND tablename = 'exam_proctoring_events'
+ ORDER BY indexname;
+
+-- 49: assignment window columns and validated constraint exist
+SELECT column_name, data_type, is_nullable, column_default
+  FROM information_schema.columns
+ WHERE table_schema = 'public' AND table_name = 'exam_assignments'
+   AND column_name IN ('starts_at', 'duration_minutes', 'settings')
+ ORDER BY column_name;
+SELECT conname, convalidated, pg_get_constraintdef(oid)
+  FROM pg_constraint
+ WHERE conrelid = 'public.exam_assignments'::regclass
+   AND conname = 'exam_assignments_window_check';
+
+-- Ledger: all four target migrations must be recorded as applied
+SELECT name FROM migrations
+ WHERE name IN (
+   'CmqAnswerConfirmations1700000004600',
+   'ExamNavigationProgress1700000004700',
+   'ExamProctoringEvents1700000004800',
+   'ExamAssignmentWindows1700000004900'
+ )
+ ORDER BY name;
+```
+
+Expected: the evidence table, indexes and named uniqueness constraint exist; no attempt has a
+NULL `furthest_index`; the column is `NOT NULL` with default `0`; the proctoring table and
+both indexes exist; the three assignment columns exist; and
+`exam_assignments_window_check` is validated. The ledger query returns exactly four rows.
+Existing assignments intentionally retain `starts_at = NULL` and
+`duration_minutes = NULL` unless explicitly set later; do not backfill them with guessed values.
+The migration is additive and does not rewrite answers, attempts, grades or published results.
+
+**Rollback warning:** do not run TypeORM `down` migrations as a release rollback. Migration 46
+can remove teacher answer-confirmation evidence, 48 can remove proctoring events, and 49 removes
+assignment scheduling/settings data. The supported recovery is the verified pre-migration
+custom-format dump and the documented restore procedure, not a schema-only `down`.
+
 ### 1.3.1 The migration gate (R11)
 
 The runner refuses to touch a real database without an explicit decision, and it decides
@@ -226,10 +312,12 @@ must attest to a completed migration, not an intended future action.
    SELECT current_database(), current_user;
    SELECT name FROM migrations ORDER BY id DESC LIMIT 1;
    ```
-   For the Content Studio change based on deployed commit
-   `e4ff98f10698073711e569ea8b4e38e56efbdc8a`, the expected existing baseline is
-   `CmqImportApproval1700000003400`. If it differs, stop and reconcile the actual schema;
-   do not assume that seven migrations are pending.
+   For the PR #146 release based on commit
+   `adc70d45ca5b8350f14778c91f2e0488e91494f5`, the expected pre-release baseline, if the
+   production database is current with the last deployed schema, is
+   `CmqQuestionRegistry1700000004500`. Confirm this against the live ledger before doing
+   anything; if it differs, stop and reconcile the actual schema. Do not assume the baseline
+   from the commit or health endpoint.
 4. **Run the approved one-shot runner only after the target build is available on the host**.
    The approved entry point is the migration artifact's runner
    (`docs/MIGRATION-ARTIFACT.md` §5): it verifies the signed artifact, the target database, the
@@ -243,13 +331,11 @@ must attest to a completed migration, not an intended future action.
    ```sql
    SELECT name FROM migrations ORDER BY id DESC LIMIT 7;
    ```
-   For the Content Studio release, the seven expected names are
-   `AiContentStudio1700000003500`, `AiContentStudioRunGuard1700000003600`,
-   `AiContentStudioRequestSources1700000003700`,
-   `ContentStudioAuditHardening1700000003800`,
-   `ContentStudioLicenseRightsAndSendLease1700000003900`,
-   `ContentStudioContentRevision1700000004000`, and
-   `ContentStudioProviderCredentials1700000004100`.
+   For PR #146, the four expected new names are
+   `CmqAnswerConfirmations1700000004600`, `ExamNavigationProgress1700000004700`,
+   `ExamProctoringEvents1700000004800`, and `ExamAssignmentWindows1700000004900`.
+   Run the detailed schema checks in §1.3.1 as well; a ledger row alone does not prove that
+   the columns, constraints and indexes are correct.
 6. **Restart and verify the application** only after schema verification. Check
    `/api/v1/health/ready` and `/api/v1/health`; health proves the running commit, not that
    the database schema is current.
