@@ -47,7 +47,10 @@
       spellcheck: 'false',
       inputmode: 'numeric',
       'aria-label': opts.ariaLabel || (withTime ? 'تاریخ و زمان' : 'تاریخ'),
-      placeholder: opts.placeholder || (withTime ? '۱۴۰۴/۰۹/۱۲ ۱۴:۳۰' : '۱۴۰۴/۰۹/۱۲')
+      // The placeholder is a prompt, never a date: a real-looking example is
+      // read as a value already recorded. The typing format moves to the title.
+      placeholder: opts.placeholder || (withTime ? 'انتخاب تاریخ و ساعت' : 'انتخاب تاریخ'),
+      title: opts.title || (withTime ? 'قالب: ۱۴۰۴/۰۹/۱۲ ۱۴:۳۰' : 'قالب: ۱۴۰۴/۰۹/۱۲')
     });
     if (opts.id) input.id = opts.id;
 

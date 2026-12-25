@@ -583,6 +583,13 @@ textarea.input { min-height: 82px; resize: vertical; line-height: 1.9; }
 .score-plan { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
 .score-plan .card-head { padding: 0 0 8px; }
 .score-plan .card-head h4 { font-size: 13px; font-weight: var(--weight-bold); color: var(--ink); margin: 0; }
+/* The proposal's own action is the footer's primary button: it comes first in
+   the row and takes the whole width of a phone footer, so it is never missed
+   beside «انصراف». */
+.modal-foot .score-plan-apply { flex: 1 1 auto; }
+@media (max-width: 640px) {
+  .modal-foot .score-plan-apply { flex: 1 1 100%; }
+}
 /* Assignment form: a titled block per group of fields, and the settings the
    form is about to save stated once, in words. */
 .form-section-head {

@@ -4089,8 +4089,12 @@
         scorePlanTable(proposal, positionOf)
       )
     );
-    // The primary action belongs in the footer, where every modal keeps it.
-    modal.footer.appendChild(applyBtn);
+    // The primary action belongs in the footer, where every modal keeps it, and
+    // it comes first: in this RTL layout that is the reading edge, ahead of
+    // «انصراف». On a phone it takes the whole row, so it can never be squeezed
+    // beside the cancel button or pushed out of the panel.
+    applyBtn.classList.add('score-plan-apply');
+    modal.footer.insertBefore(applyBtn, modal.footer.firstChild);
   }
 
   async function renderExams(body) {
@@ -4563,6 +4567,55 @@
   }
 
   /**
+   * The badge each answer state shows on a grading card. The tones follow the
+   * app's badge palette: green for a full mark, amber for a partial one, red
+   * for a wrong one, gray when the student answered nothing at all, and violet
+   * for a mark the teacher set by hand. A manual answer the teacher has not
+   * marked yet keeps its own waiting state instead of being called wrong.
+   */
+  const ANSWER_STATE_VIEWS = {
+    full: { label: 'پاسخ کامل', tone: 'green' },
+    partial: { label: 'ناقص', tone: 'orange' },
+    wrong: { label: 'پاسخ نادرست', tone: 'red' },
+    unanswered: { label: 'بی‌پاسخ', tone: 'gray' },
+    awaiting: { label: 'در انتظار نمرهٔ دستی', tone: 'orange' },
+    manual: { label: 'نمرهٔ دستی', tone: 'violet' }
+  };
+
+  /**
+   * Whether the student wrote anything for a question. Grouped true/false and
+   * matching answers are objects of sub-answers, so one answered statement is
+   * enough; an empty map is no answer.
+   */
+  function hasStudentAnswer(answer) {
+    if (answer == null || answer === '') return false;
+    if (Array.isArray(answer)) return answer.some(hasStudentAnswer);
+    if (typeof answer === 'object') {
+      const values = Object.values(answer);
+      return values.length > 0 && values.some(hasStudentAnswer);
+    }
+    return true;
+  }
+
+  /**
+   * The state of one answer. The mark decides between full and partial, so the
+   * badge is recomputed whenever the score box changes.
+   */
+  function answerStateOf(question, total) {
+    if (!question) return 'unanswered';
+    // Saving a sheet records the teacher's mark on every question, so a set
+    // mark alone does not make an answer manual: only an answer that cannot be
+    // graded automatically has those two states.
+    if (question.requiresManual === true) return question.teacherScore != null ? 'manual' : 'awaiting';
+    if (!hasStudentAnswer(question.answer)) return 'unanswered';
+    const points = Number(question.points) || 0;
+    const mark = Number(total) || 0;
+    if (points > 0 && mark >= points) return 'full';
+    if (mark > 0) return 'partial';
+    return 'wrong';
+  }
+
+  /**
    * What a score box starts with: the teacher's own mark, else the partial mark
    * suggested for a near answer, else the automatic mark. The box stays
    * editable and the value it holds when the sheet is saved is the final mark.
@@ -4644,6 +4697,14 @@
         // The three marks stay apart: the question's own mark, the machine's
         // mark and the mark this answer will actually carry.
         const finalBadge = D.badge('نمرهٔ نهایی: —', 'green');
+        // The state of this answer as one badge the teacher reads first; it
+        // follows the score box while the mark is edited.
+        const stateBadge = D.badge('', 'gray');
+        const paintState = (total) => {
+          const view = ANSWER_STATE_VIEWS[answerStateOf(question, total)];
+          stateBadge.textContent = view.label;
+          stateBadge.className = 'badge badge-' + view.tone;
+        };
         const markInputs = [];
         // A manual answer nobody has marked yet has no final mark to show: the
         // box is prefilled with the automatic zero, and printing it as «نمرهٔ
@@ -4652,6 +4713,7 @@
         const updateMarks = (edited) => {
           if (awaitingManual && edited !== true) {
             finalBadge.textContent = 'نمرهٔ نهایی: —';
+            paintState(null);
             return;
           }
           const total = U.sum(markInputs, (entry) => {
@@ -4659,6 +4721,7 @@
             return raw === '' ? Number(entry.auto) || 0 : Number(raw) || 0;
           });
           finalBadge.textContent = 'نمرهٔ نهایی: ' + U.faNum(U.roundTo(total, 2));
+          paintState(total);
         };
         let score = null;
         if (!statements.length) {
@@ -4705,9 +4768,9 @@
               { class: 'card-head' },
               h('h3', { text: 'سؤال ' + U.faNum(position + 1) + ' — ' + typeLabel(question.type) }),
               h('div', { class: 'inline' },
+                stateBadge,
                 D.badge('بارم سؤال: ' + U.faNum(question.points), 'violet'),
                 D.badge('نمرهٔ خودکار: ' + U.faNum(autoMark), 'gray'),
-                awaitingManual ? D.badge('در انتظار نمرهٔ دستی', 'orange') : null,
                 finalBadge)
             ),
             h('p', { text: question.text }),
