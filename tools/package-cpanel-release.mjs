@@ -217,7 +217,7 @@ export function productionFrontendProblem(treeDir) {
     return 'public/index.html is missing';
   }
 
-  const appMatch = /<script src="\\/assets\\/(app\\.[a-f0-9]{16}\\.js)"><\\/script>/.exec(html);
+  const appMatch = /<script src="\/assets\/(app\.[a-f0-9]{16}\.js)"><\/script>/.exec(html);
   if (!appMatch) return 'public/index.html does not reference a fingerprinted app bundle';
   const appPath = path.join(publicDir, 'assets', appMatch[1]);
   if (!fs.existsSync(appPath) || !fs.statSync(appPath).isFile()) {
