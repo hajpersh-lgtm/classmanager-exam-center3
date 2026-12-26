@@ -100,32 +100,34 @@ from `CMEC_REPO_ROOT`. A build that uploads only `backend/dist` fails at boot wi
 
 ### Static-asset cache policy
 
-Passenger forwards the request to the Node.js application — the production
-responses carry Express's own `x-powered-by` header — so a web-server rules file
-such as `public/assets/.htaccess` is never consulted for these files and is not
-generated or shipped. The policy is applied by the application itself, in the
-`setHeaders` hook of the `express.static` middleware
-(`backend/src/common/static-frontend.ts`):
+The current TNTcloud deployment has a host-specific LiteSpeed mapping for the
+published files under `/home/xdars/xdars/public`. Although this directory is
+outside the domain's `public_html/exam` document root, an HTTP probe confirmed
+that a response for `/assets/<fingerprinted-file>` reads the
+`/home/xdars/xdars/public/.htaccess` file: a temporary marker header placed
+there appeared on the real asset response. The same probe was not affected by
+`/home/xdars/public_html/exam/.htaccess`. Treat this observed mapping as the
+source of truth for the current TNTcloud host; do not assume it applies to
+another hosting layout without testing.
 
-- a file whose name carries the build's 16-hex content fingerprint
-  (`app.<hash>.js`, `brand-logo.<hash>.png`, and the same shape for CSS, images
-  and fonts if a future build fingerprints them) is sent with
-  `Cache-Control: public, max-age=31536000, immutable`;
-- a file without a fingerprint (for example `src/styles/app.css` or the KaTeX
-  fonts) keeps the default revalidating cache (`max-age=0` with `ETag` and
-  `Last-Modified`);
-- `index.html` and the SPA fallback answer `Cache-Control: no-cache`, so every
-  release is discovered on the next visit;
-- every `/api/v1` response stays `Cache-Control: no-store` (set in
-  `backend/src/main.ts`);
-- a missing file under `/assets/` answers a real `404` (`text/plain`), never the
-  HTML page;
-- the decision is made from the resolved file path, so a query string cannot
-  change it; `HEAD`, `Range`, `ETag` and `Last-Modified` are handled by
-  `express.static` unchanged.
+The frontend build therefore generates `public/.htaccess` every time it
+recreates the `public/` tree, and the cPanel release package ships and validates
+that file. Its rules:
 
-Do not edit or replace the cPanel/Passenger-managed `.htaccess` at
-`public/.htaccess` or `public_html/exam`; no release needs one under `public/`.
+- un-fingerprinted static files (CSS, JS, images and fonts): `Cache-Control: no-cache`;
+- 16-hex fingerprinted static assets: `Cache-Control: public, max-age=31536000, immutable`.
+
+The fingerprinted rule follows the general static rule and overrides it for
+content-addressed filenames. The two real responses were checked with
+`curl`: the app JS returned the immutable one-year policy, while the
+un-fingerprinted stylesheet returned `no-cache`.
+
+HTML and SPA fallback responses continue to use `no-cache`; API responses
+continue to use `no-store`. Both were independently confirmed on Production.
+Do not place the asset rules in `public_html/exam/.htaccess`: the actual static
+asset response did not inherit them. Do not remove the generated
+`public/.htaccess` from the build or release package, or the successful
+Production cache behavior will be lost on the next release.
 
 #### Manual check against a deployed host
 

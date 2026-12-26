@@ -68,6 +68,7 @@ export const RELEASE_PATHS = [
 /** Files the release must contain once the tree is collected. */
 export const REQUIRED_FILES = [
   'public/index.html',
+  'public/.htaccess',
   'backend/dist/main.js',
   'backend/dist/database/run-migrations.js',
   'deploy/cpanel/server.js',
@@ -217,11 +218,11 @@ export function productionFrontendProblem(treeDir) {
     return 'public/index.html is missing';
   }
 
-  // The static-asset cache policy is applied by the application
-  // (backend/src/common/static-frontend.ts), which serves these files itself.
-  // A release must not carry a second, contradictory web-server rules file.
+  // LiteSpeed serves existing files from public/ directly, so the one
+  // supported static cache policy lives at public/.htaccess. A nested rules
+  // file could override it and is deliberately refused.
   if (fs.existsSync(path.join(publicDir, 'assets', '.htaccess'))) {
-    return 'public/assets/.htaccess must not ship: the application sets asset cache headers itself';
+    return 'public/assets/.htaccess must not ship: the root public/.htaccess is the single static cache policy';
   }
 
   const appMatch = /<script src="\/assets\/(app\.[a-f0-9]{16}\.js)"><\/script>/.exec(html);
@@ -239,6 +240,13 @@ export function productionFrontendProblem(treeDir) {
   }
 
   const bundle = fs.readFileSync(appPath, 'utf8');
+  const katexMatch = /\/assets\/(katex\.[a-f0-9]{16}\.js)/.exec(bundle);
+  if (!katexMatch) return 'the production app bundle does not reference a fingerprinted deferred KaTeX asset';
+  const katexPath = path.join(publicDir, 'assets', katexMatch[1]);
+  if (!fs.existsSync(katexPath) || !fs.statSync(katexPath).isFile()) {
+    return 'the production app bundle references a missing deferred KaTeX asset: ' + katexMatch[1];
+  }
+
   const brandAssets = [...bundle.matchAll(/\/assets\/(brand-(?:logo|icon)\.[a-f0-9]{16}\.png)/g)]
     .map((match) => match[1]);
   const uniqueBrandAssets = [...new Set(brandAssets)];
@@ -250,6 +258,21 @@ export function productionFrontendProblem(treeDir) {
     if (!fs.existsSync(assetPath) || !fs.statSync(assetPath).isFile()) {
       return 'the production app bundle references a missing brand asset: ' + filename;
     }
+  }
+
+  let cachePolicy;
+  try {
+    cachePolicy = fs.readFileSync(path.join(publicDir, '.htaccess'), 'utf8');
+  } catch {
+    return 'public/.htaccess is missing the LiteSpeed static cache policy';
+  }
+  const fingerprintMatcher = String.raw`FilesMatch "\.[a-f0-9]{16}\.`;
+  if (
+    !cachePolicy.includes('Header set Cache-Control "no-cache"') ||
+    !cachePolicy.includes('Header set Cache-Control "public, max-age=31536000, immutable"') ||
+    !cachePolicy.includes(fingerprintMatcher)
+  ) {
+    return 'public/.htaccess is missing the required static cache rules';
   }
   return null;
 }

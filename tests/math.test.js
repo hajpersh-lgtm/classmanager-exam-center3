@@ -198,7 +198,7 @@ test('an oversized formula list is capped before rendering', () => {
 test('the app references the vendored renderer locally, never a CDN', () => {
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   assert.match(html, /<link rel="stylesheet" href="\/src\/vendor\/katex\/katex\.min\.css">/);
-  assert.match(html, /<script src="\/src\/vendor\/katex\/katex\.min\.js"><\/script>/);
+  assert.match(html, /<script src="\/src\/vendor\/katex\/katex\.min\.js" data-lazy-production><\/script>/);
   assert.match(html, /<script src="\/src\/core\/math\.js"><\/script>/);
   assert.equal(/fonts\.googleapis|cdn\.jsdelivr|unpkg\.com|cdnjs/.test(html), false);
 });
