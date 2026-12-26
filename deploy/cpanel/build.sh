@@ -164,7 +164,7 @@ fi
 if ! grep -Fq 'Header set Cache-Control "public, max-age=31536000, immutable"' "$APP_ROOT/public/.htaccess"; then
   die "public/.htaccess is missing the immutable policy for fingerprinted assets"
 fi
-if ! grep -Fq 'FilesMatch "\\.[a-f0-9]{16}\\.' "$APP_ROOT/public/.htaccess"; then
+if ! grep -Fq 'FilesMatch "\.[a-f0-9]{16}\.' "$APP_ROOT/public/.htaccess"; then
   die "public/.htaccess is missing the fingerprinted-asset filename matcher"
 fi
 app_asset=$(sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p' "$APP_ROOT/public/index.html")
