@@ -1554,6 +1554,7 @@ function buildFakeCheckout() {
   const recoveryAsset = 'recovery-token.fedcba9876543210.js';
   const logoAsset = 'brand-logo.1111111111111111.png';
   const iconAsset = 'brand-icon.2222222222222222.png';
+  const katexAsset = 'katex.3333333333333333.js';
   writeFile(
     dir,
     'public/index.html',
@@ -1565,9 +1566,18 @@ function buildFakeCheckout() {
   writeFile(
     dir,
     'public/assets/' + appAsset,
-    "CM.brand.logo='/assets/" + logoAsset + "'; CM.brand.icon='/assets/" + iconAsset + "';\\n"
+    "CM.brand.logo='/assets/" + logoAsset + "'; CM.brand.icon='/assets/" + iconAsset +
+      "'; CM.mathAsset='/assets/" + katexAsset + "';\\n"
   );
   writeFile(dir, 'public/assets/' + recoveryAsset, '/* recovery */\\n');
+  writeFile(dir, 'public/assets/' + katexAsset, '/* deferred KaTeX */\\n');
+  writeFile(dir, 'public/.htaccess',
+    '<IfModule mod_headers.c>\n' +
+    '<FilesMatch "\\.[a-f0-9]{16}\\.(js|css)$">\n' +
+    'Header set Cache-Control "no-cache"\n' +
+    'Header set Cache-Control "public, max-age=31536000, immutable"\n' +
+    '</FilesMatch>\n' +
+    '</IfModule>\n');
   writeFile(dir, 'public/assets/' + logoAsset, 'logo\\n');
   writeFile(dir, 'public/assets/' + iconAsset, 'icon\\n');
   writeFile(dir, 'backend/dist/main.js', 'main\n');
@@ -1595,7 +1605,8 @@ test('the packager ships only the runtime tree and describes it exactly', tarTes
 
   const paths = result.manifest.files.map((entry) => entry.path);
   assert.ok(paths.includes('public/index.html'));
-  assert.equal(paths.some((entry) => entry.endsWith('.htaccess')), false, 'cache headers are set by the application, not a web-server rules file');
+  assert.ok(paths.includes('public/.htaccess'), 'LiteSpeed static cache rules ship with the public tree');
+  assert.equal(paths.includes('public/assets/.htaccess'), false, 'the cache policy has one root-level rules file');
   assert.ok(paths.includes('backend/dist/main.js'));
   assert.ok(paths.includes('src/core/grading.js'));
   assert.ok(paths.includes('deploy/cpanel/server.js'));
