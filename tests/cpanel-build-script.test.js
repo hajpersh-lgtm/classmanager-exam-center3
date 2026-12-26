@@ -16,7 +16,7 @@ test('cPanel build script has valid POSIX shell syntax', () => {
 });
 
 test('the cPanel build requires the generated LiteSpeed static cache policy', () => {
-  assert.match(script, /require_file public\\/\\.htaccess/);
+  assert.ok(script.includes('require_file public/.htaccess'));
   assert.match(script, /Header set Cache-Control "no-cache"/);
   assert.match(script, /Header set Cache-Control "public, max-age=31536000, immutable"/);
   assert.match(script, /fingerprinted deferred KaTeX vendor/);

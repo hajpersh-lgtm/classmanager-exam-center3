@@ -139,7 +139,7 @@ test('production brand PNG data URIs become byte-identical fingerprinted assets'
 
 test('the published bundle carries no local-workspace API', async () => {
   const { selectProductionSources, findLocalPreviewLeaks, LOCAL_PREVIEW_MARKERS } = await loadBundleTools();
-  const { selected, excluded } = selectProductionSources(html);
+  const { selected, excluded, lazyProduction } = selectProductionSources(html);
 
   // Control: the full page trips EVERY marker, so the detector still matches the
   // code it is meant to watch. A stale marker list fails here instead of passing
