@@ -64,7 +64,7 @@ class FakeNode {
   }
 }
 
-function loadMath(katex) {
+function loadMath(katex, deferredProduction = true) {
   const head = new FakeNode('head');
   const documentElement = new FakeNode('html');
   const document = {
@@ -75,7 +75,9 @@ function loadMath(katex) {
   const sandbox = { document };
   sandbox.globalThis = sandbox;
   if (katex) sandbox.katex = katex;
-  const runtimeSource = source.replace('__CM_KATEX_ASSET_URL__', '/assets/katex.test.js');
+  const runtimeSource = deferredProduction
+    ? source.replace('__CM_KATEX_ASSET_URL__', '/assets/katex.test.js')
+    : source;
   vm.runInNewContext(runtimeSource, sandbox, { filename: sourcePath });
   return { CM: sandbox.CM, head, sandbox };
 }
@@ -148,12 +150,29 @@ test('a failed stylesheet keeps formulas readable and retries even after the eng
   assert.match(secondHolder.innerHTML, /class="katex"/);
 });
 
-test('a preloaded KaTeX engine preserves synchronous rendering and makes no requests', () => {
-  const runtime = loadMath(fakeKatex);
+test('an eagerly loaded KaTeX engine preserves synchronous rendering in development and offline builds', () => {
+  const runtime = loadMath(fakeKatex, false);
   const host = new FakeNode('div');
   const box = runtime.CM.math.appendFormulas(host, ['x + 1']);
   assert.match(box.children[0].innerHTML, /class="katex"/);
   assert.equal(runtime.head.children.length, 0);
+});
+
+test('a preloaded KaTeX engine in Production still waits for its deferred stylesheet', async () => {
+  const runtime = loadMath(fakeKatex);
+  const host = new FakeNode('div');
+  const box = runtime.CM.math.appendFormulas(host, ['x + 1']);
+  const holder = box.children[0];
+
+  assert.match(holder.children[0].className, /math-fallback/);
+  const styles = runtime.head.children.filter((node) => node.tagName === 'LINK');
+  const scripts = runtime.head.children.filter((node) => node.tagName === 'SCRIPT');
+  assert.equal(styles.length, 1, 'the deferred stylesheet is requested');
+  assert.equal(scripts.length, 0, 'an existing KaTeX engine is not downloaded again');
+
+  styles[0].onload();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(holder.innerHTML, /class="katex"/);
 });
 
 test('unsafe formula commands keep the readable fallback and do not load KaTeX', () => {
