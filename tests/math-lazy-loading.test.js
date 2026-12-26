@@ -118,6 +118,36 @@ test('Production loads KaTeX JS and CSS only when formulas are present, then upg
   assert.match(holders[1].innerHTML, /class="katex"/);
 });
 
+test('a failed stylesheet keeps formulas readable and retries even after the engine loads', async () => {
+  const runtime = loadMath();
+  const host = new FakeNode('div');
+  const firstBox = runtime.CM.math.appendFormulas(host, ['x + 1']);
+  const firstHolder = firstBox.children[0];
+  const firstStyle = runtime.head.children.find((node) => node.tagName === 'LINK');
+  const script = runtime.head.children.find((node) => node.tagName === 'SCRIPT');
+
+  runtime.sandbox.katex = fakeKatex;
+  script.onload();
+  firstStyle.onerror();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(firstHolder.children[0].className, /math-fallback/);
+  const secondBox = runtime.CM.math.appendFormulas(host, ['y + 2']);
+  const secondHolder = secondBox.children[0];
+  assert.match(secondHolder.children[0].className, /math-fallback/);
+
+  const retryStyles = runtime.head.children.filter((node) => node.tagName === 'LINK');
+  const scripts = runtime.head.children.filter((node) => node.tagName === 'SCRIPT');
+  assert.equal(retryStyles.length, 1, 'a failed stylesheet request is retried');
+  assert.equal(scripts.length, 1, 'the successfully loaded engine is not downloaded twice');
+
+  retryStyles[0].onload();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(firstHolder.innerHTML, /class="katex"/);
+  assert.match(secondHolder.innerHTML, /class="katex"/);
+});
+
 test('a preloaded KaTeX engine preserves synchronous rendering and makes no requests', () => {
   const runtime = loadMath(fakeKatex);
   const host = new FakeNode('div');

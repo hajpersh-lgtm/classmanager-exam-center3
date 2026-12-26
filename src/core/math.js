@@ -22,8 +22,10 @@
   // asset URL. Development and standalone builds already load KaTeX eagerly.
   const KATEX_ASSET_URL = '__CM_KATEX_ASSET_URL__';
   const KATEX_STYLESHEET_URL = '/src/vendor/katex/katex.min.css';
+  const DEFERRED_PRODUCTION = KATEX_ASSET_URL !== '__CM_KATEX_ASSET_URL__';
   let engineLoadPromise = null;
   let stylesheetLoadPromise = null;
+  let stylesheetLoaded = false;
   const pendingFormulaHolders = new Map();
 
   // Commands that reach a URL, HTML attribute, file or macro definition. KaTeX
@@ -83,14 +85,19 @@
   }
 
   function loadStylesheet() {
+    if (stylesheetLoaded) return Promise.resolve(true);
     if (stylesheetLoadPromise) return stylesheetLoadPromise;
     stylesheetLoadPromise = new Promise((resolve) => {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = KATEX_STYLESHEET_URL;
       link.setAttribute('data-cm-katex-stylesheet', '');
-      link.onload = () => resolve(true);
+      link.onload = () => {
+        stylesheetLoaded = true;
+        resolve(true);
+      };
       link.onerror = () => {
+        stylesheetLoaded = false;
         stylesheetLoadPromise = null;
         if (link.parentNode) link.parentNode.removeChild(link);
         resolve(false);
@@ -141,11 +148,11 @@
   }
 
   function requestRenderer() {
-    if (engine()) {
+    if (!DEFERRED_PRODUCTION) return;
+    if (engine() && stylesheetLoaded) {
       upgradePendingFormulas();
       return;
     }
-    if (KATEX_ASSET_URL === '__CM_KATEX_ASSET_URL__') return;
     Promise.all([loadStylesheet(), loadEngine()])
       .then(([stylesLoaded, scriptLoaded]) => {
         if (stylesLoaded && scriptLoaded) upgradePendingFormulas();
@@ -167,7 +174,7 @@
   function typeset(source) {
     const katex = engine();
     const text = String(source == null ? '' : source);
-    if (!katex || !text.trim() || isUnsafe(text)) return null;
+    if (!katex || (DEFERRED_PRODUCTION && !stylesheetLoaded) || !text.trim() || isUnsafe(text)) return null;
     try {
       const html = katex.renderToString(text, RENDER_OPTIONS);
       // Defense in depth: never inject markup that carries a script, an inline
@@ -203,7 +210,7 @@
       holder.appendChild(fallback(text));
       // Production starts with a readable source fallback, then replaces it
       // with KaTeX markup after the lazy vendor JS and stylesheet have loaded.
-      if (text.trim() && !isUnsafe(text) && !engine() && KATEX_ASSET_URL !== '__CM_KATEX_ASSET_URL__') {
+      if (text.trim() && !isUnsafe(text) && DEFERRED_PRODUCTION && (!engine() || !stylesheetLoaded)) {
         pendingFormulaHolders.set(holder, text);
         requestRenderer();
       }
