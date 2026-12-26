@@ -170,6 +170,11 @@ fi
 app_asset=$(sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p' "$APP_ROOT/public/index.html")
 if [ -z "$app_asset" ] || [ ! -f "$APP_ROOT/public/assets/$app_asset" ]; then
   missing="$missing public/assets/<fingerprinted app bundle referenced by public/index.html>"
+else
+  katex_asset=$(grep -oE 'katex\\.[a-f0-9]{16}\\.js' "$APP_ROOT/public/assets/$app_asset" | head -n 1)
+  if [ -z "$katex_asset" ] || [ ! -f "$APP_ROOT/public/assets/$katex_asset" ]; then
+    missing="$missing public/assets/<fingerprinted deferred KaTeX vendor referenced by the app bundle>"
+  fi
 fi
 require_dir public/src/styles
 require_dir public/src/assets

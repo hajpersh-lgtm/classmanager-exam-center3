@@ -19,6 +19,8 @@ test('the cPanel build requires the generated LiteSpeed static cache policy', ()
   assert.match(script, /require_file public\\/\\.htaccess/);
   assert.match(script, /Header set Cache-Control "no-cache"/);
   assert.match(script, /Header set Cache-Control "public, max-age=31536000, immutable"/);
+  assert.match(script, /fingerprinted deferred KaTeX vendor/);
+  assert.match(script, /katex_asset=\$\(grep -oE/);
 });
 
 test('the cPanel build follows the fingerprinted app URL from public/index.html', () => {
