@@ -233,34 +233,39 @@ script; the statements are the `CLEANUP_STEPS` table in `helpers.js`.
 
 ---
 
-## 6. The browser gap (stated plainly)
+## 6. Browser coverage (narrow, real Chromium)
 
-**Not covered by this suite, because there is no browser:**
+The cPanel build job now runs one real-browser regression test after generating
+the Production frontend. It uses the Chrome/Chromium binary already present on
+the GitHub-hosted Ubuntu runner and Node's built-in WebSocket client for the
+Chrome DevTools Protocol; it adds no npm dependency and no third-party workflow
+action.
 
-* the SPA is never rendered: no route changes, no component state, no
-  `localStorage`/`sessionStorage`, no client-side validation messages;
-* the **photo consent checkbox** (`src/ui/server-teacher.js`, which refuses to
-  send the file until it is ticked) is *client-only*: subtest 15 of
-  `negative-security.test.js` proves the API accepts an upload with no consent
-  flag and even with `consent: false`. Nothing in this suite can click the box;
-* upload progress, drag-and-drop, the exam timer countdown and the auto-save
-  indicator are UI behaviour with no API surface;
-* keyboard navigation, focus handling, RTL layout, responsive breakpoints, the
-  page-level CSP as a browser enforces it, and the static frontend's own routes;
-* anything that would only fail in a real DOM (e.g. a broken `fetch` call in a
-  click handler).
+The test serves the actual generated Production KaTeX vendor asset, stylesheet
+and fonts from the build output. It renders the production CSP from
+deploy/nginx.conf through deploy/csp.js, sends that policy as the page response
+header, then opens the test page in headless Chromium. It verifies:
 
-Partially compensating, in the existing suites: `tests/*.test.js` exercise the
-SPA's own modules without a DOM (for example `tests/auth-screen.test.js`,
-`tests/photo-upload.test.js`, `tests/api-client.test.js`), and the backend's
-in-process suites cover service-level behaviour. Neither replaces a browser.
+* both formulas first appear as readable source fallbacks and then upgrade to
+  actual KaTeX markup;
+* the fingerprinted vendor JavaScript and KaTeX stylesheet are each requested
+  once, only after formulas are present;
+* the browser downloads and loads a same-origin KaTeX WOFF2 font; and
+* the browser reports no CSP block or CSP console violation for the deferred
+  JavaScript, stylesheet or font.
 
-Closing the gap needs a decision the owner has to make (a new devDependency and
-a browser binary in CI): add Playwright, point it at the dev stack
-(`http://localhost:3000`), and drive the same flows through the UI with
-`data-testid` hooks. The API-level suite here would remain useful as the
-faster, database-verifying layer underneath it.
+The runtime no longer stores formula DOM nodes in a strong Map. Pending nodes
+are held through WeakRef entries, dead references are pruned on new formula
+work, and a detached-but-still-referenced formula can still be upgraded when
+the assets finish loading. Where WeakRef is unavailable, the readable fallback
+is retained without keeping the DOM node alive for an asynchronous upgrade.
 
+This is deliberately not full-app browser E2E. It does not cover sign-in,
+teacher/student routes, local storage, RTL layout, responsive breakpoints,
+keyboard flows, upload interactions, the exam timer, or the auto-save UI. Those
+remain outside the current browser test and should not be inferred from this
+KaTeX/CSP result. The API-level E2E suite remains the separate database-backed
+verification layer described below.
 ---
 
 ## 7. CI: how the `e2e` job runs the suite
@@ -315,10 +320,10 @@ The cleanup disables the audit trigger for the length of one transaction, which
 needs table ownership — the CI role is the PostgreSQL superuser, so it works,
 but a restricted deployment role would not be able to run the suite.
 
-What this job does **not** add: a browser. The suite remains API-level only —
-§6 is still the honest statement of the gap (no rendering, no consent checkbox,
-no client-side behaviour), and adding browser-level E2E still needs the
-owner's decision on a browser dependency in CI.
+The API-level suite remains an HTTP/database test and does not render the SPA.
+The separate cPanel build job now runs the focused real-Chromium KaTeX/CSP test
+described in §6; it does not replace broad browser coverage of application
+routes, consent controls, responsive layout or other interactive UI behaviour.
 
 ---
 

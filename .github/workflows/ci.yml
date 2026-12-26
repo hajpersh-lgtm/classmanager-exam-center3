@@ -187,6 +187,8 @@ jobs:
         run: node --test tests/cpanel-release-smoke.test.js
       - name: Build the cPanel release
         run: deploy/cpanel/build.sh
+      - name: Run real Chromium test for deferred KaTeX under Production CSP
+        run: node --test tests/browser/katex-production.test.js
       - name: Verify the static cache policy over HTTP
         run: node --test backend/dist/test/production-cache-headers.test.js
       - name: Assert the release tree

@@ -64,7 +64,7 @@ class FakeNode {
   }
 }
 
-function loadMath(katex, deferredProduction = true) {
+function loadMath(katex, deferredProduction = true, WeakRefImpl) {
   const head = new FakeNode('head');
   const documentElement = new FakeNode('html');
   const document = {
@@ -75,6 +75,7 @@ function loadMath(katex, deferredProduction = true) {
   const sandbox = { document };
   sandbox.globalThis = sandbox;
   if (katex) sandbox.katex = katex;
+  if (WeakRefImpl) sandbox.WeakRef = WeakRefImpl;
   const runtimeSource = deferredProduction
     ? source.replace('__CM_KATEX_ASSET_URL__', '/assets/katex.test.js')
     : source;
@@ -173,6 +174,62 @@ test('a preloaded KaTeX engine in Production still waits for its deferred styles
   styles[0].onload();
   await new Promise((resolve) => setImmediate(resolve));
   assert.match(holder.innerHTML, /class="katex"/);
+});
+
+
+test('a detached formula holder can still upgrade without being strongly retained by the renderer', async () => {
+  const references = [];
+  class TestWeakRef {
+    constructor(target) {
+      this.target = target;
+      references.push(this);
+    }
+    deref() {
+      return this.target;
+    }
+  }
+
+  const runtime = loadMath(null, true, TestWeakRef);
+  const holder = runtime.CM.math.formulaNode('x + 1');
+  assert.match(holder.children[0].className, /math-fallback/);
+  assert.equal(holder.parentNode, null, 'the holder is deliberately detached');
+  assert.equal(references.length, 1, 'the renderer tracks one weak reference');
+
+  runtime.sandbox.katex = fakeKatex;
+  const style = runtime.head.children.find((node) => node.tagName === 'LINK');
+  const script = runtime.head.children.find((node) => node.tagName === 'SCRIPT');
+  style.onload();
+  script.onload();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(holder.innerHTML, /class="katex"/, 'a retained detached holder still upgrades');
+});
+
+test('collected pending formula holders are discarded safely when the renderer becomes ready', async () => {
+  let weakReference;
+  class TestWeakRef {
+    constructor(target) {
+      this.target = target;
+      weakReference = this;
+    }
+    deref() {
+      return this.target;
+    }
+  }
+
+  const runtime = loadMath(null, true, TestWeakRef);
+  let holder = runtime.CM.math.formulaNode('y + 2');
+  assert.equal(holder.children.length, 1);
+  assert.ok(weakReference);
+  holder = null;
+  weakReference.target = null; // Simulate the browser collecting a removed formula node.
+
+  runtime.sandbox.katex = fakeKatex;
+  runtime.head.children.find((node) => node.tagName === 'LINK').onload();
+  runtime.head.children.find((node) => node.tagName === 'SCRIPT').onload();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(weakReference.deref(), null, 'the renderer tolerates an already-collected holder');
 });
 
 test('unsafe formula commands keep the readable fallback and do not load KaTeX', () => {

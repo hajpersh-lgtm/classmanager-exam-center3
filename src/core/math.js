@@ -26,7 +26,8 @@
   let engineLoadPromise = null;
   let stylesheetLoadPromise = null;
   let stylesheetLoaded = false;
-  const pendingFormulaHolders = new Map();
+  // Weak references let pending rendering finish without keeping removed screens alive.
+  const pendingFormulaHolders = new Set();
 
   // Commands that reach a URL, HTML attribute, file or macro definition. KaTeX
   // already refuses them with trust:false; this pre-check keeps them out of the
@@ -137,13 +138,34 @@
     return engineLoadPromise;
   }
 
+  function prunePendingFormulaHolders() {
+    pendingFormulaHolders.forEach((reference) => {
+      if (!reference.deref()) pendingFormulaHolders.delete(reference);
+    });
+  }
+
+  function rememberPendingFormula(holder) {
+    // Older browsers keep the readable source fallback but do not retain nodes
+    // just to upgrade them later. Current browsers use a weak reference.
+    if (typeof WeakRef !== 'function') return false;
+    prunePendingFormulaHolders();
+    pendingFormulaHolders.add(new WeakRef(holder));
+    return true;
+  }
+
   function upgradePendingFormulas() {
-    const pending = Array.from(pendingFormulaHolders.entries());
-    pendingFormulaHolders.clear();
-    pending.forEach(([holder, source]) => {
-      if (!holder.parentNode) return;
+    const pending = Array.from(pendingFormulaHolders);
+    pending.forEach((reference) => {
+      const holder = reference.deref();
+      if (!holder) {
+        pendingFormulaHolders.delete(reference);
+        return;
+      }
+      const fallbackNode = holder.firstChild || (holder.children && holder.children[0]);
+      const source = fallbackNode ? fallbackNode.textContent : '';
       const html = typeset(source);
       if (html) holder.innerHTML = html;
+      pendingFormulaHolders.delete(reference);
     });
   }
 
@@ -211,8 +233,7 @@
       // Production starts with a readable source fallback, then replaces it
       // with KaTeX markup after the lazy vendor JS and stylesheet have loaded.
       if (text.trim() && !isUnsafe(text) && DEFERRED_PRODUCTION && (!engine() || !stylesheetLoaded)) {
-        pendingFormulaHolders.set(holder, text);
-        requestRenderer();
+        if (rememberPendingFormula(holder)) requestRenderer();
       }
     }
     return holder;
