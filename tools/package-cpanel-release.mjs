@@ -68,6 +68,7 @@ export const RELEASE_PATHS = [
 /** Files the release must contain once the tree is collected. */
 export const REQUIRED_FILES = [
   'public/index.html',
+  'public/.htaccess',
   'backend/dist/main.js',
   'backend/dist/database/run-migrations.js',
   'deploy/cpanel/server.js',
@@ -217,11 +218,11 @@ export function productionFrontendProblem(treeDir) {
     return 'public/index.html is missing';
   }
 
-  // Passenger serves the published tree through Express, whose static
-  // middleware owns Cache-Control. A nested web-server rules file would be
-  // dead configuration and must not travel with the release.
+  // LiteSpeed serves existing files from public/ directly, so the one
+  // supported static cache policy lives at public/.htaccess. A nested rules
+  // file could override it and is deliberately refused.
   if (fs.existsSync(path.join(publicDir, 'assets', '.htaccess'))) {
-    return 'public/assets/.htaccess must not ship: the application sets asset cache headers itself';
+    return 'public/assets/.htaccess must not ship: the root public/.htaccess is the single static cache policy';
   }
 
   const appMatch = /<script src="\/assets\/(app\.[a-f0-9]{16}\.js)"><\/script>/.exec(html);
@@ -259,6 +260,20 @@ export function productionFrontendProblem(treeDir) {
     }
   }
 
+  let cachePolicy;
+  try {
+    cachePolicy = fs.readFileSync(path.join(publicDir, '.htaccess'), 'utf8');
+  } catch {
+    return 'public/.htaccess is missing the LiteSpeed static cache policy';
+  }
+  const fingerprintMatcher = String.raw`FilesMatch "\.[a-f0-9]{16}\.`;
+  if (
+    !cachePolicy.includes('Header set Cache-Control "no-cache"') ||
+    !cachePolicy.includes('Header set Cache-Control "public, max-age=31536000, immutable"') ||
+    !cachePolicy.includes(fingerprintMatcher)
+  ) {
+    return 'public/.htaccess is missing the required static cache rules';
+  }
   return null;
 }
 
