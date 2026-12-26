@@ -218,11 +218,11 @@ export function productionFrontendProblem(treeDir) {
     return 'public/index.html is missing';
   }
 
-  // The static-asset cache policy is applied by the application
-  // (backend/src/common/static-frontend.ts), which serves these files itself.
-  // A release must not carry a second, contradictory web-server rules file.
+  // LiteSpeed serves existing files from public/ directly, so the one
+  // supported static cache policy lives at public/.htaccess. A nested rules
+  // file could override it and is deliberately refused.
   if (fs.existsSync(path.join(publicDir, 'assets', '.htaccess'))) {
-    return 'public/assets/.htaccess must not ship: the application sets asset cache headers itself';
+    return 'public/assets/.htaccess must not ship: the root public/.htaccess is the single static cache policy';
   }
 
   const appMatch = /<script src="\/assets\/(app\.[a-f0-9]{16}\.js)"><\/script>/.exec(html);

@@ -50,7 +50,7 @@ test('the cPanel package follows fingerprinted app, recovery and brand assets', 
   fs.writeFileSync(path.join(assetsDir, '.htaccess'), 'Header set Cache-Control "max-age=1"\n');
   assert.equal(
     productionFrontendProblem(root),
-    'public/assets/.htaccess must not ship: the application sets asset cache headers itself'
+    'public/assets/.htaccess must not ship: the root public/.htaccess is the single static cache policy'
   );
   fs.unlinkSync(path.join(assetsDir, '.htaccess'));
 
