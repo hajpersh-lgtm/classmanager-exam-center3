@@ -96,7 +96,7 @@ test('a page without formulas does not request KaTeX', () => {
 test('Production loads KaTeX JS and CSS only when formulas are present, then upgrades fallbacks', async () => {
   const runtime = loadMath();
   const host = new FakeNode('div');
-  const box = runtime.CM.math.appendFormulas(host, ['x + 1', '\\\\frac{1}{2}']);
+  const box = runtime.CM.math.appendFormulas(host, ['x + 1', '\\frac{1}{2}']);
   const holders = box.children;
 
   assert.equal(holders.length, 2);
@@ -129,7 +129,7 @@ test('a preloaded KaTeX engine preserves synchronous rendering and makes no requ
 test('unsafe formula commands keep the readable fallback and do not load KaTeX', () => {
   const runtime = loadMath();
   const host = new FakeNode('div');
-  const box = runtime.CM.math.appendFormulas(host, ['\\\\href{https://example.com}{open}']);
+  const box = runtime.CM.math.appendFormulas(host, ['\\href{https://example.com}{open}']);
   assert.match(box.children[0].children[0].className, /math-fallback/);
   assert.equal(runtime.head.children.length, 0);
 });

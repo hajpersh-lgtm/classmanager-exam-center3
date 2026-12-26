@@ -157,6 +157,13 @@ require_dir() {
 }
 
 require_file public/index.html
+require_file public/.htaccess
+if ! grep -Fq 'Header set Cache-Control "no-cache"' "$APP_ROOT/public/.htaccess"; then
+  die "public/.htaccess is missing the no-cache policy for un-fingerprinted static files"
+fi
+if ! grep -Fq 'Header set Cache-Control "public, max-age=31536000, immutable"' "$APP_ROOT/public/.htaccess"; then
+  die "public/.htaccess is missing the immutable policy for fingerprinted assets"
+fi
 app_asset=$(sed -n 's#.*<script src="/assets/\(app\.[a-f0-9]\{16\}\.js\)"></script>.*#\1#p' "$APP_ROOT/public/index.html")
 if [ -z "$app_asset" ] || [ ! -f "$APP_ROOT/public/assets/$app_asset" ]; then
   missing="$missing public/assets/<fingerprinted app bundle referenced by public/index.html>"

@@ -15,6 +15,12 @@ test('cPanel build script has valid POSIX shell syntax', () => {
   assert.equal(result.status, 0, result.stderr || result.stdout);
 });
 
+test('the cPanel build requires the generated LiteSpeed static cache policy', () => {
+  assert.match(script, /require_file public\\/\\.htaccess/);
+  assert.match(script, /Header set Cache-Control "no-cache"/);
+  assert.match(script, /Header set Cache-Control "public, max-age=31536000, immutable"/);
+});
+
 test('the cPanel build follows the fingerprinted app URL from public/index.html', () => {
   assert.ok(script.includes('app_asset=$(sed -n'), 'the build extracts the fingerprinted app asset');
   assert.ok(script.includes('$APP_ROOT/public/assets/$app_asset'), 'the referenced app asset must exist');

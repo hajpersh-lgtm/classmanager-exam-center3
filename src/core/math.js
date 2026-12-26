@@ -1,9 +1,10 @@
 /*
  * Xdars — offline-safe LaTeX rendering for question formulas.
  *
- * Every formula is typeset by the bundled KaTeX build in src/vendor/katex
- * (JavaScript, CSS and woff2 fonts are part of the repository, so the
- * standalone HTML and a disconnected browser need no network). The formula
+ * Formulas are typeset by the bundled KaTeX build in src/vendor/katex. The
+ * development and standalone HTML builds load it eagerly; the Production build
+ * defers its JavaScript and stylesheet until a screen actually contains a
+ * formula. The CSS and woff2 fonts remain first-party and self-hosted. The formula
  * source is never interpreted by the application: it is bounded, checked
  * against unsafe commands, and handed to KaTeX with `trust: false`, so URL,
  * HTML and file commands are refused by the engine itself. The original source
