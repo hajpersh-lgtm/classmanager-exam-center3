@@ -85,11 +85,14 @@ const bundle = sources.map((source) => {
     code = externalized.code;
   }
   if (source === '/src/core/math.js') {
-    const marker = '__CM_KATEX_ASSET_URL__';
-    if (code.split(marker).length - 1 !== 1) {
-      throw new Error('The math module must contain exactly one deferred KaTeX URL marker.');
+    const markerDeclaration = "const KATEX_ASSET_URL = '__CM_KATEX_ASSET_URL__';";
+    if (code.split(markerDeclaration).length - 1 !== 1) {
+      throw new Error('The math module must contain exactly one deferred KaTeX URL declaration.');
     }
-    code = code.replace(marker, '/assets/' + katexAssetName);
+    code = code.replace(
+      markerDeclaration,
+      "const KATEX_ASSET_URL = '/assets/" + katexAssetName + "';"
+    );
   }
   if (code.includes('</script>')) throw new Error('Unsafe closing script tag in ' + source);
   return '\n/* ' + source.replaceAll('*/', '') + ' */\n' + code;
