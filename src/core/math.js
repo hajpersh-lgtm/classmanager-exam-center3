@@ -145,15 +145,29 @@
   }
 
   function rememberPendingFormula(holder) {
-    // Older browsers keep the readable source fallback but do not retain nodes
-    // just to upgrade them later. Current browsers use a weak reference.
-    if (typeof WeakRef !== 'function') return false;
+    // Browsers without WeakRef use a document query at upgrade time, so no
+    // formula nodes need to be retained here.
+    if (typeof WeakRef !== 'function') return true;
     prunePendingFormulaHolders();
     pendingFormulaHolders.add(new WeakRef(holder));
     return true;
   }
 
   function upgradePendingFormulas() {
+    // WeakRef is not available in some older browsers. In that case, find the
+    // connected fallback nodes at upgrade time instead of retaining DOM nodes.
+    if (typeof WeakRef !== 'function') {
+      if (typeof document.querySelectorAll !== 'function') return;
+      const fallbacks = Array.from(document.querySelectorAll('.math-formula > .math-fallback'));
+      fallbacks.forEach((fallbackNode) => {
+        const holder = fallbackNode.parentNode;
+        if (!holder) return;
+        const html = typeset(fallbackNode.textContent);
+        if (html) holder.innerHTML = html;
+      });
+      return;
+    }
+
     const pending = Array.from(pendingFormulaHolders);
     pending.forEach((reference) => {
       const holder = reference.deref();

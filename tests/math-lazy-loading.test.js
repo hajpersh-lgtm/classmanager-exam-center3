@@ -70,17 +70,37 @@ function loadMath(katex, deferredProduction = true, WeakRefImpl) {
   const document = {
     head,
     documentElement,
-    createElement: (tag) => new FakeNode(tag)
+    createElement: (tag) => new FakeNode(tag),
+    querySelectorAll(selector) {
+      if (selector !== '.math-formula > .math-fallback') return [];
+      const matches = [];
+      const visit = (node) => {
+        (node.children || []).forEach((child) => {
+          if (
+            child.className === 'math-formula' &&
+            child.children &&
+            child.children.some((nested) => nested.className === 'cmq-formula math-fallback')
+          ) {
+            child.children.forEach((nested) => {
+              if (nested.className === 'cmq-formula math-fallback') matches.push(nested);
+            });
+          }
+          visit(child);
+        });
+      };
+      visit(documentElement);
+      return matches;
+    }
   };
   const sandbox = { document };
   sandbox.globalThis = sandbox;
   if (katex) sandbox.katex = katex;
-  if (WeakRefImpl) sandbox.WeakRef = WeakRefImpl;
+  if (WeakRefImpl !== undefined) sandbox.WeakRef = WeakRefImpl;
   const runtimeSource = deferredProduction
     ? source.replace('__CM_KATEX_ASSET_URL__', '/assets/katex.test.js')
     : source;
   vm.runInNewContext(runtimeSource, sandbox, { filename: sourcePath });
-  return { CM: sandbox.CM, head, sandbox };
+  return { CM: sandbox.CM, head, documentElement, document, sandbox };
 }
 
 const fakeKatex = {
@@ -176,6 +196,30 @@ test('a preloaded KaTeX engine in Production still waits for its deferred styles
   assert.match(holder.innerHTML, /class="katex"/);
 });
 
+
+test('Production upgrades formulas in browsers without WeakRef without retaining detached DOM nodes', async () => {
+  const runtime = loadMath(null, true, null);
+  const host = new FakeNode('div');
+  runtime.documentElement.appendChild(host);
+
+  const box = runtime.CM.math.appendFormulas(host, ['\\frac{1}{2}', '\\sqrt{3}']);
+  const holders = box.children;
+  assert.equal(holders.length, 2);
+  assert.match(holders[0].children[0].className, /math-fallback/);
+
+  const styles = runtime.head.children.filter((node) => node.tagName === 'LINK');
+  const scripts = runtime.head.children.filter((node) => node.tagName === 'SCRIPT');
+  assert.equal(styles.length, 1);
+  assert.equal(scripts.length, 1);
+
+  runtime.sandbox.katex = fakeKatex;
+  styles[0].onload();
+  scripts[0].onload();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(holders[0].innerHTML, /class="katex"/);
+  assert.match(holders[1].innerHTML, /class="katex"/);
+});
 
 test('a detached formula holder can still upgrade without being strongly retained by the renderer', async () => {
   const references = [];
