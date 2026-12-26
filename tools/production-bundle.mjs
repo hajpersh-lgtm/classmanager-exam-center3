@@ -56,6 +56,7 @@ export function externalizeBrandPngDataUris(code) {
 
 /** The attribute index.html uses to mark a module as local-preview only. */
 export const LOCAL_PREVIEW_ATTRIBUTE = 'data-local-preview';
+export const LAZY_PRODUCTION_ATTRIBUTE = 'data-lazy-production';
 
 const SCRIPT_PATTERN = /<script src="([^"]+)"([^>]*)><\/script>/g;
 
@@ -66,13 +67,15 @@ const SCRIPT_PATTERN = /<script src="([^"]+)"([^>]*)><\/script>/g;
 export function selectProductionSources(html) {
   const selected = [];
   const excluded = [];
+  const lazyProduction = [];
   for (const match of String(html).matchAll(SCRIPT_PATTERN)) {
     const source = match[1];
     const attributes = match[2] || '';
     if (attributes.includes(LOCAL_PREVIEW_ATTRIBUTE)) excluded.push(source);
+    else if (attributes.includes(LAZY_PRODUCTION_ATTRIBUTE)) lazyProduction.push(source);
     else selected.push(source);
   }
-  return { selected, excluded };
+  return { selected, excluded, lazyProduction };
 }
 
 /**

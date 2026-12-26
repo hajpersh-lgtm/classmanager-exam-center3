@@ -31,7 +31,11 @@ const bundledHtml = html.replace(/<script src="[^"]+" data-early-recovery><\/scr
 // Every module index.html marks `data-local-preview` is left out of the bundle:
 // the client-only demonstration workspace and its browser-local data layer are
 // not published at all, so no DOM attribute or console call can re-open them.
-const { selected: sources, excluded: localPreviewSources } = selectProductionSources(bundledHtml);
+const { selected: sources, excluded: localPreviewSources, lazyProduction: lazyProductionSources } = selectProductionSources(bundledHtml);
+const KATEX_SOURCE = '/src/vendor/katex/katex.min.js';
+if (lazyProductionSources.length !== 1 || lazyProductionSources[0] !== KATEX_SOURCE) {
+  throw new Error('Expected exactly one deferred production vendor: ' + KATEX_SOURCE);
+}
 if (!sources.length) throw new Error('No frontend scripts found in index.html');
 if (!localPreviewSources.length) {
   throw new Error('index.html marks no data-local-preview module; the production separation would silently disappear');
@@ -40,6 +44,15 @@ const outputDir = path.join(root, 'public');
 const assetDir = path.join(outputDir, 'assets');
 fs.rmSync(outputDir, { recursive: true, force: true });
 fs.mkdirSync(assetDir, { recursive: true });
+const katexCode = fs.readFileSync(path.join(root, KATEX_SOURCE), 'utf8');
+if (!katexCode.trim() || katexCode.includes('</script>')) {
+  throw new Error('The deferred KaTeX vendor asset is missing or unsafe.');
+}
+const katexAssetName = 'katex.' + fingerprint(katexCode) + '.js';
+fs.writeFileSync(path.join(assetDir, katexAssetName), katexCode, 'utf8');
+if (!sources.includes('/src/core/math.js')) {
+  throw new Error('The production bundle is missing the math module that loads deferred KaTeX.');
+}
 // Cache headers are not published into the tree: the single-process host serves
 // these files through the application (backend/src/common/static-frontend.ts),
 // which sets Cache-Control on the response it sends. An .htaccess would never
@@ -56,6 +69,13 @@ const bundle = sources.map((source) => {
       fs.writeFileSync(path.join(assetDir, asset.filename), asset.bytes);
     });
     code = externalized.code;
+  }
+  if (source === '/src/core/math.js') {
+    const marker = '__CM_KATEX_ASSET_URL__';
+    if (code.split(marker).length - 1 !== 1) {
+      throw new Error('The math module must contain exactly one deferred KaTeX URL marker.');
+    }
+    code = code.replace(marker, '/assets/' + katexAssetName);
   }
   if (code.includes('</script>')) throw new Error('Unsafe closing script tag in ' + source);
   return '\n/* ' + source.replaceAll('*/', '') + ' */\n' + code;
@@ -118,7 +138,12 @@ for (const source of earlySources) {
 // artifact keeps that workspace. See src/core/runtime.js.
 // Every source tag goes, marked or not; the early-recovery tag stays because it
 // is rewritten below to its own published asset.
+const katexStylesheetTag = '<link rel="stylesheet" href="/src/vendor/katex/katex.min.css">';
+if (!html.includes(katexStylesheetTag)) {
+  throw new Error('index.html is missing the source KaTeX stylesheet link.');
+}
 let publicHtml = html
+  .replace(katexStylesheetTag + '\n', '')
   .replace(/<script src="([^"]+)"([^>]*)><\/script>\s*/g, (tag, _source, attributes) =>
     String(attributes).includes('data-early-recovery') ? tag : ''
   )
@@ -162,10 +187,8 @@ const publicSourceDir = path.join(outputDir, 'src');
 fs.mkdirSync(publicSourceDir, { recursive: true });
 fs.cpSync(path.join(root, 'src', 'styles'), path.join(publicSourceDir, 'styles'), { recursive: true });
 fs.cpSync(path.join(root, 'src', 'assets'), path.join(publicSourceDir, 'assets'), { recursive: true });
-// The vendored KaTeX stylesheet stays a stylesheet link (its JavaScript is
-// already in the bundle), so the public tree must carry that CSS and the woff2
-// fonts it points at — otherwise the published page typesets formulas without
-// their fonts and metrics. Same path the page requests.
+// KaTeX CSS and fonts remain in the public tree, but Production loads the
+// stylesheet only when a screen actually contains formulas.
 const vendorDir = path.join(publicSourceDir, 'vendor', 'katex');
 fs.mkdirSync(vendorDir, { recursive: true });
 fs.copyFileSync(path.join(root, 'src', 'vendor', 'katex', 'katex.min.css'), path.join(vendorDir, 'katex.min.css'));
@@ -179,6 +202,7 @@ if (missingStylesheets.length) {
   throw new Error('Stylesheet missing from the public tree: ' + missingStylesheets.join(', '));
 }
 process.stdout.write(
-  'Built public frontend: ' + sources.length + ' modules -> public/assets/' + appAssetName + ' (' +
+  'Built public frontend: ' + sources.length + ' eager modules + ' + lazyProductionSources.length +
+  ' deferred vendor(s) -> public/assets/' + appAssetName + ' (' +
   bundle.length + ' -> ' + minified.code.length + ' bytes)\n'
 );

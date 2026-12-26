@@ -17,6 +17,13 @@
 (function (root) {
   'use strict';
   const CM = (root.CM = root.CM || {});
+  // The production builder replaces this token with the fingerprinted vendor
+  // asset URL. Development and standalone builds already load KaTeX eagerly.
+  const KATEX_ASSET_URL = '__CM_KATEX_ASSET_URL__';
+  const KATEX_STYLESHEET_URL = '/src/vendor/katex/katex.min.css';
+  let engineLoadPromise = null;
+  let stylesheetLoadPromise = null;
+  const pendingFormulaHolders = new Map();
 
   // Commands that reach a URL, HTML attribute, file or macro definition. KaTeX
   // already refuses them with trust:false; this pre-check keeps them out of the
@@ -74,6 +81,79 @@
     return katex && typeof katex.renderToString === 'function' ? katex : null;
   }
 
+  function loadStylesheet() {
+    if (stylesheetLoadPromise) return stylesheetLoadPromise;
+    stylesheetLoadPromise = new Promise((resolve) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = KATEX_STYLESHEET_URL;
+      link.setAttribute('data-cm-katex-stylesheet', '');
+      link.onload = () => resolve(true);
+      link.onerror = () => {
+        stylesheetLoadPromise = null;
+        if (link.parentNode) link.parentNode.removeChild(link);
+        resolve(false);
+      };
+      const head = document.head || document.documentElement;
+      if (!head || typeof head.appendChild !== 'function') {
+        stylesheetLoadPromise = null;
+        resolve(false);
+        return;
+      }
+      head.appendChild(link);
+    });
+    return stylesheetLoadPromise;
+  }
+
+  function loadEngine() {
+    if (engine()) return Promise.resolve(true);
+    if (engineLoadPromise) return engineLoadPromise;
+    if (KATEX_ASSET_URL === '__CM_KATEX_ASSET_URL__') return Promise.resolve(false);
+
+    engineLoadPromise = new Promise((resolve) => {
+      const script = document.createElement('script');
+      script.src = KATEX_ASSET_URL;
+      script.async = true;
+      script.onload = () => resolve(!!engine());
+      script.onerror = () => resolve(false);
+      const head = document.head || document.documentElement;
+      if (!head || typeof head.appendChild !== 'function') {
+        resolve(false);
+        return;
+      }
+      head.appendChild(script);
+    }).then((loaded) => {
+      if (!loaded) engineLoadPromise = null;
+      return loaded;
+    });
+    return engineLoadPromise;
+  }
+
+  function upgradePendingFormulas() {
+    const pending = Array.from(pendingFormulaHolders.entries());
+    pendingFormulaHolders.clear();
+    pending.forEach(([holder, source]) => {
+      if (!holder.parentNode) return;
+      const html = typeset(source);
+      if (html) holder.innerHTML = html;
+    });
+  }
+
+  function requestRenderer() {
+    if (engine()) {
+      upgradePendingFormulas();
+      return;
+    }
+    if (KATEX_ASSET_URL === '__CM_KATEX_ASSET_URL__') return;
+    Promise.all([loadStylesheet(), loadEngine()])
+      .then(([stylesLoaded, scriptLoaded]) => {
+        if (stylesLoaded && scriptLoaded) upgradePendingFormulas();
+      })
+      .catch(() => {
+        // The readable source fallback remains available if either asset fails.
+      });
+  }
+
   function isUnsafe(source) {
     const commands = String(source == null ? '' : source).match(/\\[a-zA-Z]+/g) || [];
     return commands.some((command) => UNSAFE_COMMANDS[command.slice(1).toLowerCase()] === true);
@@ -112,13 +192,20 @@
     const holder = document.createElement('div');
     holder.className = 'math-formula';
     holder.setAttribute('dir', 'ltr');
-    const html = typeset(source);
+    const text = String(source == null ? '' : source);
+    const html = typeset(text);
     if (html) {
       // KaTeX's sanitized output (trust:false, unsafe commands refused above);
       // the formula source itself is never assigned as markup.
       holder.innerHTML = html;
     } else {
-      holder.appendChild(fallback(source));
+      holder.appendChild(fallback(text));
+      // Production starts with a readable source fallback, then replaces it
+      // with KaTeX markup after the lazy vendor JS and stylesheet have loaded.
+      if (text.trim() && !isUnsafe(text) && !engine() && KATEX_ASSET_URL !== '__CM_KATEX_ASSET_URL__') {
+        pendingFormulaHolders.set(holder, text);
+        requestRenderer();
+      }
     }
     return holder;
   }

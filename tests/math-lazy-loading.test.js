@@ -1,0 +1,135 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const sourcePath = path.join(__dirname, '..', 'src', 'core', 'math.js');
+const source = fs.readFileSync(sourcePath, 'utf8');
+
+class FakeNode {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.parentNode = null;
+    this.className = '';
+    this._text = '';
+    this._html = '';
+    this.rel = '';
+    this.href = '';
+    this.src = '';
+    this.async = false;
+    this.onload = null;
+    this.onerror = null;
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+
+  appendChild(child) {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  removeChild(child) {
+    const index = this.children.indexOf(child);
+    if (index >= 0) this.children.splice(index, 1);
+    child.parentNode = null;
+    return child;
+  }
+
+  set textContent(value) {
+    this._text = String(value);
+    this._html = '';
+    this.children = [];
+  }
+
+  get textContent() {
+    return this._text + this.children.map((child) => child.textContent).join('');
+  }
+
+  set innerHTML(value) {
+    this._html = String(value);
+    this._text = '';
+    this.children = [];
+  }
+
+  get innerHTML() {
+    return this._html;
+  }
+}
+
+function loadMath(katex) {
+  const head = new FakeNode('head');
+  const documentElement = new FakeNode('html');
+  const document = {
+    head,
+    documentElement,
+    createElement: (tag) => new FakeNode(tag)
+  };
+  const sandbox = { document };
+  sandbox.globalThis = sandbox;
+  if (katex) sandbox.katex = katex;
+  const runtimeSource = source.replace('__CM_KATEX_ASSET_URL__', '/assets/katex.test.js');
+  vm.runInNewContext(runtimeSource, sandbox, { filename: sourcePath });
+  return { CM: sandbox.CM, head, sandbox };
+}
+
+const fakeKatex = {
+  renderToString(value) {
+    return '<span class="katex">' + String(value) + '</span>';
+  }
+};
+
+test('a page without formulas does not request KaTeX', () => {
+  const runtime = loadMath();
+  const host = new FakeNode('div');
+  assert.equal(runtime.CM.math.appendFormulas(host, []), null);
+  assert.equal(runtime.head.children.length, 0);
+});
+
+test('Production loads KaTeX JS and CSS only when formulas are present, then upgrades fallbacks', async () => {
+  const runtime = loadMath();
+  const host = new FakeNode('div');
+  const box = runtime.CM.math.appendFormulas(host, ['x + 1', '\\\\frac{1}{2}']);
+  const holders = box.children;
+
+  assert.equal(holders.length, 2);
+  assert.match(holders[0].children[0].className, /math-fallback/);
+  const scripts = runtime.head.children.filter((node) => node.tagName === 'SCRIPT');
+  const styles = runtime.head.children.filter((node) => node.tagName === 'LINK');
+  assert.equal(scripts.length, 1, 'one shared deferred script request');
+  assert.equal(styles.length, 1, 'one shared deferred stylesheet request');
+  assert.equal(scripts[0].src, '/assets/katex.test.js');
+  assert.equal(scripts[0].async, true);
+  assert.equal(styles[0].href, '/src/vendor/katex/katex.min.css');
+
+  runtime.sandbox.katex = fakeKatex;
+  styles[0].onload();
+  scripts[0].onload();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.match(holders[0].innerHTML, /class="katex"/);
+  assert.match(holders[1].innerHTML, /class="katex"/);
+});
+
+test('a preloaded KaTeX engine preserves synchronous rendering and makes no requests', () => {
+  const runtime = loadMath(fakeKatex);
+  const host = new FakeNode('div');
+  const box = runtime.CM.math.appendFormulas(host, ['x + 1']);
+  assert.match(box.children[0].innerHTML, /class="katex"/);
+  assert.equal(runtime.head.children.length, 0);
+});
+
+test('unsafe formula commands keep the readable fallback and do not load KaTeX', () => {
+  const runtime = loadMath();
+  const host = new FakeNode('div');
+  const box = runtime.CM.math.appendFormulas(host, ['\\\\href{https://example.com}{open}']);
+  assert.match(box.children[0].children[0].className, /math-fallback/);
+  assert.equal(runtime.head.children.length, 0);
+});

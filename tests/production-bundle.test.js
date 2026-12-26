@@ -52,6 +52,8 @@ const REQUIRED_MODULES = [
   '/src/ui/app.js'
 ];
 
+const LAZY_PRODUCTION_MODULES = ['/src/vendor/katex/katex.min.js'];
+
 const loadBundleTools = () =>
   import(pathToFileURL(path.join(root, 'tools', 'production-bundle.mjs')).href);
 
@@ -73,8 +75,10 @@ async function buildBundle(sources) {
 
 test('the production page leaves every marked module out of its bundle', async () => {
   const { selectProductionSources } = await loadBundleTools();
-  const { selected, excluded } = selectProductionSources(html);
+  const { selected, excluded, lazyProduction } = selectProductionSources(html);
   assert.deepEqual(excluded.slice().sort(), LOCAL_MODULES.slice().sort(), 'every marked module is excluded');
+  assert.deepEqual(lazyProduction, LAZY_PRODUCTION_MODULES, 'only the approved vendor is deferred in Production');
+  assert.equal(selected.some((source) => LAZY_PRODUCTION_MODULES.includes(source)), false, 'deferred modules do not enter the initial bundle');
   for (const source of REQUIRED_MODULES) {
     assert.ok(selected.includes(source), 'the served page keeps ' + source);
   }
@@ -92,6 +96,19 @@ test('index.html marks the local workspace and its browser-local data layer', ()
   for (const source of REQUIRED_MODULES) {
     assert.ok(html.includes('<script src="' + source + '"></script>'), source + ' is part of the served page');
   }
+  assert.ok(html.includes('<script src="/src/vendor/katex/katex.min.js" data-lazy-production></script>'));
+});
+
+
+test('KaTeX is deferred out of the initial production bundle', async () => {
+  const { selectProductionSources } = await loadBundleTools();
+  const { selected, lazyProduction } = selectProductionSources(html);
+  assert.deepEqual(lazyProduction, LAZY_PRODUCTION_MODULES);
+  const initial = await buildBundle(selected);
+  const eagerControl = await buildBundle(selected.concat(lazyProduction));
+  assert.ok(eagerControl.length - initial.length > 100 * 1024, 'deferring KaTeX removes a substantial amount of initial JavaScript');
+  assert.ok(read('src/vendor/katex/katex.min.js').length > 200000, 'the deferred vendor is the expected substantial asset');
+  assert.ok(read('src/core/math.js').includes('__CM_KATEX_ASSET_URL__'), 'the build-time asset URL is explicit');
 });
 
 // ------------------------------------------------------ the published asset
@@ -127,7 +144,7 @@ test('the published bundle carries no local-workspace API', async () => {
   // Control: the full page trips EVERY marker, so the detector still matches the
   // code it is meant to watch. A stale marker list fails here instead of passing
   // the production check below for the wrong reason.
-  const full = await buildBundle(selected.concat(excluded));
+  const full = await buildBundle(selected.concat(excluded, lazyProduction));
   assert.deepEqual(
     findLocalPreviewLeaks(full).slice().sort(),
     LOCAL_PREVIEW_MARKERS.slice().sort(),
