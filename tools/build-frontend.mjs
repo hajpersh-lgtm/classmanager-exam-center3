@@ -67,10 +67,9 @@ fs.writeFileSync(path.join(assetDir, katexAssetName), katexCode, 'utf8');
 if (!sources.includes('/src/core/math.js')) {
   throw new Error('The production bundle is missing the math module that loads deferred KaTeX.');
 }
-// Cache headers are not published into the tree: the single-process host serves
-// these files through the application (backend/src/common/static-frontend.ts),
-// which sets Cache-Control on the response it sends. An .htaccess would never
-// be consulted and would only duplicate the policy.
+// LiteSpeed serves existing files under public/ directly, so the generated
+// public/.htaccess applies their Cache-Control policy. Express continues to set
+// no-cache for SPA HTML and no-store for API responses.
 const bundle = sources.map((source) => {
   const absolute = path.join(root, source);
   if (!fs.existsSync(absolute)) throw new Error('Missing frontend module: ' + source);

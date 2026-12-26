@@ -68,6 +68,7 @@ export const RELEASE_PATHS = [
 /** Files the release must contain once the tree is collected. */
 export const REQUIRED_FILES = [
   'public/index.html',
+  'public/.htaccess',
   'backend/dist/main.js',
   'backend/dist/database/run-migrations.js',
   'deploy/cpanel/server.js',
@@ -239,6 +240,13 @@ export function productionFrontendProblem(treeDir) {
   }
 
   const bundle = fs.readFileSync(appPath, 'utf8');
+  const katexMatch = /\/assets\/(katex\.[a-f0-9]{16}\.js)/.exec(bundle);
+  if (!katexMatch) return 'the production app bundle does not reference a fingerprinted deferred KaTeX asset';
+  const katexPath = path.join(publicDir, 'assets', katexMatch[1]);
+  if (!fs.existsSync(katexPath) || !fs.statSync(katexPath).isFile()) {
+    return 'the production app bundle references a missing deferred KaTeX asset: ' + katexMatch[1];
+  }
+
   const brandAssets = [...bundle.matchAll(/\/assets\/(brand-(?:logo|icon)\.[a-f0-9]{16}\.png)/g)]
     .map((match) => match[1]);
   const uniqueBrandAssets = [...new Set(brandAssets)];
@@ -250,6 +258,21 @@ export function productionFrontendProblem(treeDir) {
     if (!fs.existsSync(assetPath) || !fs.statSync(assetPath).isFile()) {
       return 'the production app bundle references a missing brand asset: ' + filename;
     }
+  }
+
+  let cachePolicy;
+  try {
+    cachePolicy = fs.readFileSync(path.join(publicDir, '.htaccess'), 'utf8');
+  } catch {
+    return 'public/.htaccess is missing the LiteSpeed static cache policy';
+  }
+  const fingerprintMatcher = String.raw`FilesMatch "\.[a-f0-9]{16}\.`;
+  if (
+    !cachePolicy.includes('Header set Cache-Control "no-cache"') ||
+    !cachePolicy.includes('Header set Cache-Control "public, max-age=31536000, immutable"') ||
+    !cachePolicy.includes(fingerprintMatcher)
+  ) {
+    return 'public/.htaccess is missing the required static cache rules';
   }
   return null;
 }
