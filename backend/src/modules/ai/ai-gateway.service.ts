@@ -11,6 +11,7 @@ import { AiProvider, AiProviderError, AiProviderResponse, AiProviderUsage } from
 import { AiProviderRegistry } from './providers/registry';
 import { AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
 import { getAiTaskDefinition, isAiTaskKey } from './ai-task.registry';
+import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
 
 export interface AiGenerateInput {
   feature: string;
@@ -73,7 +74,8 @@ export class AiGatewayService {
     private readonly usage: AiUsageService,
     private readonly flags: FeatureFlagsService,
     private readonly settings: PlatformSettingsService,
-    private readonly taskRouter: AiTaskRouterService
+    private readonly taskRouter: AiTaskRouterService,
+    private readonly circuitBreaker: AiProviderCircuitBreakerService
   ) {}
 
   /** Safe public description: no credential, no provider settings. */
@@ -170,6 +172,9 @@ export class AiGatewayService {
           }
         }
 
+        if (taskKey) {
+          await this.circuitBreaker.recordSuccess(taskKey, current.provider.id, current.config.model);
+        }
         const latencyMs = Date.now() - overallStarted;
         const attemptLog = attempts.concat([{ provider: current.provider.id, model: current.config.model }]);
         const metadata: Record<string, unknown> = {
@@ -220,6 +225,9 @@ export class AiGatewayService {
         };
       } catch (error) {
         const mapped = this.normalize(error, current.provider.id);
+        if (taskKey && isRetryableAiProviderFailure(mapped.code)) {
+          await this.circuitBreaker.recordRetryableFailure(taskKey, current.provider.id, current.config.model, mapped.code);
+        }
         const attemptDuration = Date.now() - attemptStarted;
         attempts.push({ provider: current.provider.id, model: current.config.model, errorCode: mapped.code });
         lastFailure = mapped;
