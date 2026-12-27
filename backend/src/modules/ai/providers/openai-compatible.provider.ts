@@ -80,7 +80,10 @@ function mapHttpError(status: number, payload: ProviderErrorPayload | null): AiP
     return new AiProviderError(exhausted ? 'AI_PROVIDER_QUOTA_EXHAUSTED' : 'AI_RATE_LIMITED');
   }
   if (status >= 500 || type === 'server_error') return new AiProviderError('AI_UNAVAILABLE');
-  return new AiProviderError('AI_INVALID_RESPONSE');
+  // Other 4xx responses usually mean a bad model ID, unsupported parameter,
+  // invalid request shape or another provider-side validation failure. They
+  // must not silently trigger a different provider/model fallback.
+  return new AiProviderError('AI_PROVIDER_REJECTED');
 }
 
 function buildRequestBody(request: AiProviderRequest): Record<string, unknown> {
