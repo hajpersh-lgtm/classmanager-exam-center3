@@ -223,7 +223,7 @@ export class AiProviderCredentialsService {
       );
       await tx.query(
         `UPDATE ai_content_provider_credentials
-            SET is_active = true, status = 'verified', updated_at = now()
+            SET is_active = true, status = 'verified', activated_at = now(), updated_at = now()
           WHERE id = $1 AND scope = $2 AND deleted_at IS NULL`,
         [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
       );
