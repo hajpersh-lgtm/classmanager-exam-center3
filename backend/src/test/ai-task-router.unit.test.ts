@@ -150,7 +150,7 @@ test('fallback is restricted to retryable provider failures', () => {
   for (const code of ['AI_TIMEOUT', 'AI_UNAVAILABLE', 'AI_RATE_LIMITED', 'AI_PROVIDER_QUOTA_EXHAUSTED', 'AI_INVALID_RESPONSE']) {
     assert.equal(isRetryableAiProviderFailure(code), true, code);
   }
-  for (const code of ['AI_INVALID_CREDENTIALS', 'FORBIDDEN', 'AI_TEACHER_QUOTA_EXHAUSTED', 'VALIDATION_FAILED']) {
+  for (const code of ['AI_INVALID_CREDENTIALS', 'AI_PROVIDER_REJECTED', 'FORBIDDEN', 'AI_TEACHER_QUOTA_EXHAUSTED', 'VALIDATION_FAILED']) {
     assert.equal(isRetryableAiProviderFailure(code), false, code);
   }
 });
