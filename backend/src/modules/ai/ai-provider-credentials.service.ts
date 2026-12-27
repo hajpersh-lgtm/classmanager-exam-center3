@@ -284,21 +284,26 @@ export class AiProviderCredentialsService {
   async active(providerValue: string): Promise<ActiveAiCredential | null> {
     const provider = clean(providerValue, 60).toLowerCase();
     const rows = rowsOf(await this.dataSource.query(
-      `SELECT id, provider_key, default_model, encrypted_secret
+      `SELECT id, provider_key, default_model, encrypted_secret, status
          FROM ai_content_provider_credentials
-        WHERE scope = $1 AND provider_key = $2 AND is_active = true
-          AND status = 'verified' AND deleted_at IS NULL
-        ORDER BY updated_at DESC LIMIT 1`,
+        WHERE scope = $1 AND provider_key = $2 AND is_active = true AND deleted_at IS NULL
+        ORDER BY activated_at DESC NULLS LAST, updated_at DESC LIMIT 1`,
       [AI_GATEWAY_CREDENTIAL_SCOPE, provider]
     ));
     const row = rows[0];
     if (!row) return null;
+    // An explicitly active database credential takes precedence over legacy
+    // environment credentials. If it is not usable, fail closed instead of
+    // silently switching to a different secret for the same provider.
+    if (row.status !== 'verified') {
+      throw errors.conflict('کلید فعال این ارائه‌دهنده تأییدشده نیست؛ اتصال آن را دوباره آزمایش کنید.');
+    }
     try {
       const apiKey = decryptCredentialSecret(row.encrypted_secret);
       return { id: String(row.id), provider, model: String(row.default_model || ''), apiKey };
     } catch {
       this.logger.error(`AI credential decryption failed provider=${provider}`);
-      return null;
+      throw errors.conflict('کلید فعال این ارائه‌دهنده قابل رمزگشایی نیست؛ تنظیم کلید رمزنگاری سرور را بررسی کنید.');
     }
   }
 }
