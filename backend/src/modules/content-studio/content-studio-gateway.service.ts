@@ -98,22 +98,35 @@ export class ContentStudioGatewayService {
     return classifyProvider(providerId);
   }
 
-  private async activeCredentialRow(tx?: any): Promise<any | null> {
+  private async activeCredentialRow(provider?: string, tx?: any): Promise<any | null> {
     const runner = tx || this.dataSource;
+    const providerFilter = provider ? 'AND provider_key = $2' : '';
+    const params = provider ? [CREDENTIAL_SCOPE, cleanText(provider, 60).toLowerCase()] : [CREDENTIAL_SCOPE];
     const rows: any[] = await runner.query(
       `SELECT * FROM ai_content_provider_credentials
         WHERE scope = $1 AND is_active = true AND deleted_at IS NULL
-        ORDER BY updated_at DESC LIMIT 1`,
-      [CREDENTIAL_SCOPE]
+          ${providerFilter}
+        ORDER BY activated_at DESC NULLS LAST, updated_at DESC LIMIT 1`,
+      params
     );
     return rows.length ? rows[0] : null;
   }
 
-  private async activeIdentity(): Promise<{ credential: any | null; provider: string }> {
-    const credential = await this.activeCredentialRow();
+  /**
+   * An explicit AI_PROVIDER remains the global default for backwards
+   * compatibility. When it is unset, the most recently activated provider is
+   * the default; credentials for all other providers remain active and ready.
+   */
+  private async activeIdentity(tx?: any): Promise<{ credential: any | null; provider: string }> {
+    const configuredProvider = getAiConfig().provider;
+    if (configuredProvider) {
+      const credential = await this.activeCredentialRow(configuredProvider, tx);
+      return { credential, provider: configuredProvider };
+    }
+    const credential = await this.activeCredentialRow(undefined, tx);
     const provider = credential
       ? cleanText(credential.provider_key, 60).toLowerCase()
-      : this.envProviderId();
+      : 'gemini';
     return { credential, provider };
   }
 
@@ -161,7 +174,8 @@ export class ContentStudioGatewayService {
    */
   async resolveForRun(tx?: any): Promise<PinnedCredential> {
     const config = getAiConfig();
-    const credential = await this.activeCredentialRow(tx);
+    const identity = await this.activeIdentity(tx);
+    const credential = identity.credential;
     let providerId: string;
     let apiKey: string;
     let credentialId: string | null = null;
@@ -179,7 +193,7 @@ export class ContentStudioGatewayService {
         throw studioErrors.credentialUnavailable();
       }
     } else {
-      providerId = this.envProviderId();
+      providerId = identity.provider;
       apiKey = config.apiKey;
     }
 
@@ -187,7 +201,7 @@ export class ContentStudioGatewayService {
     if (!adapter) throw studioErrors.notConfigured();
     const policy = this.assertPolicyAllows(providerId);
     const row = await this.providerRow(providerId, tx);
-    const model = cleanText((row && row.model) || config.model, 120);
+    const model = cleanText((row && row.model) || (config.provider === providerId ? config.model : ''), 120);
     if (!model || (adapter.requiresApiKey && !apiKey)) throw studioErrors.notConfigured();
     if (!this.isEnabled(providerId, row)) throw studioErrors.providerDisabled();
 
@@ -229,7 +243,7 @@ export class ContentStudioGatewayService {
     const adapter = this.registry.resolve(providerId);
     const row = await this.providerRow(providerId);
     const policy = this.policyFor(providerId);
-    const model = cleanText((row && row.model) || config.model, 120);
+    const model = cleanText((row && row.model) || (config.provider === providerId ? config.model : ''), 120);
     let apiKey = config.apiKey;
     let credentialReadable = true;
     if (credential) {
@@ -288,7 +302,7 @@ export class ContentStudioGatewayService {
       const adapter = this.registry.resolve(id);
       const row = byId.get(id);
       const policy = this.policyFor(id);
-      const model = cleanText((row && row.model) || (id === activeId ? config.model : ''), 120);
+      const model = cleanText((row && row.model) || (id === config.provider ? config.model : ''), 120);
       const requiresApiKey = adapter ? adapter.requiresApiKey : true;
       const usesActiveCredential =
         !!credential && cleanText(credential.provider_key, 60).toLowerCase() === id;
