@@ -146,9 +146,23 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 4z. The latest migration adds task-routing policy storage and a default
-    //     model hint to centrally managed credentials. Its rollback removes only
-    //     that table and column.
+    // 4z. Roll back the newest circuit-breaker migration first.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const circuitBreakerArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name = 'ai_provider_circuit_breakers'
+       UNION ALL
+       SELECT indexname AS name FROM pg_indexes
+         WHERE schemaname = 'public' AND indexname = 'ai_provider_circuit_breakers_open_idx'`
+    );
+    assert.deepEqual(
+      circuitBreakerArtifacts.map((row: any) => row.name),
+      [],
+      'circuit-breaker rollback removes its table and partial index'
+    );
+
+    // The task-routing migration is now the latest migration. Its rollback
+    // removes only its policy table and default-model column.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const aiRoutingArtifacts = await dataSource.query(
       `SELECT table_name AS name FROM information_schema.tables
