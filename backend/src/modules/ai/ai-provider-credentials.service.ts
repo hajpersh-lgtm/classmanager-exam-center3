@@ -112,25 +112,27 @@ export class AiProviderCredentialsService {
     } catch {
       throw errors.conflict('کلید رمزنگاری اعتبارنامه‌های هوش مصنوعی روی سرور آماده نیست.');
     }
-    const rows = await this.dataSource.query(
-      `INSERT INTO ai_content_provider_credentials
-         (scope, display_name, provider_key, default_model, encrypted_secret,
-          secret_key_version, secret_hint, status, is_active, created_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, 'unverified', false, $8)
-       RETURNING id`,
-      [AI_GATEWAY_CREDENTIAL_SCOPE, displayName, provider, model, encrypted.ciphertext, encrypted.keyVersion, secretHint(apiKey), actor]
-    );
-    const id = String(rows?.[0]?.id || '');
-    if (!id) throw errors.conflict('ذخیرهٔ کلید ارائه‌دهنده انجام نشد.');
-    await this.audit.record({
-      actorUserId: actor,
-      action: 'ai.provider_credential.created',
-      entity: 'ai_provider_credential',
-      entityId: id,
-      metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider, displayName, secretHint: secretHint(apiKey), reason },
-      ip
+    return this.dataSource.transaction(async (tx) => {
+      const rows = rowsOf(await tx.query(
+        `INSERT INTO ai_content_provider_credentials
+           (scope, display_name, provider_key, default_model, encrypted_secret,
+            secret_key_version, secret_hint, status, is_active, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'unverified', false, $8)
+         RETURNING id`,
+        [AI_GATEWAY_CREDENTIAL_SCOPE, displayName, provider, model, encrypted.ciphertext, encrypted.keyVersion, secretHint(apiKey), actor]
+      ));
+      const id = String(rows?.[0]?.id || '');
+      if (!id) throw errors.conflict('ذخیرهٔ کلید ارائه‌دهنده انجام نشد.');
+      await this.audit.record({
+        actorUserId: actor,
+        action: 'ai.provider_credential.created',
+        entity: 'ai_provider_credential',
+        entityId: id,
+        metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider, displayName, secretHint: secretHint(apiKey), reason },
+        ip
+      }, tx);
+      return { id, provider, displayName, defaultModel: model, secretHint: secretHint(apiKey), status: 'unverified', isActive: false };
     });
-    return { id, provider, displayName, defaultModel: model, secretHint: secretHint(apiKey), status: 'unverified', isActive: false };
   }
 
   async test(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
@@ -179,20 +181,24 @@ export class AiProviderCredentialsService {
       clearTimeout(timer);
     }
     const ok = errorCode === null;
-    await this.dataSource.query(
-      `UPDATE ai_content_provider_credentials
-          SET status = $3, last_tested_at = now(), last_test_status = $4,
-              last_test_error = $5, updated_at = now()
-        WHERE id = $1 AND scope = $2`,
-      [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE, ok ? 'verified' : 'needs_review', ok ? 'success' : 'failed', errorCode]
-    );
-    await this.audit.record({
-      actorUserId: actor,
-      action: 'ai.provider_credential.tested',
-      entity: 'ai_provider_credential',
-      entityId: credentialId,
-      metadata: { provider, model, success: ok, errorCode, latencyMs: Date.now() - started, reason },
-      ip
+    await this.dataSource.transaction(async (tx) => {
+      const updated = rowsOf(await tx.query(
+        `UPDATE ai_content_provider_credentials
+            SET status = $3, last_tested_at = now(), last_test_status = $4,
+                last_test_error = $5, updated_at = now()
+          WHERE id = $1 AND scope = $2 AND deleted_at IS NULL
+          RETURNING id`,
+        [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE, ok ? 'verified' : 'needs_review', ok ? 'success' : 'failed', errorCode]
+      ));
+      if (!updated.length) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
+      await this.audit.record({
+        actorUserId: actor,
+        action: 'ai.provider_credential.tested',
+        entity: 'ai_provider_credential',
+        entityId: credentialId,
+        metadata: { provider, model, success: ok, errorCode, latencyMs: Date.now() - started, reason },
+        ip
+      }, tx);
     });
     return { id: credentialId, provider, model, success: ok, errorCode, latencyMs: Date.now() - started };
   }
@@ -200,33 +206,36 @@ export class AiProviderCredentialsService {
   async activate(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
     const reason = clean(reasonValue, 500);
     if (reason.length < 3) throw errors.validation('دلیل فعال‌سازی کلید الزامی است.');
-    const rows = rowsOf(await this.dataSource.query(
-      `SELECT id, provider_key, status, last_test_status
-         FROM ai_content_provider_credentials
-        WHERE id = $1 AND scope = $2 AND deleted_at IS NULL LIMIT 1`,
-      [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
-    ));
-    const row = rows[0];
-    if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
-    const provider = String(row.provider_key);
-    this.assertProviderAllowed(provider);
-    if (row.status !== 'verified' || row.last_test_status !== 'success') {
-      throw errors.conflict('پیش از فعال‌سازی، اتصال این کلید را با موفقیت آزمایش کنید.');
-    }
-    await this.dataSource.transaction(async (tx) => {
+    return this.dataSource.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock($1)', [0x41494757]);
+      const rows = rowsOf(await tx.query(
+        `SELECT id, provider_key, status, last_test_status
+           FROM ai_content_provider_credentials
+          WHERE id = $1 AND scope = $2 AND deleted_at IS NULL
+          FOR UPDATE`,
+        [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
+      ));
+      const row = rows[0];
+      if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
+      const provider = String(row.provider_key);
+      this.assertProviderAllowed(provider);
+      if (row.status !== 'verified' || row.last_test_status !== 'success') {
+        throw errors.conflict('پیش از فعال‌سازی، اتصال این کلید را با موفقیت آزمایش کنید.');
+      }
       await tx.query(
         `UPDATE ai_content_provider_credentials
             SET is_active = false, updated_at = now()
           WHERE scope = $1 AND provider_key = $2 AND deleted_at IS NULL`,
         [AI_GATEWAY_CREDENTIAL_SCOPE, provider]
       );
-      await tx.query(
+      const activated = rowsOf(await tx.query(
         `UPDATE ai_content_provider_credentials
             SET is_active = true, status = 'verified', activated_at = now(), updated_at = now()
-          WHERE id = $1 AND scope = $2 AND deleted_at IS NULL`,
+          WHERE id = $1 AND scope = $2 AND deleted_at IS NULL
+          RETURNING id`,
         [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
-      );
+      ));
+      if (!activated.length) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
       await this.audit.record({
         actorUserId: actor,
         action: 'ai.provider_credential.activated',
@@ -235,36 +244,41 @@ export class AiProviderCredentialsService {
         metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider, reason },
         ip
       }, tx);
+      return { id: credentialId, provider, isActive: true };
     });
-    return { id: credentialId, provider, isActive: true };
   }
 
   async remove(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
     const reason = clean(reasonValue, 500);
     if (reason.length < 3) throw errors.validation('دلیل حذف کلید الزامی است.');
-    const rows = rowsOf(await this.dataSource.query(
-      `SELECT provider_key, is_active FROM ai_content_provider_credentials
-        WHERE id = $1 AND scope = $2 AND deleted_at IS NULL LIMIT 1`,
-      [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
-    ));
-    const row = rows[0];
-    if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
-    if (row.is_active === true) throw errors.conflict('ابتدا یک کلید جایگزین را فعال کنید؛ سپس این کلید را حذف کنید.');
-    await this.dataSource.query(
-      `UPDATE ai_content_provider_credentials
-          SET deleted_at = now(), status = 'deleted', updated_at = now()
-        WHERE id = $1 AND scope = $2`,
-      [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
-    );
-    await this.audit.record({
-      actorUserId: actor,
-      action: 'ai.provider_credential.deleted',
-      entity: 'ai_provider_credential',
-      entityId: credentialId,
-      metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider: String(row.provider_key), reason },
-      ip
+    return this.dataSource.transaction(async (tx) => {
+      const rows = rowsOf(await tx.query(
+        `SELECT provider_key, is_active FROM ai_content_provider_credentials
+          WHERE id = $1 AND scope = $2 AND deleted_at IS NULL
+          FOR UPDATE`,
+        [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
+      ));
+      const row = rows[0];
+      if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
+      if (row.is_active === true) throw errors.conflict('ابتدا یک کلید جایگزین را فعال کنید؛ سپس این کلید را حذف کنید.');
+      const updated = rowsOf(await tx.query(
+        `UPDATE ai_content_provider_credentials
+            SET deleted_at = now(), status = 'deleted', updated_at = now()
+          WHERE id = $1 AND scope = $2 AND deleted_at IS NULL
+          RETURNING id`,
+        [credentialId, AI_GATEWAY_CREDENTIAL_SCOPE]
+      ));
+      if (!updated.length) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
+      await this.audit.record({
+        actorUserId: actor,
+        action: 'ai.provider_credential.deleted',
+        entity: 'ai_provider_credential',
+        entityId: credentialId,
+        metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider: String(row.provider_key), reason },
+        ip
+      }, tx);
+      return { id: credentialId, deleted: true };
     });
-    return { id: credentialId, deleted: true };
   }
 
   async active(providerValue: string): Promise<ActiveAiCredential | null> {
