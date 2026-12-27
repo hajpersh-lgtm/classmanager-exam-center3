@@ -120,6 +120,24 @@ test('fenced JSON is parsed and malformed JSON is rejected', async () => {
   );
 });
 
+test('provider safety refusals are distinct from malformed model output', async () => {
+  const refusal = new GroqProvider(async () => reply(200, {
+    choices: [{ message: { refusal: 'I cannot help with that request.', content: null }, finish_reason: 'stop' }]
+  }));
+  await assert.rejects(
+    () => refusal.generate(request()),
+    (error: any) => error.code === 'AI_CONTENT_BLOCKED'
+  );
+
+  const filtered = new GroqProvider(async () => reply(200, {
+    choices: [{ message: { content: '' }, finish_reason: 'content_filter' }]
+  }));
+  await assert.rejects(
+    () => filtered.generate(request({ json: false })),
+    (error: any) => error.code === 'AI_CONTENT_BLOCKED'
+  );
+});
+
 test('provider HTTP errors map to safe shared gateway codes', async () => {
   const invalidKey = new GroqProvider(async () => reply(401, {
     error: { message: 'invalid api key ' + SECRET }
