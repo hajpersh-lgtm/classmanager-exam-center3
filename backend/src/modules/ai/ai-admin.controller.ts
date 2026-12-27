@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Headers, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Headers, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -9,6 +9,8 @@ import { PlatformAdminService } from '../admin/admin.service';
 import { REAUTH_SCOPES, ReauthService } from '../admin/reauth.service';
 import { AiAdminService } from './ai-admin.service';
 import { AiStatusService } from './ai-status.service';
+import { AiTaskRouterService } from './ai-task-router.service';
+import { AiProviderCredentialsService } from './ai-provider-credentials.service';
 
 /**
  * The reason is optional on the DTO so a sensitive route answers
@@ -49,7 +51,9 @@ export class AiAdminController {
     private readonly admin: PlatformAdminService,
     private readonly reauth: ReauthService,
     private readonly aiAdmin: AiAdminService,
-    private readonly aiStatus: AiStatusService
+    private readonly aiStatus: AiStatusService,
+    private readonly taskRouter: AiTaskRouterService,
+    private readonly providerCredentials: AiProviderCredentialsService
   ) {}
 
   @Get('usage')
@@ -83,6 +87,89 @@ export class AiAdminController {
     if (principal.kind !== 'user') throw errors.forbidden();
     await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
     return this.aiStatus.status();
+  }
+
+  @Get('routing')
+  async routing(@CurrentPrincipal() principal: Principal) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    return this.taskRouter.adminView();
+  }
+
+  @Put('routing/:taskKey')
+  async updateRouting(
+    @CurrentPrincipal() principal: Principal,
+    @Param('taskKey') taskKey: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_ROUTING, reauthToken);
+    return this.taskRouter.save(principal.userId, taskKey, dto, ipOf(req));
+  }
+
+  @Get('providers/credentials')
+  async providerCredentialsList(@CurrentPrincipal() principal: Principal) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    return this.providerCredentials.list();
+  }
+
+  @Post('providers/credentials')
+  async providerCredentialCreate(
+    @CurrentPrincipal() principal: Principal,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_CREDENTIALS, reauthToken);
+    return this.providerCredentials.create(principal.userId, dto, ipOf(req));
+  }
+
+  @Post('providers/credentials/:id/test')
+  async providerCredentialTest(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_CREDENTIALS, reauthToken);
+    return this.providerCredentials.test(principal.userId, id, ipOf(req), dto?.reason);
+  }
+
+  @Post('providers/credentials/:id/activate')
+  async providerCredentialActivate(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_CREDENTIALS, reauthToken);
+    return this.providerCredentials.activate(principal.userId, id, ipOf(req), dto?.reason);
+  }
+
+  @Delete('providers/credentials/:id')
+  async providerCredentialRemove(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_CREDENTIALS, reauthToken);
+    return this.providerCredentials.remove(principal.userId, id, ipOf(req), dto?.reason);
   }
 
   @Get('quotas')
