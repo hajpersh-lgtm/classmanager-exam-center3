@@ -2,17 +2,20 @@
 
 ## Goal
 
-Xdars must not depend on one model or one AI vendor. Feature code must depend on the
-shared `AiProvider` contract and a central gateway, while provider credentials,
-model IDs, routing policies and usage remain independently managed.
+Xdars uses one general-purpose AI center for current and future product areas. Feature
+modules depend on the shared AI gateway and stable task IDs, never on a specific
+provider. The gateway owns provider selection, credentials, bounded fallback,
+accounting and safe error normalization.
 
-A provider is a service/API boundary (for example Groq or OpenRouter). A model is a
-model ID exposed by that provider. One provider may expose many models; adding a
-new model from an already-supported provider must not require a new adapter.
+A provider is a service/API boundary (for example Groq or OpenRouter); a model is an
+ID exposed by that provider. One provider may expose many models. Adding a model from
+an already-supported provider does not require a new adapter.
 
-## Current foundation
+## Current implementation
 
-The Content Studio registry supports these production adapters:
+### Provider adapters
+
+Production adapters currently registered in the shared AI provider registry:
 
 | Provider | Transport | Cost policy |
 | --- | --- | --- |
@@ -22,105 +25,111 @@ The Content Studio registry supports these production adapters:
 | OpenRouter | OpenAI-compatible Chat Completions | Account/model dependent; explicit server opt-in |
 | DeepSeek | OpenAI-compatible Chat Completions | Paid; explicit server opt-in |
 
-Anthropic remains classified as a paid external provider but is not registered until
-its native Messages API adapter and tests exist. The mock and studio-test adapters
-remain test-only.
+Anthropic is classified in the Content Studio provider catalog but is not yet a
+registered production adapter. Mock and studio-test adapters remain test-only.
 
-The compatible adapter uses a fixed, trusted endpoint per provider. A database row,
-admin form or model ID cannot supply an arbitrary URL. Secrets are encrypted at rest,
-masked in the UI, and only passed to the server-side adapter. The credential store
-allows one active credential per provider, so multiple providers can be ready at the
-same time without a global key switch.
+Endpoints are fixed in server code; database values and browser requests cannot set
+arbitrary URLs. Provider costs are never inferred to be free. Non-free and
+unknown-cost providers require the existing server-side opt-in:
+`AI_CONTENT_ALLOW_PAID_PROVIDER=yes`.
 
-The current default provider is:
-1. The explicit server-side `AI_PROVIDER`, when configured; otherwise
-2. The most recently activated provider credential; otherwise
-3. The historical Gemini default.
+### Shared task catalog
 
-Each provider has its own model setting in `ai_content_providers`. A provider's
-environment model is never borrowed for a different provider.
+The server-owned catalog currently defines:
 
-## What this foundation does not do yet
+- `exam.grading`: critical; JSON; data minimization; human approval.
+- `learning.analysis`: high sensitivity; JSON; data minimization; human approval.
+- `teaching.recommendation`: high sensitivity; JSON; data minimization; human approval.
+- `teacher.assistant`: medium sensitivity; data minimization.
+- `report.summarization`: medium sensitivity; data minimization.
+- `cmq.question_generation` and `cmq.question_review`: JSON; data minimization;
+  human approval.
 
-It does not yet select a different provider/model for each task, automatically fall
-back to another provider after a failure, balance load between providers, or fetch
-and display live model catalogs. Those require an explicit routing policy rather
-than guessing based on which key was activated last.
+Task definitions are code-owned. A teacher-facing request cannot invent a task,
+choose a provider, override a model, or assert that data has been anonymized.
+Trusted server-side feature modules call `AiGatewayService.generateTask()` only
+after their authorization, consent and data-minimization checks. The gateway requires
+an explicit server-side `dataMinimized: true` marker for catalog tasks.
 
-## Recommended next stages
+### Global credentials
 
-### 1. Task router
+The central AI gateway stores keys in the shared credential table with the dedicated
+scope `ai_gateway`, separate from `content_studio`. Therefore, a Content Studio key
+is not automatically available to exam grading or any other task.
 
-Create a server-owned route registry keyed by stable task IDs, for example:
+Keys are AES-256-GCM encrypted using the existing versioned server key ring
+(`AI_CONTENT_CREDENTIAL_ENC_KEY`, with previous-key rotation support), shown only as
+masked hints, and never returned to the browser. New keys are inactive until a
+connectivity test succeeds and an administrator activates them. One active key per
+provider is supported; different providers can remain active simultaneously.
+Sensitive create/test/activate/delete actions require scoped re-authentication,
+a written reason and an audit event.
 
-- `cmq.question.generate`
-- `cmq.question.review`
-- `cmq.answer.verify`
-- `content.source.summarize`
-- `admin.assistant`
+### Hybrid task routing
 
-Each task route should store a primary provider/model, ordered fallback candidates,
-allowed capabilities (JSON mode, vision, tools), timeout, token ceiling, retry budget,
-and optional cost ceiling. The route is selected on the server; clients cannot choose
-an arbitrary provider or bypass its policy.
+The administrator can choose a route per task:
 
-### 2. Safe fallback
+- **Manual:** the administrator orders a primary provider/model followed by fallback
+  candidates. The router respects that order.
+- **Automatic:** manager-provided candidates are preferences; other active provider
+  credentials and the legacy server-configured provider may also be considered.
+  Where there is sufficient recent task telemetry, providers are ranked by success
+  rate and latency, with the manager's ordering used as the deterministic tie-breaker.
 
-Fallback should be limited to classified provider failures such as timeouts,
-temporary unavailability, rate limiting or exhausted provider quota. Credential
-errors should mark the key as needing review. A malformed or semantically invalid
-answer should be schema-validated and retried under a bounded policy; it must never be
-accepted merely because another model returned something.
+The task route stores timeout, output-token ceiling, maximum attempts and whether
+fallback is enabled. Every target must use a registered provider and pass the
+server-side cost gate. If no task-specific policy has been saved, legacy server
+configuration is retained for backwards compatibility; the system does not silently
+choose any newly saved key.
 
-Every attempt should be recorded with task ID, provider, model, latency, token usage,
-error category and fallback reason. The task must retain an idempotency key so that
-retries do not create duplicate questions or duplicate approvals.
+Fallback is bounded and only occurs for retryable transient errors:
+timeouts, temporary unavailability, rate limiting, exhausted provider quota and
+invalid model responses. Invalid credentials do not trigger fallback. One teacher
+quota reservation covers the complete fallback sequence; individual attempts are
+recorded in the usage ledger. Provider response text and prompts are not written to
+the usage ledger.
 
-### 3. Multi-model workflows
+### Admin endpoints
 
-A task may define a controlled sequence, for example:
+All endpoints below are protected by session authentication, the
+`SETTINGS_MANAGE` permission, and scoped re-authentication for state changes:
 
-1. Generate a draft question.
-2. Independently review mathematical correctness and distractor quality.
-3. Normalize the output to the CMQ schema.
-4. Run deterministic server-side validation.
-5. Send the result to the human review queue.
+- `GET /admin/ai/routing`
+- `PUT /admin/ai/routing/:taskKey`
+- `GET /admin/ai/providers/credentials`
+- `POST /admin/ai/providers/credentials`
+- `POST /admin/ai/providers/credentials/:id/test`
+- `POST /admin/ai/providers/credentials/:id/activate`
+- `DELETE /admin/ai/providers/credentials/:id`
 
-Each stage has a typed input/output contract. Student-facing publication, approval,
-bank transfer, scoring and other consequential actions remain outside the model and
-under existing server/human controls.
+The Super Admin AI page provides provider-key management, per-task routing,
+usage reporting and teacher quota controls.
 
-### 4. Model catalog and policy
+## Safety and integration boundaries
 
-For providers with a model-list endpoint, fetch the catalog server-side and cache
-validated metadata such as model ID, context length, supported modalities, structured
-output support and current pricing. Keep a manual model ID escape hatch for providers
-without a catalog. Revalidate model availability before activating a route.
+- Never send national codes, student account IDs, private student photos or unrelated
+  workspace data to an external model. Minimize and pseudonymize task input before
+  calling `generateTask()`.
+- Keep Content Studio source-license and external-processing checks intact.
+- The task catalog marks grading, learning analysis, teaching recommendations and
+  CMQ generation/review as requiring human approval. The gateway returns this
+  requirement as routing metadata; feature modules must preserve it by saving AI
+  results as drafts and requiring teacher/admin approval. The gateway does not
+  automatically publish, grade, approve, or mutate core records.
+- Every task must validate its response against its own schema and curriculum
+  constraints before saving. Generic JSON parsing alone is not semantic validation.
+- A successful provider fallback still represents one logical teacher request and
+  consumes one teacher quota slot. Failed attempts remain separately auditable.
+- Do not use multiple accounts to evade provider rate limits or free-tier restrictions.
 
-Never infer that a model is free from a provider name or a past quota. Pricing and
-limits depend on the model, plan and account and must be refreshed from the provider's
-current catalog or operator-entered settings.
+## Remaining work
 
-### 5. Reliability and operations
-
-Add provider health states and a circuit breaker with cooldown, concurrency limits,
-per-task quotas, daily/monthly spend ceilings, and a manual kill switch. Keep one
-provider outage isolated from unrelated site features. Do not use multiple accounts
-to evade provider rate limits or free-tier restrictions.
-
-## Privacy and source permissions
-
-Before sending source material to an external provider, retain the Content Studio's
-existing source-license and external-processing checks. Never include student national
-codes, student account data, private photos or unrelated workspace records in model
-prompts. Minimize the source excerpt sent to the model and record the provider/model
-used for provenance.
-
-## Acceptance criteria for routing work
-
-- Every task has an explicit, versioned route; there is no silent global provider switch.
-- Primary/fallback choices are validated against the server provider catalog and policy.
-- Provider timeout, rate limit, quota exhaustion and invalid credentials are tested.
-- JSON/schema validation runs before any result is saved to the question bank.
-- Usage and cost estimates are attributable to task, provider, model and attempt.
-- No external call can bypass source rights, privacy rules, human approval or CMQ invariants.
+This PR establishes the shared gateway, registry, credential vault, admin routes,
+routing UI, basic automatic ranking, bounded fallback and focused unit tests.
+It does **not** yet connect actual exam grading, analytics or teaching-recommendation
+workflows to these task IDs; those feature modules must be integrated individually
+with their own authorization, privacy transformations, schemas, idempotency and
+human approval. It also does not yet include live model catalogs, provider-specific
+capability discovery, circuit breakers, multi-model pipeline designer, per-task
+concurrency/cost budgets or semantic evaluation datasets. Those are follow-up stages,
+not claims of current functionality.
