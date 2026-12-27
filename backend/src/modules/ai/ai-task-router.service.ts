@@ -217,10 +217,14 @@ export class AiTaskRouterService {
     }
 
     const policy = normalizeAiTaskRoutePolicy(taskKey, rows[0].policy);
-    const credentialView = await this.credentials.list();
-    const activeCredentials = (credentialView.credentials || []).filter((item: any) => item.isActive === true);
-    const targets = policy.mode === 'automatic'
-      ? this.expandAutomaticTargets(policy.targets, activeCredentials, legacyConfig)
+    // In automatic mode, the manager's task-specific target list is an
+    // allowlist, not merely a preference list. A saved key for an unrelated
+    // task must never become eligible just because it is active globally.
+    // An empty list retains only the legacy server-configured provider.
+    const targets = policy.mode === 'automatic' && policy.targets.length === 0
+      ? (legacyConfig.provider
+        ? [{ provider: legacyConfig.provider, ...(legacyConfig.model ? { model: legacyConfig.model } : {}) }]
+        : [])
       : policy.targets;
     let candidates = await this.resolveTargets(targets, legacyConfig, policy.timeoutMs, policy.maxOutputTokens);
 
@@ -236,26 +240,6 @@ export class AiTaskRouterService {
       maxAttempts: Math.min(limit, candidates.length),
       candidates: candidates.slice(0, limit)
     };
-  }
-
-  private expandAutomaticTargets(
-    configured: AiTaskRouteTarget[],
-    activeCredentials: any[],
-    legacyConfig: AiConfig
-  ): AiTaskRouteTarget[] {
-    const output = [...configured];
-    const seen = new Set(output.map((item) => item.provider));
-    for (const credential of activeCredentials) {
-      const provider = String(credential.provider || '').toLowerCase();
-      if (!seen.has(provider)) {
-        output.push({ provider, ...(credential.defaultModel ? { model: String(credential.defaultModel) } : {}) });
-        seen.add(provider);
-      }
-    }
-    if (legacyConfig.provider && !seen.has(legacyConfig.provider)) {
-      output.push({ provider: legacyConfig.provider, ...(legacyConfig.model ? { model: legacyConfig.model } : {}) });
-    }
-    return output;
   }
 
   private async resolveTargets(
