@@ -197,7 +197,7 @@ test('high-sensitivity tasks require server-side data minimization and force JSO
   const { gateway } = harness([alpha, beta], { taskRouter: { resolve: async () => route } });
 
   await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
-    await assert.rejects(
+    assert.throws(
       () => gateway.generateTask(teacher, 'exam.grading', { feature: 'test.grading', prompt: 'identifiable student data' }),
       (error: any) => error.code === 'FORBIDDEN'
     );
