@@ -53,6 +53,7 @@ export type AiProviderErrorCode =
   | 'AI_RATE_LIMITED'
   | 'AI_PROVIDER_QUOTA_EXHAUSTED'
   | 'AI_PROVIDER_REJECTED'
+  | 'AI_CONTENT_BLOCKED'
   | 'AI_INVALID_RESPONSE';
 
 /** Adapters throw this so the gateway can map failures without leaking details. */
