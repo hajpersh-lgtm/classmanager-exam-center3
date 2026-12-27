@@ -6,6 +6,8 @@ import {
   normalizeAiTaskRoutePolicy
 } from '../modules/ai/ai-task-router.service';
 import { getAiTaskDefinition, listAiTaskDefinitions } from '../modules/ai/ai-task.registry';
+import { AiTaskRouterService } from '../modules/ai/ai-task-router.service';
+import { AiProviderRegistry } from '../modules/ai/providers/registry';
 
 test('the task catalog is server-owned and marks sensitive educational outputs for human approval', () => {
   const keys = listAiTaskDefinitions().map((item) => item.key);
@@ -49,6 +51,91 @@ test('routing policy normalization enforces safe bounds and keeps manager order'
   assert.equal(normalized.maxOutputTokens, 3_000);
   assert.equal(normalized.maxAttempts, 3);
   assert.equal(normalized.allowFallback, false);
+});
+
+
+test('automatic routing never borrows globally active credentials outside the task allowlist', async () => {
+  const calls: string[] = [];
+  const alpha: any = { id: 'alpha', requiresApiKey: true };
+  const beta: any = { id: 'beta', requiresApiKey: true };
+  const registry = new AiProviderRegistry([alpha, beta]);
+  const dataSource: any = {
+    query: async (sql: string) => {
+      calls.push(sql);
+      if (sql.includes('SELECT policy FROM ai_task_routes')) {
+        return [{
+          policy: {
+            mode: 'automatic',
+            targets: [],
+            timeoutMs: 45_000,
+            maxOutputTokens: 3_000,
+            maxAttempts: 3,
+            allowFallback: true
+          }
+        }];
+      }
+      return [];
+    }
+  };
+  let credentialReads = 0;
+  const credentials: any = {
+    list: async () => ({ credentials: [
+      { provider: 'alpha', isActive: true, defaultModel: 'alpha-model' },
+      { provider: 'beta', isActive: true, defaultModel: 'beta-model' }
+    ] }),
+    active: async () => {
+      credentialReads += 1;
+      return { id: 'credential', provider: 'alpha', model: 'alpha-model', apiKey: 'secret' };
+    }
+  };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = { provider: '', model: '', apiKey: '', timeoutMs: 20_000, providerSettings: {} };
+  const route = await router.resolve('exam.grading', legacy);
+
+  assert.deepEqual(route?.candidates, []);
+  assert.equal(credentialReads, 0, 'no global provider credential may be loaded for an empty task allowlist');
+  assert.equal(calls.length, 1, 'no performance query is needed when no task-approved provider exists');
+});
+
+test('automatic routing uses only the providers explicitly allowlisted for that task', async () => {
+  const alpha: any = { id: 'alpha', requiresApiKey: true };
+  const beta: any = { id: 'beta', requiresApiKey: true };
+  const registry = new AiProviderRegistry([alpha, beta]);
+  let routeRead = false;
+  const dataSource: any = {
+    query: async (sql: string) => {
+      if (sql.includes('SELECT policy FROM ai_task_routes')) {
+        routeRead = true;
+        return [{
+          policy: {
+            mode: 'automatic',
+            targets: [{ provider: 'beta', model: 'beta-approved' }],
+            timeoutMs: 45_000,
+            maxOutputTokens: 3_000,
+            maxAttempts: 3,
+            allowFallback: true
+          }
+        }];
+      }
+      return [];
+    }
+  };
+  const credentials: any = {
+    list: async () => ({ credentials: [
+      { provider: 'alpha', isActive: true, defaultModel: 'alpha-model' },
+      { provider: 'beta', isActive: true, defaultModel: 'beta-model' }
+    ] }),
+    active: async (provider: string) => provider === 'beta'
+      ? { id: 'beta-key', provider: 'beta', model: 'beta-model', apiKey: 'beta-secret' }
+      : { id: 'alpha-key', provider: 'alpha', model: 'alpha-model', apiKey: 'alpha-secret' }
+  };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = { provider: '', model: '', apiKey: '', timeoutMs: 20_000, providerSettings: {} };
+  const route = await router.resolve('exam.grading', legacy);
+
+  assert.equal(routeRead, true);
+  assert.deepEqual(route?.candidates.map((item) => item.provider.id), ['beta']);
+  assert.deepEqual(route?.candidates.map((item) => item.config.model), ['beta-approved']);
 });
 
 test('fallback is restricted to retryable provider failures', () => {
