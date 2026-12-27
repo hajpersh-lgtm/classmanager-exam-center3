@@ -18,6 +18,7 @@ export interface AiTaskDefinition {
   allowFallback: boolean;
   /** External providers receive no direct identifiers for these task classes. */
   requiresDataMinimization: boolean;
+  requiresHumanApproval: boolean;
 }
 
 const DEFINITIONS: AiTaskDefinition[] = [
@@ -30,7 +31,8 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultTimeoutMs: 45000,
     defaultMaxOutputTokens: 3000,
     allowFallback: true,
-    requiresDataMinimization: true
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
   },
   {
     key: 'learning.analysis',
@@ -41,7 +43,8 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultTimeoutMs: 45000,
     defaultMaxOutputTokens: 3000,
     allowFallback: true,
-    requiresDataMinimization: true
+    requiresDataMinimization: true,
+    requiresHumanApproval: false
   },
   {
     key: 'teaching.recommendation',
@@ -52,7 +55,8 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultTimeoutMs: 45000,
     defaultMaxOutputTokens: 2500,
     allowFallback: true,
-    requiresDataMinimization: true
+    requiresDataMinimization: true,
+    requiresHumanApproval: false
   },
   {
     key: 'teacher.assistant',
@@ -63,7 +67,8 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultTimeoutMs: 30000,
     defaultMaxOutputTokens: 2000,
     allowFallback: true,
-    requiresDataMinimization: true
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
   },
   {
     key: 'report.summarization',
