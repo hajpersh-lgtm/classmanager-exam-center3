@@ -97,7 +97,7 @@ export class AiTaskRouterService {
     private readonly dataSource: DataSource,
     private readonly registry: AiProviderRegistry,
     private readonly credentials: AiProviderCredentialsService,
-    private readonly circuitBreaker: AiProviderCircuitBreakerService,
+    private readonly circuitBreaker?: AiProviderCircuitBreakerService,
     private readonly audit: AuditService
   ) {}
 
@@ -236,7 +236,9 @@ export class AiTaskRouterService {
     if (policy.mode === 'automatic') {
       candidates = await this.rankAutomatically(taskKey, candidates, targets);
     }
-    candidates = await this.circuitBreaker.filterAvailable(taskKey, candidates);
+    if (this.circuitBreaker) {
+      candidates = await this.circuitBreaker.filterAvailable(taskKey, candidates);
+    }
     const limit = policy.allowFallback ? policy.maxAttempts : 1;
     return {
       taskKey,
