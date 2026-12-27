@@ -174,6 +174,39 @@ test('task routing does not fall back after invalid credentials', async () => {
   assert.equal(refunds.length, 1);
 });
 
+test('task routing does not fall back after a provider rejects its request configuration', async () => {
+  const alpha = new StubProvider('alpha', async () => {
+    throw new AiProviderError('AI_PROVIDER_REJECTED');
+  });
+  const beta = new StubProvider('beta', async () => ({ text: 'must not run' }));
+  const route = {
+    taskKey: 'teacher.assistant',
+    mode: 'manual',
+    requiresJson: false,
+    allowFallback: true,
+    maxAttempts: 2,
+    candidates: [
+      { provider: alpha, config: { provider: 'alpha', model: 'bad-model', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } },
+      { provider: beta, config: { provider: 'beta', model: 'good-model', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } }
+    ]
+  };
+  const { gateway, refunds } = harness([alpha, beta], { taskRouter: { resolve: async () => route } });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'bad-model', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generateTask(teacher, 'teacher.assistant', {
+        feature: 'test.provider-rejected',
+        prompt: 'anonymized',
+        dataMinimized: true
+      }),
+      (error: any) => error.code === 'AI_PROVIDER_REJECTED'
+    );
+  });
+  assert.equal(alpha.calls, 1);
+  assert.equal(beta.calls, 0);
+  assert.equal(refunds.length, 1);
+});
+
 test('high-sensitivity tasks require server-side data minimization and force JSON mode', async () => {
   const alpha = new StubProvider('alpha', async (request) => {
     assert.equal(request.json, true);
