@@ -1353,7 +1353,7 @@
       D.field('نام نمایشی (اجباری)', nameInput),
       D.field('ارائه‌دهنده', providerSelect),
       D.field('API Key', keyInput, 'کلید فقط به‌صورت رمزنگاری‌شده روی سرور نگهداری می‌شود و هرگز بازگردانده نمی‌شود.'),
-      h('label', { class: 'inline' }, activateCheck, h('span', { class: 'small', text: 'تنظیم به‌عنوان API فعال' })),
+      h('label', { class: 'inline' }, activateCheck, h('span', { class: 'small', text: 'فعال‌سازی کلید برای همین ارائه‌دهنده' })),
       h('div', { class: 'inline' }, testDraftBtn, saveBtn),
       draftResult,
       formError
@@ -1381,7 +1381,7 @@
         variant: 'ghost',
         small: true,
         disabled: active,
-        title: active ? 'API فعال تا جایگزینی موفق قابل حذف نیست.' : ''
+        title: active ? 'کلید فعال این ارائه‌دهنده تا فعال‌سازی کلید جایگزین قابل حذف نیست.' : ''
       });
       deleteBtn.classList.add('btn-danger');
 
@@ -1404,7 +1404,7 @@
         activateBtn.addEventListener('click', ctx.env.withBusy(activateBtn, async () => {
           const confirmed = await D.confirmDialog({
             title: 'فعال‌سازی API',
-            message: 'API «' + item.displayName + '» به‌عنوان تنها API فعال استودیو تنظیم شود؟',
+            message: 'کلید «' + item.displayName + '» برای ارائه‌دهندهٔ «' + item.providerKey + '» فعال شود؟ کلیدهای فعال سایر ارائه‌دهنده‌ها حفظ می‌شوند.',
             confirmText: 'فعال‌سازی'
           });
           if (!confirmed) return;
@@ -1511,7 +1511,7 @@
 
       deleteBtn.addEventListener('click', ctx.env.withBusy(deleteBtn, async () => {
         if (active) {
-          D.toast('API فعال تا جایگزینی موفق قابل حذف نیست؛ ابتدا API جایگزین را فعال کنید.', 'error');
+          D.toast('کلید فعال این ارائه‌دهنده قابل حذف نیست؛ ابتدا کلید جایگزین همین ارائه‌دهنده را فعال کنید.', 'error');
           return;
         }
         const confirmed = await D.confirmDialog({
@@ -1554,7 +1554,7 @@
             h('div', { class: 'muted small', text: 'آخرین تغییر: ' + (item.updatedAt ? U.formatDateTime(item.updatedAt) : '—') })
           )
         ),
-        active ? h('div', { class: 'muted small', text: 'برای حذف این API ابتدا API جایگزین را فعال کنید.' }) : null,
+        active ? h('div', { class: 'muted small', text: 'برای حذف این کلید، ابتدا کلید جایگزین همین ارائه‌دهنده را فعال کنید.' }) : null,
         h('div', { class: 'inline' }, testBtn, activateBtn, editNameBtn, replaceKeyBtn, historyBtn, deleteBtn),
         nameHost,
         keyHost,
@@ -1563,7 +1563,7 @@
     });
 
     return card('مدیریت APIها', h('div', null,
-      h('div', { class: 'notice' }, h('span', { text: 'می‌توانید چند API Key از ارائه‌دهندگان پشتیبانی‌شده ثبت کنید؛ فقط یک API در هر زمان فعال است و کلیدها فقط ماسک‌شده نمایش داده می‌شوند.' })),
+      h('div', { class: 'notice' }, h('span', { text: 'می‌توانید از چند ارائه‌دهنده هم‌زمان استفاده کنید؛ برای هر ارائه‌دهنده یک کلید فعال مستقل وجود دارد. کلیدها فقط به‌صورت ماسک‌شده نمایش داده می‌شوند.' })),
       addForm,
       listHost
     ));
@@ -1579,7 +1579,7 @@
     ctx.body.textContent = '';
     D.append(ctx.body, [
       card('تنظیمات Provider هوش مصنوعی', h('div', null,
-        h('div', { class: 'notice notice-info' }, h('span', { text: 'مدیر کل می‌تواند چند API Key را از همین پنل ثبت و مدیریت کند. Secretها فقط به‌صورت رمزنگاری‌شده روی سرور ذخیره می‌شوند و در فهرست تنها ماسک‌شده نمایش داده می‌شوند. در هر scope فقط یک API فعال است. تنظیمات قدیمی محیط سرور (AI_API_KEY) فقط در حالت fallback تعریف‌شده استفاده می‌شود. Providerهای هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیستند.' })),
+        h('div', { class: 'notice notice-info' }, h('span', { text: 'مدیر کل می‌تواند چند API Key را از همین پنل ثبت و مدیریت کند. Secretها فقط به‌صورت رمزنگاری‌شده روی سرور ذخیره می‌شوند و در فهرست تنها ماسک‌شده نمایش داده می‌شوند. برای هر ارائه‌دهنده یک کلید فعال مستقل نگهداری می‌شود و چند ارائه‌دهنده می‌توانند هم‌زمان فعال باشند. تنظیمات قدیمی محیط سرور (AI_API_KEY) فقط در حالت fallback تعریف‌شده استفاده می‌شود. Providerهای هزینه‌دار یا با هزینهٔ نامشخص بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیستند.' })),
         host
       )),
       renderCredentialManagement(ctx, credsData || { items: [], providers: [] })
