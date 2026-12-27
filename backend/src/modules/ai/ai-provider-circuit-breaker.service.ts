@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { AiRoutedProvider } from './ai-task-router.service';
+import type { AiRoutedProvider } from './ai-task-router.service';
 
 /**
  * PostgreSQL-backed circuit breaker shared by all application workers.
