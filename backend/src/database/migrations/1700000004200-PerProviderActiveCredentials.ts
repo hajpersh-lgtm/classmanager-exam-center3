@@ -11,6 +11,15 @@ export class PerProviderActiveCredentials1700000004200 implements MigrationInter
 
   public async up(q: QueryRunner): Promise<void> {
     await q.query(`
+      ALTER TABLE ai_content_provider_credentials
+        ADD COLUMN IF NOT EXISTS activated_at timestamptz
+    `);
+    await q.query(`
+      UPDATE ai_content_provider_credentials
+         SET activated_at = COALESCE(activated_at, updated_at, now())
+       WHERE is_active = true AND deleted_at IS NULL
+    `);
+    await q.query(`
       DROP INDEX IF EXISTS ai_content_provider_credentials_one_active_idx
     `);
     await q.query(`
@@ -40,6 +49,10 @@ export class PerProviderActiveCredentials1700000004200 implements MigrationInter
     `);
     await q.query(`
       DROP INDEX IF EXISTS ai_content_provider_credentials_one_active_provider_idx
+    `);
+    await q.query(`
+      ALTER TABLE ai_content_provider_credentials
+        DROP COLUMN IF EXISTS activated_at
     `);
     await q.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS ai_content_provider_credentials_one_active_idx
