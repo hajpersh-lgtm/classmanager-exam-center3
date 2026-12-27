@@ -142,9 +142,12 @@
             try {
               const grant = await client().post('/admin/reauth', { password: password.value, scope: options.scope || REAUTH_SCOPE });
               const payload = typeof options.body === 'function' ? options.body() : options.body || {};
-              const result = await client()[options.method || 'post'](options.path, { ...payload, reason: note }, {
-                headers: { 'x-admin-reauth': grant && grant.token }
-              });
+              const requestBody = { ...payload, reason: note };
+              const requestOptions = { headers: { 'x-admin-reauth': grant && grant.token } };
+              const method = options.method || 'post';
+              const result = method === 'delete'
+                ? await client().del(options.path, requestOptions, requestBody)
+                : await client()[method](options.path, requestBody, requestOptions);
               finish(result);
               m.close();
               D.toast(options.successMessage || 'تغییر ثبت شد.', 'success');
