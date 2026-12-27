@@ -97,6 +97,38 @@ test('automatic routing never borrows globally active credentials outside the ta
   assert.equal(calls.length, 1, 'no performance query is needed when no task-approved provider exists');
 });
 
+test('an active but unusable credential never falls back to a legacy environment secret', async () => {
+  const mock: any = { id: 'mock', requiresApiKey: true };
+  const registry = new AiProviderRegistry([mock]);
+  const dataSource: any = {
+    query: async (sql: string) => sql.includes('SELECT policy FROM ai_task_routes')
+      ? [{
+          policy: {
+            mode: 'manual',
+            targets: [{ provider: 'mock', model: 'approved-model' }],
+            timeoutMs: 30_000,
+            maxOutputTokens: 2_000,
+            maxAttempts: 2,
+            allowFallback: true
+          }
+        }]
+      : []
+  };
+  const credentials: any = {
+    active: async () => { throw new Error('active credential is not decryptable'); }
+  };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = {
+    provider: 'mock',
+    model: 'legacy-model',
+    apiKey: 'legacy-secret',
+    timeoutMs: 20_000,
+    providerSettings: {}
+  };
+
+  await assert.rejects(() => router.resolve('teacher.assistant', legacy), /not decryptable/);
+});
+
 test('automatic routing uses only the providers explicitly allowlisted for that task', async () => {
   const alpha: any = { id: 'gemini', requiresApiKey: true };
   const beta: any = { id: 'groq', requiresApiKey: true };
