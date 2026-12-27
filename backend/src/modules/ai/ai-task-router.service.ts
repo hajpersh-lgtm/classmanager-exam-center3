@@ -268,8 +268,9 @@ export class AiTaskRouterService {
     const seen = new Set<string>();
     for (const target of targets) {
       const providerId = target.provider;
-      if (seen.has(providerId)) continue;
-      seen.add(providerId);
+      const targetKey = providerId + ':' + (target.model || '');
+      if (seen.has(targetKey)) continue;
+      seen.add(targetKey);
       const adapter = this.registry.resolve(providerId);
       const providerPolicy = classifyProvider(providerId);
       if (!adapter || !providerPolicy.allowed) continue;
