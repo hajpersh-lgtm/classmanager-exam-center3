@@ -199,6 +199,11 @@ export class OpenAiCompatibleProvider implements AiProvider {
     if (!response.ok) throw mapHttpError(response.status, payload);
 
     const choice = Array.isArray(payload?.choices) ? payload.choices[0] : undefined;
+    const finishReason = String(choice?.finish_reason || '').toLowerCase();
+    const refusal = choice?.message?.refusal;
+    if ((typeof refusal === 'string' && refusal.trim()) || ['content_filter', 'safety'].includes(finishReason)) {
+      throw new AiProviderError('AI_CONTENT_BLOCKED');
+    }
     const content = choice?.message?.content;
     const text = typeof content === 'string'
       ? content.trim()
