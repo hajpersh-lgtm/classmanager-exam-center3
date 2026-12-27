@@ -138,14 +138,18 @@ function readUsage(value: any): AiProviderUsage | undefined {
 export class OpenAiCompatibleProvider implements AiProvider {
   readonly requiresApiKey = true;
 
+  private readonly endpoint: string;
+
   constructor(
     readonly id: string,
-    private readonly endpoint: string = OPENAI_COMPATIBLE_ENDPOINTS[id],
+    endpoint?: string,
     private readonly fetchImpl: OpenAiCompatibleFetch = globalThis.fetch as unknown as OpenAiCompatibleFetch
   ) {
-    if (!/^[a-z0-9_-]{2,60}$/.test(id) || !this.endpoint) {
+    const resolvedEndpoint = endpoint || OPENAI_COMPATIBLE_ENDPOINTS[id];
+    if (!/^[a-z0-9_-]{2,60}$/.test(id) || !resolvedEndpoint) {
       throw new Error('Unsupported OpenAI-compatible provider configuration');
     }
+    this.endpoint = resolvedEndpoint;
   }
 
   async generate(request: AiProviderRequest): Promise<AiProviderResponse> {
