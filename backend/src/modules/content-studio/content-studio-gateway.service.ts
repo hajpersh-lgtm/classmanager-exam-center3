@@ -194,7 +194,7 @@ export class ContentStudioGatewayService {
       }
     } else {
       providerId = identity.provider;
-      apiKey = config.apiKey;
+      apiKey = config.provider === providerId ? config.apiKey : '';
     }
 
     const adapter = this.registry.resolve(providerId);
@@ -244,7 +244,7 @@ export class ContentStudioGatewayService {
     const row = await this.providerRow(providerId);
     const policy = this.policyFor(providerId);
     const model = cleanText((row && row.model) || (config.provider === providerId ? config.model : ''), 120);
-    let apiKey = config.apiKey;
+    let apiKey = config.provider === providerId ? config.apiKey : '';
     let credentialReadable = true;
     if (credential) {
       try {
