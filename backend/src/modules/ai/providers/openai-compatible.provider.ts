@@ -13,7 +13,9 @@ import {
  */
 export const OPENAI_COMPATIBLE_ENDPOINTS: Readonly<Record<string, string>> = Object.freeze({
   groq: 'https://api.groq.com/openai/v1/chat/completions',
-  openai: 'https://api.openai.com/v1/chat/completions'
+  openai: 'https://api.openai.com/v1/chat/completions',
+  openrouter: 'https://openrouter.ai/api/v1/chat/completions',
+  deepseek: 'https://api.deepseek.com/chat/completions'
 });
 
 export interface OpenAiCompatibleFetchResponse {
@@ -221,5 +223,20 @@ export class GroqProvider extends OpenAiCompatibleProvider {
 export class OpenAiProvider extends OpenAiCompatibleProvider {
   constructor(fetchImpl?: OpenAiCompatibleFetch) {
     super('openai', OPENAI_COMPATIBLE_ENDPOINTS.openai, fetchImpl);
+  }
+}
+
+
+/** OpenRouter exposes a catalog of models through one OpenAI-compatible API. */
+export class OpenRouterProvider extends OpenAiCompatibleProvider {
+  constructor(fetchImpl?: OpenAiCompatibleFetch) {
+    super('openrouter', OPENAI_COMPATIBLE_ENDPOINTS.openrouter, fetchImpl);
+  }
+}
+
+/** DeepSeek's chat completion API accepts the OpenAI request shape. */
+export class DeepSeekProvider extends OpenAiCompatibleProvider {
+  constructor(fetchImpl?: OpenAiCompatibleFetch) {
+    super('deepseek', OPENAI_COMPATIBLE_ENDPOINTS.deepseek, fetchImpl);
   }
 }
