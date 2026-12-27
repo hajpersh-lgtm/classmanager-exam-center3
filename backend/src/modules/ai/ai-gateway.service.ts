@@ -9,6 +9,8 @@ import { FeatureFlagsService } from '../features/feature-flags.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { AiProvider, AiProviderError, AiProviderResponse, AiProviderUsage } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
+import { AiTaskRouteResolution, AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
+import { isAiTaskKey } from './ai-task.registry';
 
 export interface AiGenerateInput {
   feature: string;
@@ -26,6 +28,12 @@ export interface AiGenerateResult {
   usage?: AiProviderUsage;
   latencyMs: number;
   quota: AiQuotaSummary;
+  routing?: {
+    taskKey: string;
+    mode: 'legacy' | 'manual' | 'automatic';
+    attemptCount: number;
+    fallbackUsed: boolean;
+  };
 }
 
 export interface AiGatewayStatus {
@@ -39,13 +47,18 @@ interface ActiveProvider {
   config: AiConfig;
 }
 
+interface AttemptResult {
+  provider: string;
+  model: string;
+  errorCode?: string;
+}
+
 /**
  * The single entry point for every AI feature.
  *
- * Responsibilities, in order: verify the caller, resolve the configured
- * adapter, reserve quota atomically, call the provider under a timeout,
- * normalize failures into user-safe errors and record usage. Feature code never
- * touches a provider SDK or a credential directly.
+ * Public generic generation remains on the legacy route for compatibility.
+ * Trusted backend feature modules call generateTask() with a server-owned task
+ * key to opt into admin-managed manual/automatic routing and bounded fallback.
  */
 @Injectable()
 export class AiGatewayService {
@@ -56,7 +69,8 @@ export class AiGatewayService {
     private readonly quota: AiQuotaService,
     private readonly usage: AiUsageService,
     private readonly flags: FeatureFlagsService,
-    private readonly settings: PlatformSettingsService
+    private readonly settings: PlatformSettingsService,
+    private readonly taskRouter: AiTaskRouterService
   ) {}
 
   /** Safe public description: no credential, no provider settings. */
@@ -71,21 +85,43 @@ export class AiGatewayService {
     };
   }
 
-  async generate(principal: Principal, input: AiGenerateInput): Promise<AiGenerateResult> {
+  generate(principal: Principal, input: AiGenerateInput): Promise<AiGenerateResult> {
+    return this.execute(principal, input, undefined);
+  }
+
+  /**
+   * Internal entry point for feature modules after their own authorization,
+   * data-minimization and consent checks have passed. Task keys are not accepted
+   * from the generic teacher-facing HTTP endpoint.
+   */
+  generateTask(principal: Principal, taskKey: string, input: AiGenerateInput): Promise<AiGenerateResult> {
+    if (!isAiTaskKey(taskKey)) throw errors.validation('وظیفهٔ هوش مصنوعی معتبر نیست.');
+    return this.execute(principal, input, taskKey);
+  }
+
+  private async execute(
+    principal: Principal,
+    input: AiGenerateInput,
+    taskKey?: string
+  ): Promise<AiGenerateResult> {
     const user = this.requireUser(principal);
-    // Two independent server-side gates: the platform-wide availability setting
-    // and the per-feature flag. Either one being off refuses the request here,
-    // before a provider is contacted or a quota slot is reserved.
     if (!(await this.settings.get<boolean>('ai.enabled'))) {
       throw aiErrors.featureDisabled('دسترسی به هوش مصنوعی در حال حاضر غیرفعال است.');
     }
     if (!(await this.flags.isEnabled('ai.generate'))) {
       throw aiErrors.featureDisabled('قابلیت تولید با هوش مصنوعی در حال حاضر غیرفعال است.');
     }
-    const active = this.resolveActiveProvider();
-    if (!active) throw aiErrors.notConfigured();
 
-    const { provider, config } = active;
+    const baseConfig = getAiConfig();
+    const route = taskKey ? await this.taskRouter.resolve(taskKey, baseConfig) : null;
+    const legacy = route ? null : this.resolveActiveProvider();
+    const candidates = route ? route.candidates : legacy ? [legacy] : [];
+    if (!candidates.length) throw aiErrors.notConfigured();
+    const first = candidates[0];
+    const effectiveJson = input.json === true || route?.requiresJson === true;
+    const maxAttempts = route ? Math.min(route.maxAttempts, candidates.length) : 1;
+    const allowFallback = route?.allowFallback === true && maxAttempts > 1;
+
     let quota: AiQuotaSummary;
     try {
       quota = await this.quota.reserve(user.userId);
@@ -95,81 +131,122 @@ export class AiGatewayService {
           userId: user.userId,
           workspaceId: user.workspaceId,
           feature: input.feature,
-          provider: provider.id,
-          model: config.model,
+          provider: first.provider.id,
+          model: first.config.model,
           status: 'rejected',
-          errorCode: error.code
+          errorCode: error.code,
+          metadata: taskKey ? { taskKey, routeMode: route?.mode || 'legacy' } : undefined
         });
       }
       throw error;
     }
 
-    const startedAt = Date.now();
-    let response: AiProviderResponse;
-    try {
-      response = await this.callProvider(provider, config, input);
-      if (!response || typeof response.text !== 'string' || (!response.text.trim() && response.json === undefined)) {
-        throw new AiProviderError('AI_INVALID_RESPONSE');
-      }
-      if (input.json && response.json === undefined) {
-        try {
-          response.json = JSON.parse(response.text);
-        } catch {
+    const overallStarted = Date.now();
+    const attempts: AttemptResult[] = [];
+    let lastFailure: ApiError | null = null;
+    let lastFailureEventId: string | null = null;
+    let lastFailurePeriod = quota.period;
+
+    for (let index = 0; index < maxAttempts; index += 1) {
+      const current = candidates[index];
+      const attemptStarted = Date.now();
+      try {
+        const response = await this.callProvider(current.provider, current.config, input, effectiveJson);
+        if (!response || typeof response.text !== 'string' || (!response.text.trim() && response.json === undefined)) {
           throw new AiProviderError('AI_INVALID_RESPONSE');
         }
+        if (effectiveJson && response.json === undefined) {
+          try {
+            response.json = JSON.parse(response.text);
+          } catch {
+            throw new AiProviderError('AI_INVALID_RESPONSE');
+          }
+        }
+
+        const latencyMs = Date.now() - overallStarted;
+        const attemptLog = attempts.concat([{ provider: current.provider.id, model: current.config.model }]);
+        const metadata: Record<string, unknown> = {
+          json: effectiveJson,
+          promptChars: input.prompt.length,
+          ...(taskKey ? {
+            taskKey,
+            routeMode: route?.mode || 'legacy',
+            attemptCount: attemptLog.length,
+            fallbackUsed: attemptLog.length > 1,
+            attempts: attemptLog
+          } : {})
+        };
+        if (response.usage?.cost !== undefined) {
+          metadata.cost = response.usage.cost;
+          metadata.costCurrency = response.usage.currency || 'USD';
+          metadata.costEstimated = response.usage.costEstimated === true;
+        }
+        await this.record({
+          userId: user.userId,
+          workspaceId: user.workspaceId,
+          feature: input.feature,
+          provider: current.provider.id,
+          model: current.config.model,
+          status: 'succeeded',
+          usage: response.usage,
+          latencyMs,
+          metadata
+        });
+
+        return {
+          text: response.text,
+          ...(effectiveJson ? { json: response.json } : {}),
+          provider: current.provider.id,
+          model: current.config.model,
+          usage: response.usage,
+          latencyMs,
+          quota,
+          ...(taskKey ? {
+            routing: {
+              taskKey,
+              mode: route?.mode || 'legacy',
+              attemptCount: attemptLog.length,
+              fallbackUsed: attemptLog.length > 1
+            }
+          } : {})
+        };
+      } catch (error) {
+        const mapped = this.normalize(error, current.provider.id);
+        const attemptDuration = Date.now() - attemptStarted;
+        attempts.push({ provider: current.provider.id, model: current.config.model, errorCode: mapped.code });
+        lastFailure = mapped;
+        lastFailureEventId = await this.record({
+          userId: user.userId,
+          workspaceId: user.workspaceId,
+          feature: input.feature,
+          provider: current.provider.id,
+          model: current.config.model,
+          status: 'failed',
+          errorCode: mapped.code,
+          latencyMs: attemptDuration,
+          metadata: taskKey ? {
+            taskKey,
+            routeMode: route?.mode || 'legacy',
+            attemptIndex: index + 1,
+            attemptCount: attempts.length,
+            fallbackPlanned: allowFallback && index + 1 < maxAttempts
+          } : undefined
+        });
+        if (!allowFallback || index + 1 >= maxAttempts || !isRetryableAiProviderFailure(mapped.code)) {
+          if (lastFailureEventId && isRefundableAiError(mapped.code)) {
+            await this.refund(lastFailureEventId, user.userId, lastFailurePeriod);
+          }
+          throw mapped;
+        }
+        this.logger.warn(`AI task fallback task=${taskKey} failedProvider=${current.provider.id} code=${mapped.code}`);
       }
-    } catch (error) {
-      const mapped = this.normalize(error, provider.id);
-      const eventId = await this.record({
-        userId: user.userId,
-        workspaceId: user.workspaceId,
-        feature: input.feature,
-        provider: provider.id,
-        model: config.model,
-        status: 'failed',
-        errorCode: mapped.code,
-        latencyMs: Date.now() - startedAt
-      });
-      // The failed attempt stays in the ledger; only provider-side failures give
-      // the reserved slot back, and the event id makes the refund idempotent.
-      // Without a stored event there is no refund token, so nothing is credited.
-      if (eventId && isRefundableAiError(mapped.code)) {
-        await this.refund(eventId, user.userId, quota.period);
-      }
-      throw mapped;
     }
 
-    const latencyMs = Date.now() - startedAt;
-    // Cost is only recorded when the adapter could report or estimate it; a
-    // missing price is left unset rather than invented. `costEstimated` marks
-    // a locally computed value, so the ledger never presents it as billed.
-    const metadata: Record<string, unknown> = { json: input.json === true, promptChars: input.prompt.length };
-    if (response.usage?.cost !== undefined) {
-      metadata.cost = response.usage.cost;
-      metadata.costCurrency = response.usage.currency || 'USD';
-      metadata.costEstimated = response.usage.costEstimated === true;
+    const finalError = lastFailure || aiErrors.unavailable();
+    if (lastFailureEventId && isRefundableAiError(finalError.code)) {
+      await this.refund(lastFailureEventId, user.userId, lastFailurePeriod);
     }
-    await this.record({
-      userId: user.userId,
-      workspaceId: user.workspaceId,
-      feature: input.feature,
-      provider: provider.id,
-      model: config.model,
-      status: 'succeeded',
-      usage: response.usage,
-      latencyMs,
-      metadata
-    });
-
-    return {
-      text: response.text,
-      ...(input.json ? { json: response.json } : {}),
-      provider: provider.id,
-      model: config.model,
-      usage: response.usage,
-      latencyMs,
-      quota
-    };
+    throw finalError;
   }
 
   private requireUser(principal: Principal): { userId: string; workspaceId: string | null } {
@@ -190,7 +267,8 @@ export class AiGatewayService {
   private async callProvider(
     provider: AiProvider,
     config: AiConfig,
-    input: AiGenerateInput
+    input: AiGenerateInput,
+    effectiveJson: boolean
   ): Promise<AiProviderResponse> {
     const controller = new AbortController();
     let timer: NodeJS.Timeout;
@@ -200,6 +278,10 @@ export class AiGatewayService {
         reject(new AiProviderError('AI_TIMEOUT'));
       }, config.timeoutMs);
     });
+    const configuredMax = Number(config.providerSettings?.maxOutputTokens);
+    const maxTokens = Number.isFinite(configuredMax) && configuredMax > 0
+      ? Math.min(input.maxTokens || configuredMax, configuredMax)
+      : input.maxTokens;
 
     try {
       return await Promise.race([
@@ -208,8 +290,8 @@ export class AiGatewayService {
           apiKey: config.apiKey,
           system: input.system,
           prompt: input.prompt,
-          json: input.json === true,
-          maxTokens: input.maxTokens,
+          json: effectiveJson,
+          maxTokens,
           timeoutMs: config.timeoutMs,
           settings: config.providerSettings,
           signal: controller.signal
@@ -233,7 +315,6 @@ export class AiGatewayService {
     try {
       return await this.usage.record(input);
     } catch {
-      // Usage accounting must never turn a provider answer into a failure.
       this.logger.warn('AI usage record could not be stored');
       return null;
     }
@@ -243,8 +324,6 @@ export class AiGatewayService {
     try {
       await this.quota.refund(eventId, userId, period);
     } catch {
-      // A refund failure must not hide the provider error from the caller; the
-      // unreleased slot is visible in the ledger and can be reconciled.
       this.logger.warn('AI quota refund could not be applied');
     }
   }
