@@ -117,7 +117,8 @@ function harness(
     quota as any,
     usage as any,
     flags as any,
-    settings as any
+    settings as any,
+    { resolve: async () => null } as any
   );
   return { gateway, recorded, refunds };
 }
