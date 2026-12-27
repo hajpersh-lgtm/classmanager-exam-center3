@@ -75,7 +75,7 @@ export class AiGatewayService {
     private readonly flags: FeatureFlagsService,
     private readonly settings: PlatformSettingsService,
     private readonly taskRouter: AiTaskRouterService,
-    private readonly circuitBreaker: AiProviderCircuitBreakerService
+    private readonly circuitBreaker?: AiProviderCircuitBreakerService
   ) {}
 
   /** Safe public description: no credential, no provider settings. */
@@ -177,7 +177,7 @@ export class AiGatewayService {
 
         if (taskKey) {
           try {
-            await this.circuitBreaker.recordSuccess(taskKey, current.provider.id, current.config.model);
+            await this.circuitBreaker?.recordSuccess(taskKey, current.provider.id, current.config.model);
           } catch {
             this.logger.warn('AI circuit success state could not be stored');
           }
@@ -234,7 +234,7 @@ export class AiGatewayService {
         const mapped = this.normalize(error, current.provider.id);
         if (taskKey && isRetryableAiProviderFailure(mapped.code)) {
           try {
-            await this.circuitBreaker.recordRetryableFailure(taskKey, current.provider.id, current.config.model, mapped.code);
+            await this.circuitBreaker?.recordRetryableFailure(taskKey, current.provider.id, current.config.model, mapped.code);
           } catch {
             this.logger.warn('AI circuit failure state could not be stored');
           }
