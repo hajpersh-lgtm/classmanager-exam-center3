@@ -303,7 +303,7 @@ export class ContentStudioCredentialsService {
     const rows: any[] = await this.dataSource.query(
       `SELECT * FROM ai_content_provider_credentials
         WHERE scope = $1 AND deleted_at IS NULL
-        ORDER BY is_active DESC, created_at DESC`,
+        ORDER BY is_active DESC, activated_at DESC NULLS LAST, created_at DESC`,
       [CREDENTIAL_SCOPE]
     );
     const activeRows = rows.filter((row) => row.is_active === true);
