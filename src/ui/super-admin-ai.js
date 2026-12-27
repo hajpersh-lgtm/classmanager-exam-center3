@@ -202,7 +202,7 @@
       const timeout = D.input({ type: 'number', min: '1000', max: '120000', value: String(policy.timeoutMs || task.defaultTimeoutMs), dir: 'ltr' });
       const tokens = D.input({ type: 'number', min: '1', max: '8192', value: String(policy.maxOutputTokens || task.defaultMaxOutputTokens), dir: 'ltr' });
       const attempts = D.input({ type: 'number', min: '1', max: '5', value: String(policy.maxAttempts || 3), dir: 'ltr' });
-      const fallback = D.checkbox({ checked: policy.allowFallback !== false, label: 'در صورت خطای موقت، مدل جایگزین استفاده شود' });
+      const fallback = D.select([{ value: 'true', label: 'فعال' }, { value: 'false', label: 'غیرفعال' }], policy.allowFallback !== false ? 'true' : 'false');
       const save = D.button('ذخیرهٔ سیاست', { variant: 'primary', icon: 'save' });
       save.addEventListener('click', () =>
         ctx().withBusy(save, async () => {
@@ -224,7 +224,7 @@
               timeoutMs: Number(timeout.value),
               maxOutputTokens: Number(tokens.value),
               maxAttempts: Number(attempts.value),
-              allowFallback: fallback.checked
+              allowFallback: fallback.value === 'true'
             },
             confirmText: 'ذخیرهٔ سیاست',
             successMessage: 'سیاست مسیریابی ذخیره شد.'
@@ -736,7 +736,8 @@
       else renderProviders(host);
     }
 
-    ctx().setView(body, [\n      ctx().pageHead('مرکز هوش مصنوعی Xdars', 'مدیریت ارائه‌دهندگان، مسیریابی وظایف، مصرف، هزینه و سهمیه‌های سامانه.', [\n        usageButton, routingButton, providersButton, quotaButton\n      ]),\n      statusHost,\n      host\n    ]);    renderStatus(statusHost, { client: client(), state: state() }).catch(() => {});
+    ctx().setView(body, [\n      ctx().pageHead('مرکز هوش مصنوعی Xdars', 'مدیریت ارائه‌دهندگان، مسیریابی وظایف، مصرف، هزینه و سهمیه‌های سامانه.', [\n        usageButton, routingButton, providersButton, quotaButton\n      ]),\n      statusHost,\n      host\n    ]);
+    renderStatus(statusHost, { client: client(), state: state() }).catch(() => {});
     show('usage');
   }
 
