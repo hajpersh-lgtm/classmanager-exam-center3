@@ -56,8 +56,8 @@ test('routing policy normalization enforces safe bounds and keeps manager order'
 
 test('automatic routing never borrows globally active credentials outside the task allowlist', async () => {
   const calls: string[] = [];
-  const alpha: any = { id: 'alpha', requiresApiKey: true };
-  const beta: any = { id: 'beta', requiresApiKey: true };
+  const alpha: any = { id: 'gemini', requiresApiKey: true };
+  const beta: any = { id: 'groq', requiresApiKey: true };
   const registry = new AiProviderRegistry([alpha, beta]);
   const dataSource: any = {
     query: async (sql: string) => {
@@ -80,12 +80,12 @@ test('automatic routing never borrows globally active credentials outside the ta
   let credentialReads = 0;
   const credentials: any = {
     list: async () => ({ credentials: [
-      { provider: 'alpha', isActive: true, defaultModel: 'alpha-model' },
-      { provider: 'beta', isActive: true, defaultModel: 'beta-model' }
+      { provider: 'gemini', isActive: true, defaultModel: 'alpha-model' },
+      { provider: 'groq', isActive: true, defaultModel: 'beta-model' }
     ] }),
     active: async () => {
       credentialReads += 1;
-      return { id: 'credential', provider: 'alpha', model: 'alpha-model', apiKey: 'secret' };
+      return { id: 'credential', provider: 'gemini', model: 'alpha-model', apiKey: 'secret' };
     }
   };
   const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
@@ -98,8 +98,8 @@ test('automatic routing never borrows globally active credentials outside the ta
 });
 
 test('automatic routing uses only the providers explicitly allowlisted for that task', async () => {
-  const alpha: any = { id: 'alpha', requiresApiKey: true };
-  const beta: any = { id: 'beta', requiresApiKey: true };
+  const alpha: any = { id: 'gemini', requiresApiKey: true };
+  const beta: any = { id: 'groq', requiresApiKey: true };
   const registry = new AiProviderRegistry([alpha, beta]);
   let routeRead = false;
   const dataSource: any = {
@@ -109,7 +109,7 @@ test('automatic routing uses only the providers explicitly allowlisted for that 
         return [{
           policy: {
             mode: 'automatic',
-            targets: [{ provider: 'beta', model: 'beta-approved' }],
+            targets: [{ provider: 'groq', model: 'beta-approved' }],
             timeoutMs: 45_000,
             maxOutputTokens: 3_000,
             maxAttempts: 3,
@@ -122,19 +122,27 @@ test('automatic routing uses only the providers explicitly allowlisted for that 
   };
   const credentials: any = {
     list: async () => ({ credentials: [
-      { provider: 'alpha', isActive: true, defaultModel: 'alpha-model' },
-      { provider: 'beta', isActive: true, defaultModel: 'beta-model' }
+      { provider: 'gemini', isActive: true, defaultModel: 'alpha-model' },
+      { provider: 'groq', isActive: true, defaultModel: 'beta-model' }
     ] }),
-    active: async (provider: string) => provider === 'beta'
-      ? { id: 'beta-key', provider: 'beta', model: 'beta-model', apiKey: 'beta-secret' }
-      : { id: 'alpha-key', provider: 'alpha', model: 'alpha-model', apiKey: 'alpha-secret' }
+    active: async (provider: string) => provider === 'groq'
+      ? { id: 'beta-key', provider: 'groq', model: 'beta-model', apiKey: 'beta-secret' }
+      : { id: 'alpha-key', provider: 'gemini', model: 'alpha-model', apiKey: 'alpha-secret' }
   };
   const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
   const legacy: any = { provider: '', model: '', apiKey: '', timeoutMs: 20_000, providerSettings: {} };
-  const route = await router.resolve('exam.grading', legacy);
+  const previousOptIn = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+  process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+  let route: any;
+  try {
+    route = await router.resolve('exam.grading', legacy);
+  } finally {
+    if (previousOptIn === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousOptIn;
+  }
 
   assert.equal(routeRead, true);
-  assert.deepEqual(route?.candidates.map((item) => item.provider.id), ['beta']);
+  assert.deepEqual(route?.candidates.map((item) => item.provider.id), ['groq']);
   assert.deepEqual(route?.candidates.map((item) => item.config.model), ['beta-approved']);
 });
 
