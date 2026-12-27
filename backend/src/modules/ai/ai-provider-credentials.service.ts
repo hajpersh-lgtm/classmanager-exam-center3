@@ -136,10 +136,6 @@ export class AiProviderCredentialsService {
   async test(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
     const reason = clean(reasonValue, 500);
     if (reason.length < 3) throw errors.validation('دلیل آزمایش کلید الزامی است.');
-    const reason = clean(reasonValue, 500);
-    if (reason.length < 3) throw errors.validation('دلیل فعال‌سازی کلید الزامی است.');
-    const reason = clean(reasonValue, 500);
-    if (reason.length < 3) throw errors.validation('دلیل حذف کلید الزامی است.');
     const rows = rowsOf(await this.dataSource.query(
       `SELECT * FROM ai_content_provider_credentials
         WHERE id = $1 AND scope = $2 AND deleted_at IS NULL LIMIT 1`,
@@ -156,7 +152,7 @@ export class AiProviderCredentialsService {
       apiKey = decryptCredentialSecret(row.encrypted_secret);
     } catch {
       this.logger.error(`AI credential decryption failed provider=${provider}`);
-      throw errors.unavailable('کلید ذخیره‌شده قابل رمزگشایی نیست؛ تنظیم کلید رمزنگاری سرور را بررسی کنید.');
+      throw errors.conflict('کلید ذخیره‌شده قابل رمزگشایی نیست؛ تنظیم کلید رمزنگاری سرور را بررسی کنید.');
     }
 
     const controller = new AbortController();
@@ -201,6 +197,8 @@ export class AiProviderCredentialsService {
   }
 
   async activate(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
+    const reason = clean(reasonValue, 500);
+    if (reason.length < 3) throw errors.validation('دلیل فعال‌سازی کلید الزامی است.');
     const rows = rowsOf(await this.dataSource.query(
       `SELECT id, provider_key, status, last_test_status
          FROM ai_content_provider_credentials
@@ -241,6 +239,8 @@ export class AiProviderCredentialsService {
   }
 
   async remove(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
+    const reason = clean(reasonValue, 500);
+    if (reason.length < 3) throw errors.validation('دلیل حذف کلید الزامی است.');
     const rows = rowsOf(await this.dataSource.query(
       `SELECT provider_key, is_active FROM ai_content_provider_credentials
         WHERE id = $1 AND scope = $2 AND deleted_at IS NULL LIMIT 1`,
@@ -280,10 +280,6 @@ export class AiProviderCredentialsService {
     if (!row) return null;
     try {
       const apiKey = decryptCredentialSecret(row.encrypted_secret);
-      await this.dataSource.query(
-        `UPDATE ai_content_provider_credentials SET last_used_at = now() WHERE id = $1`,
-        [row.id]
-      );
       return { id: String(row.id), provider, model: String(row.default_model || ''), apiKey };
     } catch {
       this.logger.error(`AI credential decryption failed provider=${provider}`);
