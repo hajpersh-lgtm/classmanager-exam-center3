@@ -126,7 +126,7 @@ export class ContentStudioGatewayService {
     const credential = await this.activeCredentialRow(undefined, tx);
     const provider = credential
       ? cleanText(credential.provider_key, 60).toLowerCase()
-      : 'gemini';
+      : this.envProviderId();
     return { credential, provider };
   }
 
@@ -143,8 +143,8 @@ export class ContentStudioGatewayService {
     const policy = this.policyFor(provider);
     if (!policy.allowed) return false;
     if (row) return row.enabled === true;
-    // Only the default free Gemini provider is enabled out of the box; a test
-    // adapter registered by the suite is allowed in the test environment.
+    // Gemini retains its historical default; other production providers are
+    // enabled only after an administrator creates/enables their provider row.
     if (provider === 'gemini') return true;
     return process.env.NODE_ENV === 'test' && (provider === 'mock' || provider === 'studio-test');
   }
@@ -167,8 +167,8 @@ export class ContentStudioGatewayService {
   /**
    * Resolves the provider/model/apiKey to use for one run and pins them.
    *
-   * An active credential always wins; if none exists the legacy environment
-   * fallback is used. A credential that cannot be decrypted fails closed (it
+   * The selected provider's active credential wins; if it has none, the legacy
+   * environment key is considered. A credential that cannot be decrypted fails closed (it
    * never silently falls back to another key or the environment). Passing the
    * claim transaction pins the credential at claim time.
    */
