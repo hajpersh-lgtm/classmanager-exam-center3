@@ -216,7 +216,7 @@ export class GeminiProvider implements AiProvider {
 
     const candidate = Array.isArray(payload?.candidates) ? payload.candidates[0] : undefined;
     const finishReason = String(candidate?.finishReason || '').toUpperCase();
-    if (['SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII'].includes(finishReason)) {
+    if (['SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'RECITATION'].includes(finishReason)) {
       throw new AiProviderError('AI_CONTENT_BLOCKED');
     }
     const text = (candidate?.content?.parts || [])
