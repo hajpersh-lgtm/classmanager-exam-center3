@@ -1,12 +1,12 @@
 import { AiProvider } from './ai-provider';
 import { GeminiProvider } from './gemini.provider';
+import { GroqProvider, OpenAiProvider } from './openai-compatible.provider';
 import { MockAiProvider } from './mock.provider';
 import { ContentStudioTestProvider } from './studio-test.provider';
 
 /**
- * Provider registry. The active adapter is chosen by `AI_PROVIDER`, so adding a
- * real provider later means registering one adapter here and changing server
- * configuration — no feature code changes.
+ * Provider registry. Feature code depends only on AiProvider; providers are
+ * selected centrally and can be routed per task without rewriting features.
  */
 export class AiProviderRegistry {
   private readonly providers = new Map<string, AiProvider>();
@@ -30,13 +30,16 @@ export class AiProviderRegistry {
 }
 
 /**
- * Production adapters are registered here; which one answers a request is
- * decided solely by the server-side `AI_PROVIDER` setting. The mock adapter is
- * registered exclusively for the automated test suite, so it can never answer
- * a real request or act as a fallback.
+ * Production adapters are provider-agnostic at the feature layer. OpenAI and
+ * Groq share a tested OpenAI-compatible transport but keep separate provider
+ * IDs, endpoints, credentials, models and usage records.
  */
 export function createDefaultProviderRegistry(): AiProviderRegistry {
-  const registry = new AiProviderRegistry([new GeminiProvider()]);
+  const registry = new AiProviderRegistry([
+    new GeminiProvider(),
+    new GroqProvider(),
+    new OpenAiProvider()
+  ]);
   if (process.env.NODE_ENV === 'test') {
     registry.register(new MockAiProvider());
     registry.register(new ContentStudioTestProvider());
