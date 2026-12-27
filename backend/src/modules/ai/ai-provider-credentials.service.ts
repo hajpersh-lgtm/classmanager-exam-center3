@@ -145,6 +145,7 @@ export class AiProviderCredentialsService {
     if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
     const provider = String(row.provider_key);
     const model = String(row.default_model || '');
+    this.assertProviderAllowed(provider);
     const adapter = this.registry.resolve(provider);
     if (!adapter || !model) throw errors.validation('ارائه‌دهنده یا مدل ذخیره‌شده معتبر نیست.');
     let apiKey: string;
