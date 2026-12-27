@@ -1537,7 +1537,7 @@
             h('div', { class: 'muted small', text: item.providerKey + ' · کلید: ' + (item.secretHint || '••••') })
           ),
           h('div', { class: 'inline' },
-            active ? badge('API فعال', 'violet') : badge('غیرفعال', 'gray'),
+            active ? badge('کلید فعال ارائه‌دهنده', 'violet') : badge('غیرفعال', 'gray'),
             badge(statusInfo.label, statusInfo.tone),
             item.providerAllowed === false ? badge('نیازمند تأیید صریح سرور', 'orange') : null
           )
