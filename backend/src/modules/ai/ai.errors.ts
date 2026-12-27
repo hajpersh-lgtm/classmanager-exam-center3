@@ -29,7 +29,9 @@ export const aiErrors = {
       details
     ),
   invalidResponse: () =>
-    new ApiError('AI_INVALID_RESPONSE', 'پاسخ سرویس هوش مصنوعی معتبر نبود.', HttpStatus.BAD_GATEWAY)
+    new ApiError('AI_INVALID_RESPONSE', 'پاسخ سرویس هوش مصنوعی معتبر نبود.', HttpStatus.BAD_GATEWAY),
+  providerRejected: () =>
+    new ApiError('AI_PROVIDER_REJECTED', 'ارائه‌دهنده درخواست را نپذیرفت؛ مدل و تنظیمات این مقصد را بررسی کنید.', HttpStatus.BAD_GATEWAY)
 };
 
 /**
@@ -44,6 +46,7 @@ export const REFUNDABLE_AI_ERROR_CODES = [
   'AI_TIMEOUT',
   'AI_RATE_LIMITED',
   'AI_PROVIDER_QUOTA_EXHAUSTED',
+  'AI_PROVIDER_REJECTED',
   'AI_INVALID_RESPONSE'
 ] as const;
 
@@ -62,6 +65,8 @@ export function aiErrorForProviderCode(code: AiProviderErrorCode | string): ApiE
       return aiErrors.rateLimited();
     case 'AI_PROVIDER_QUOTA_EXHAUSTED':
       return aiErrors.providerQuotaExhausted();
+    case 'AI_PROVIDER_REJECTED':
+      return aiErrors.providerRejected();
     case 'AI_INVALID_RESPONSE':
       return aiErrors.invalidResponse();
     default:
