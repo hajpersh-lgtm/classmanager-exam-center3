@@ -147,7 +147,7 @@ function mapStatus(status: number, body: GeminiPayload | null): AiProviderError 
     return new AiProviderError(quota ? 'AI_PROVIDER_QUOTA_EXHAUSTED' : 'AI_RATE_LIMITED');
   }
   if (status >= 500) return new AiProviderError('AI_UNAVAILABLE');
-  return new AiProviderError('AI_INVALID_RESPONSE');
+  return new AiProviderError('AI_PROVIDER_REJECTED');
 }
 
 export class GeminiProvider implements AiProvider {
@@ -212,9 +212,13 @@ export class GeminiProvider implements AiProvider {
     if (!response.ok) throw mapStatus(response.status, payload);
     if (!payload) throw new AiProviderError('AI_INVALID_RESPONSE');
 
-    if (payload.promptFeedback?.blockReason) throw new AiProviderError('AI_INVALID_RESPONSE');
+    if (payload.promptFeedback?.blockReason) throw new AiProviderError('AI_CONTENT_BLOCKED');
 
     const candidate = Array.isArray(payload?.candidates) ? payload.candidates[0] : undefined;
+    const finishReason = String(candidate?.finishReason || '').toUpperCase();
+    if (['SAFETY', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'RECITATION'].includes(finishReason)) {
+      throw new AiProviderError('AI_CONTENT_BLOCKED');
+    }
     const text = (candidate?.content?.parts || [])
       .map((part) => (typeof part?.text === 'string' ? part.text : ''))
       .join('')

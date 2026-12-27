@@ -58,7 +58,7 @@ class StubProvider implements AiProvider {
 
 function harness(
   providers: AiProvider[],
-  options: { reserve?: () => Promise<any>; recordFails?: boolean } = {}
+  options: { reserve?: () => Promise<any>; recordFails?: boolean; taskRouter?: any } = {}
 ) {
   const recorded: any[] = [];
   const refunds: Array<{ eventId: string; userId: string; period: string }> = [];
@@ -86,9 +86,166 @@ function harness(
   // unit tests exercise provider routing, so both gates are open.
   const flags = { isEnabled: async () => true };
   const settings = { get: async () => true };
-  const gateway = new AiGatewayService(registry, quota as any, usage as any, flags as any, settings as any);
+  const taskRouter = options.taskRouter || { resolve: async () => null };
+  const gateway = new AiGatewayService(registry, quota as any, usage as any, flags as any, settings as any, taskRouter as any);
   return { gateway, recorded, refunds, registry };
 }
+
+
+test('task router falls back on transient provider failures and charges one teacher quota slot', async () => {
+  const alpha = new StubProvider('alpha', async () => {
+    throw new AiProviderError('AI_RATE_LIMITED');
+  });
+  const beta = new StubProvider('beta', async (request) => ({
+    text: `beta:${request.model}`,
+    usage: { totalTokens: 7 }
+  }));
+  const candidates = [
+    { provider: alpha, config: { provider: 'alpha', model: 'model-a', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } },
+    { provider: beta, config: { provider: 'beta', model: 'model-b', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } }
+  ];
+  const route = {
+    taskKey: 'teacher.assistant',
+    mode: 'manual',
+    requiresJson: false,
+    allowFallback: true,
+    maxAttempts: 2,
+    candidates
+  };
+  let reservations = 0;
+  const { gateway, recorded, refunds } = harness([alpha, beta], {
+    taskRouter: { resolve: async () => route },
+    reserve: async () => {
+      reservations += 1;
+      return { period: '2026-12-05', limit: 10, used: 1, remaining: 9 };
+    }
+  });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    const result = await gateway.generateTask(teacher, 'teacher.assistant', {
+      feature: 'test.task-routing',
+      prompt: 'Summarize this anonymized class pattern.',
+      dataMinimized: true
+    });
+    assert.equal(result.provider, 'beta');
+    assert.equal(result.model, 'model-b');
+    assert.equal(result.routing?.fallbackUsed, true);
+    assert.equal(result.routing?.attemptCount, 2);
+    assert.equal(alpha.calls, 1);
+    assert.equal(beta.calls, 1);
+  });
+
+  assert.equal(reservations, 1, 'fallback attempts share one teacher quota reservation');
+  assert.deepEqual(recorded.map((event) => event.status), ['failed', 'succeeded']);
+  assert.equal(recorded[0].errorCode, 'AI_RATE_LIMITED');
+  assert.equal(refunds.length, 0, 'successful fallback consumes the single reserved request');
+});
+
+test('task routing does not fall back after invalid credentials', async () => {
+  const alpha = new StubProvider('alpha', async () => {
+    throw new AiProviderError('AI_INVALID_CREDENTIALS');
+  });
+  const beta = new StubProvider('beta', async () => ({ text: 'must not run' }));
+  const route = {
+    taskKey: 'teacher.assistant',
+    mode: 'manual',
+    requiresJson: false,
+    allowFallback: true,
+    maxAttempts: 2,
+    candidates: [
+      { provider: alpha, config: { provider: 'alpha', model: 'model-a', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } },
+      { provider: beta, config: { provider: 'beta', model: 'model-b', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } }
+    ]
+  };
+  const { gateway, refunds } = harness([alpha, beta], { taskRouter: { resolve: async () => route } });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generateTask(teacher, 'teacher.assistant', {
+        feature: 'test.invalid-credentials',
+        prompt: 'anonymized',
+        dataMinimized: true
+      }),
+      (error: any) => error.code === 'AI_INVALID_CREDENTIALS'
+    );
+  });
+  assert.equal(alpha.calls, 1);
+  assert.equal(beta.calls, 0);
+  assert.equal(refunds.length, 1);
+});
+
+test('task routing does not fall back after a provider rejects its request configuration', async () => {
+  const alpha = new StubProvider('alpha', async () => {
+    throw new AiProviderError('AI_PROVIDER_REJECTED');
+  });
+  const beta = new StubProvider('beta', async () => ({ text: 'must not run' }));
+  const route = {
+    taskKey: 'teacher.assistant',
+    mode: 'manual',
+    requiresJson: false,
+    allowFallback: true,
+    maxAttempts: 2,
+    candidates: [
+      { provider: alpha, config: { provider: 'alpha', model: 'bad-model', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } },
+      { provider: beta, config: { provider: 'beta', model: 'good-model', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } }
+    ]
+  };
+  const { gateway, refunds } = harness([alpha, beta], { taskRouter: { resolve: async () => route } });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'bad-model', AI_API_KEY: SECRET }, async () => {
+    await assert.rejects(
+      () => gateway.generateTask(teacher, 'teacher.assistant', {
+        feature: 'test.provider-rejected',
+        prompt: 'anonymized',
+        dataMinimized: true
+      }),
+      (error: any) => error.code === 'AI_PROVIDER_REJECTED'
+    );
+  });
+  assert.equal(alpha.calls, 1);
+  assert.equal(beta.calls, 0);
+  assert.equal(refunds.length, 1);
+});
+
+test('high-sensitivity tasks require server-side data minimization and force JSON mode', async () => {
+  const alpha = new StubProvider('alpha', async (request) => {
+    assert.equal(request.json, true);
+    return { text: 'not json' };
+  });
+  const beta = new StubProvider('beta', async (request) => {
+    assert.equal(request.json, true);
+    return { text: '{"score":4}', json: { score: 4 } };
+  });
+  const route = {
+    taskKey: 'exam.grading',
+    mode: 'manual',
+    requiresJson: true,
+    allowFallback: true,
+    maxAttempts: 2,
+    candidates: [
+      { provider: alpha, config: { provider: 'alpha', model: 'model-a', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } },
+      { provider: beta, config: { provider: 'beta', model: 'model-b', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } }
+    ]
+  };
+  const { gateway } = harness([alpha, beta], { taskRouter: { resolve: async () => route } });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    assert.throws(
+      () => gateway.generateTask(teacher, 'exam.grading', { feature: 'test.grading', prompt: 'identifiable student data' }),
+      (error: any) => error.code === 'FORBIDDEN'
+    );
+    const result = await gateway.generateTask(teacher, 'exam.grading', {
+      feature: 'test.grading',
+      prompt: 'anonymized student answer and rubric',
+      dataMinimized: true
+    });
+    assert.deepEqual(result.json, { score: 4 });
+    assert.equal(result.provider, 'beta');
+    assert.equal(result.routing?.humanApprovalRequired, true);
+  });
+  assert.equal(alpha.calls, 1);
+  assert.equal(beta.calls, 1);
+});
 
 test('provider switching: the active adapter and model come from server configuration only', async () => {
   const alpha = new StubProvider('alpha', async (request) => ({

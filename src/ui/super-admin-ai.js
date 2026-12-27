@@ -140,11 +140,14 @@
               return;
             }
             try {
-              const grant = await client().post('/admin/reauth', { password: password.value, scope: REAUTH_SCOPE });
+              const grant = await client().post('/admin/reauth', { password: password.value, scope: options.scope || REAUTH_SCOPE });
               const payload = typeof options.body === 'function' ? options.body() : options.body || {};
-              const result = await client()[options.method || 'post'](options.path, { ...payload, reason: note }, {
-                headers: { 'x-admin-reauth': grant && grant.token }
-              });
+              const requestBody = { ...payload, reason: note };
+              const requestOptions = { headers: { 'x-admin-reauth': grant && grant.token } };
+              const method = options.method || 'post';
+              const result = method === 'delete'
+                ? await client().del(options.path, requestOptions, requestBody)
+                : await client()[method](options.path, requestBody, requestOptions);
               finish(result);
               m.close();
               D.toast(options.successMessage || 'تغییر ثبت شد.', 'success');
@@ -166,6 +169,210 @@
         D.field('گذرواژهٔ فعلی مدیر کل', password),
         errorHost
       ]);
+    });
+  }
+
+  // ---------------------------------------------------------- task routing
+
+  async function renderRouting(host) {
+    host.textContent = '';
+    host.appendChild(h('div', { class: 'loading', text: 'در حال خواندن سیاست‌های مسیریابی…' }));
+    let data;
+    try {
+      data = await client().get('/admin/ai/routing');
+    } catch (error) {
+      host.textContent = '';
+      host.appendChild(ctx().errorBox((error && error.message) || 'خواندن تنظیمات مسیریابی ممکن نشد.'));
+      return;
+    }
+
+    const providerRows = data.providers || [];
+    const providerLabel = (id) => {
+      const row = providerRows.find((item) => item.provider === id);
+      return row ? id + (row.configured ? ' · فعال' : ' · بدون کلید فعال') : id;
+    };
+    const cards = (data.tasks || []).map((task) => {
+      const policy = task.policy || {};
+      const mode = D.select([
+        { value: 'automatic', label: 'خودکار با اولویت‌های مدیر' },
+        { value: 'manual', label: 'دستی؛ مقصد اول اصلی و بقیه جایگزین' }
+      ], policy.mode || 'automatic');
+      const targets = D.textarea({
+        rows: 3,
+        placeholder: 'groq:qwen/qwen3-27b\ngemini:gemini-2.5-flash',
+        value: (policy.targets || []).map((item) => item.provider + (item.model ? ':' + item.model : '')).join('\n')
+      });
+      const timeout = D.input({ type: 'number', min: '1000', max: '120000', value: String(policy.timeoutMs || task.defaultTimeoutMs), dir: 'ltr' });
+      const tokens = D.input({ type: 'number', min: '1', max: '8192', value: String(policy.maxOutputTokens || task.defaultMaxOutputTokens), dir: 'ltr' });
+      const attempts = D.input({ type: 'number', min: '1', max: '5', value: String(policy.maxAttempts || 3), dir: 'ltr' });
+      const fallback = D.select([{ value: 'true', label: 'فعال' }, { value: 'false', label: 'غیرفعال' }], policy.allowFallback !== false ? 'true' : 'false');
+      const save = D.button('ذخیرهٔ سیاست', { variant: 'primary', icon: 'save' });
+      save.addEventListener('click', () =>
+        ctx().withBusy(save, async () => {
+          const parsed = targets.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
+            const separator = line.indexOf(':');
+            return separator < 0
+              ? { provider: line.toLowerCase() }
+              : { provider: line.slice(0, separator).trim().toLowerCase(), model: line.slice(separator + 1).trim() };
+          });
+          const result = await secureAction({
+            scope: 'ai.routing',
+            title: 'تغییر مسیریابی «' + task.label + '»',
+            message: 'این فهرست برای همین وظیفه، فهرست مجاز ارائه‌دهندگان/مدل‌هاست. در حالت خودکار، مسیریاب فقط از همین فهرست و بر پایهٔ سلامت و سرعت انتخاب می‌کند؛ در حالت دستی، ترتیب فهرست دقیقاً رعایت می‌شود. اگر فهرست خودکار خالی باشد، فقط ارائه‌دهندهٔ قدیمیِ تنظیم‌شده روی سرور قابل استفاده است.',
+            path: '/admin/ai/routing/' + encodeURIComponent(task.key),
+            method: 'put',
+            body: {
+              mode: mode.value,
+              targets: parsed,
+              timeoutMs: Number(timeout.value),
+              maxOutputTokens: Number(tokens.value),
+              maxAttempts: Number(attempts.value),
+              allowFallback: fallback.value === 'true'
+            },
+            confirmText: 'ذخیرهٔ سیاست',
+            successMessage: 'سیاست مسیریابی ذخیره شد.'
+          });
+          if (result) renderRouting(host);
+        })
+      );
+      return h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: task.label }),
+          D.badge(task.sensitivity === 'critical' ? 'بسیار حساس' : task.sensitivity === 'high' ? 'حساس' : 'معمولی', task.sensitivity === 'critical' ? 'red' : task.sensitivity === 'high' ? 'orange' : 'gray'),
+          D.badge(task.configured ? 'سیاست اختصاصی' : 'پیش‌فرض امن', task.configured ? 'green' : 'gray')
+        ),
+        h('p', { class: 'small muted', text: task.description }),
+        h('div', { class: 'grid-2' },
+          D.field('روش انتخاب مدل', mode),
+          D.field('مهلت پاسخ (میلی‌ثانیه)', timeout),
+          D.field('حداکثر توکن خروجی', tokens),
+          D.field('حداکثر تلاش', attempts)
+        ),
+        D.field('ترتیب مدل‌ها (هر خط: provider یا provider:model)', targets),
+        h('p', { class: 'small muted', text: 'ارائه‌دهندگان فعال: ' + providerRows.map((item) => providerLabel(item.provider)).join('، ') }),
+        D.field('Fallback', fallback),
+        h('p', { class: 'small muted', text: (task.requiresJson ? 'خروجی JSON اجباری است. ' : '') + (task.requiresDataMinimization ? 'پیش از ارسال، داده‌ها باید بی‌نام‌سازی شوند. ' : '') + (task.requiresHumanApproval ? 'تأیید انسانی برای نتیجه الزامی است.' : '') }),
+        save
+      );
+    });
+
+    host.textContent = '';
+    host.appendChild(h('div', { class: 'notice notice-info' },
+      h('span', { text: 'در حالت خودکار، فقط گزینه‌هایی که مدیر برای همان وظیفه در فهرست مجاز گذاشته بررسی می‌شوند؛ سلامت و سرعت ثبت‌شده انتخاب را رتبه‌بندی می‌کند. خالی‌گذاشتن فهرست، دسترسی به کلیدهای تازه را باز نمی‌کند و فقط تنظیم قدیمی سرور را حفظ می‌کند. تا وقتی برای یک وظیفه سیاست ذخیره نشده، رفتار قبلی سامانه حفظ می‌شود.' })
+    ));
+    host.appendChild(h('div', { class: 'grid-2' }, ...providerRows.map((item) =>
+      h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('strong', { text: item.provider }), D.badge(item.configured ? 'کلید فعال دارد' : 'کلید فعال ندارد', item.configured ? 'green' : 'gray')),
+        h('p', { class: 'small muted', text: item.costLabel + (item.requiresOptIn && !item.optInEnabled ? '؛ نیازمند اجازهٔ سمت سرور' : '') })
+      )
+    )));
+    host.appendChild(h('div', { class: 'grid-2' }, ...cards));
+  }
+
+  // ----------------------------------------------------------- provider keys
+
+  async function renderProviders(host) {
+    host.textContent = '';
+    host.appendChild(h('div', { class: 'loading', text: 'در حال خواندن ارائه‌دهندگان…' }));
+    let data;
+    try {
+      data = await client().get('/admin/ai/providers/credentials');
+    } catch (error) {
+      host.textContent = '';
+      host.appendChild(ctx().errorBox((error && error.message) || 'خواندن کلیدهای ارائه‌دهندگان ممکن نشد.'));
+      return;
+    }
+
+    const providerOptions = (data.providers || []).map((item) => ({
+      value: item.provider,
+      label: item.provider + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند اجازهٔ سرور' : '')
+    }));
+    const provider = D.select(providerOptions, providerOptions[0] && providerOptions[0].value);
+    const displayName = D.input({ placeholder: 'مثلاً Groq اصلی' });
+    const model = D.input({ placeholder: 'شناسه دقیق مدل، مثل qwen/qwen3-27b', dir: 'ltr' });
+    const apiKey = D.input({ type: 'password', autocomplete: 'off', placeholder: 'کلید API؛ فقط همین‌جا وارد شود' });
+    const save = D.button('ثبت کلید رمزنگاری‌شده', { variant: 'primary', icon: 'lock' });
+    save.addEventListener('click', () =>
+      ctx().withBusy(save, async () => {
+        const result = await secureAction({
+          scope: 'ai.credentials',
+          title: 'ثبت کلید ارائه‌دهنده',
+          message: 'کلید در سرور رمزنگاری می‌شود و هرگز به مرورگر بازگردانده نمی‌شود. پس از ثبت باید اتصال آن را آزمایش و سپس فعال کنید.',
+          path: '/admin/ai/providers/credentials',
+          method: 'post',
+          body: () => ({
+            provider: provider.value,
+            displayName: displayName.value.trim(),
+            defaultModel: model.value.trim(),
+            apiKey: apiKey.value
+          }),
+          confirmText: 'ثبت کلید',
+          successMessage: 'کلید ذخیره شد؛ هنوز فعال نیست.'
+        });
+        if (result) {
+          apiKey.value = '';
+          renderProviders(host);
+        }
+      })
+    );
+
+    const rows = data.credentials || [];
+    const table = D.dataTable({
+      columns: [
+        { title: 'ارائه‌دهنده', render: (row) => h('span', { dir: 'ltr', text: row.provider }) },
+        { title: 'نام', render: (row) => row.displayName || '—' },
+        { title: 'مدل پیش‌فرض', render: (row) => h('span', { dir: 'ltr', text: row.defaultModel || '—' }) },
+        { title: 'کلید', render: (row) => h('span', { dir: 'ltr', text: row.secretHint || '••••' }) },
+        { title: 'وضعیت', render: (row) => D.badge(row.isActive ? 'فعال' : row.lastTestStatus === 'success' ? 'آزمایش موفق' : 'نیازمند آزمایش', row.isActive ? 'green' : row.lastTestStatus === 'success' ? 'blue' : 'gray') },
+        { title: 'عملیات', render: (row) => h('div', { class: 'inline' },
+          D.button('آزمایش', { size: 'sm', variant: 'ghost', onclick: () => credentialAction(row, 'test', host) }),
+          !row.isActive && row.lastTestStatus === 'success'
+            ? D.button('فعال‌سازی', { size: 'sm', variant: 'primary', onclick: () => credentialAction(row, 'activate', host) })
+            : null,
+          !row.isActive
+            ? D.button('حذف', { size: 'sm', variant: 'ghost', color: 'danger', onclick: () => credentialAction(row, 'delete', host) })
+            : null
+        ) }
+      ],
+      rows
+    });
+
+    host.textContent = '';
+    host.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'افزودن ارائه‌دهنده' })),
+      h('p', { class: 'small muted', text: 'برای هر ارائه‌دهنده یک کلید فعال نگه داشته می‌شود. کلید تازه ابتدا غیرفعال است و پس از تست موفق می‌توانید آن را فعال کنید.' }),
+      h('div', { class: 'grid-2' },
+        D.field('ارائه‌دهنده', provider),
+        D.field('نام نمایشی', displayName),
+        D.field('مدل پیش‌فرض', model),
+        D.field('کلید API', apiKey)
+      ),
+      save
+    ));
+    host.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'کلیدهای ذخیره‌شده' })),
+      table,
+      h('p', { class: 'small muted', text: 'کلیدهای فعال و غیرفعال به‌صورت جداگانه مدیریت می‌شوند. برای جایگزینی یک کلید فعال، ابتدا کلید جدید را تست و فعال کنید؛ سپس کلید قبلی را حذف کنید.' })
+    ));
+  }
+
+  function credentialAction(row, action, host) {
+    const labels = {
+      test: ['آزمایش اتصال کلید', 'آزمایش با مدل ذخیره‌شده؛ این کار یک درخواست کوتاه به ارائه‌دهنده می‌فرستد.', '/admin/ai/providers/credentials/' + encodeURIComponent(row.id) + '/test', 'post', 'ai.credentials', 'اتصال با موفقیت آزمایش شد.'],
+      activate: ['فعال‌سازی کلید', 'کلید آزمایش‌نشده فعال نمی‌شود. فقط یک کلید برای هر ارائه‌دهنده فعال می‌ماند.', '/admin/ai/providers/credentials/' + encodeURIComponent(row.id) + '/activate', 'post', 'ai.credentials', 'کلید فعال شد.'],
+      delete: ['حذف کلید غیرفعال', 'این کلید نرم‌حذف می‌شود؛ سابقهٔ استفاده و حسابرسی باقی می‌ماند.', '/admin/ai/providers/credentials/' + encodeURIComponent(row.id), 'delete', 'ai.credentials', 'کلید حذف شد.']
+    }[action];
+    if (!labels) return;
+    secureAction({
+      scope: labels[4],
+      title: labels[0],
+      message: labels[1],
+      path: labels[2],
+      method: labels[3],
+      confirmText: labels[0],
+      successMessage: labels[5]
+    }).then((result) => {
+      if (result) renderProviders(host);
     });
   }
 
@@ -515,20 +722,28 @@
     const statusHost = h('div');
     const usageButton = D.button('مصرف و هزینه', { variant: 'secondary', icon: 'chart', onclick: () => show('usage') });
     const quotaButton = D.button('سهمیه‌ها', { variant: 'ghost', icon: 'users', onclick: () => show('quotas') });
+    const routingButton = D.button('مسیریابی وظایف', { variant: 'ghost', icon: 'git-branch', onclick: () => show('routing') });
+    const providersButton = D.button('ارائه‌دهندگان و کلیدها', { variant: 'ghost', icon: 'key-round', onclick: () => show('providers') });
     let view = 'usage';
 
     function show(next) {
       view = next;
-      usageButton.className = 'btn ' + (view === 'usage' ? 'btn-secondary' : 'btn-ghost');
-      quotaButton.className = 'btn ' + (view === 'quotas' ? 'btn-secondary' : 'btn-ghost');
+      [usageButton, quotaButton, routingButton, providersButton].forEach((button, index) => {
+        const active = ['usage', 'quotas', 'routing', 'providers'][index] === view;
+        button.className = 'btn ' + (active ? 'btn-secondary' : 'btn-ghost');
+      });
       host.textContent = '';
       if (view === 'usage') renderUsage(host);
-      else renderQuotas(host);
+      else if (view === 'quotas') renderQuotas(host);
+      else if (view === 'routing') renderRouting(host);
+      else renderProviders(host);
     }
 
     ctx().setView(body, [
-      ctx().pageHead('عملیات هوش مصنوعی', 'وضعیت ارائه‌دهنده، مصرف واقعی ثبت‌شده، هزینهٔ در دسترس و مدیریت کنترل‌شدهٔ سهمیهٔ معلمان.', [
+      ctx().pageHead('مرکز هوش مصنوعی Xdars', 'مدیریت ارائه‌دهندگان، مسیریابی وظایف، مصرف، هزینه و سهمیه‌های سامانه.', [
         usageButton,
+        routingButton,
+        providersButton,
         quotaButton
       ]),
       statusHost,

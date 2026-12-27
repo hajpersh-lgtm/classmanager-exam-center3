@@ -11,6 +11,8 @@ import { AiController } from './ai.controller';
 import { AiGatewayService } from './ai-gateway.service';
 import { AiQuotaService } from './ai-quota.service';
 import { AiStatusService } from './ai-status.service';
+import { AiTaskRouterService } from './ai-task-router.service';
+import { AiProviderCredentialsService } from './ai-provider-credentials.service';
 import { AiUsageService } from './ai-usage.service';
 import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/registry';
 
@@ -28,6 +30,8 @@ import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/r
     AiUsageService,
     AiAdminService,
     AiStatusService,
+    AiTaskRouterService,
+    AiProviderCredentialsService,
     AiGatewayService,
     { provide: AiProviderRegistry, useFactory: createDefaultProviderRegistry }
   ],

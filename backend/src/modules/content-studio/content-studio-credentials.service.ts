@@ -151,7 +151,8 @@ export class ContentStudioCredentialsService {
 
   private async modelFor(provider: string, tx?: any): Promise<string> {
     const row = await this.providerRow(provider, tx);
-    return cleanText((row && row.model) || getAiConfig().model, 120);
+    const config = getAiConfig();
+    return cleanText((row && row.model) || (config.provider === provider ? config.model : ''), 120);
   }
 
   // -------------------------------------------------------------- views
@@ -302,13 +303,20 @@ export class ContentStudioCredentialsService {
     const rows: any[] = await this.dataSource.query(
       `SELECT * FROM ai_content_provider_credentials
         WHERE scope = $1 AND deleted_at IS NULL
-        ORDER BY is_active DESC, created_at DESC`,
+        ORDER BY is_active DESC, activated_at DESC NULLS LAST, created_at DESC`,
       [CREDENTIAL_SCOPE]
     );
+    const activeRows = rows.filter((row) => row.is_active === true);
+    const activeCredentialIdsByProvider: Record<string, string> = {};
+    for (const row of activeRows) {
+      activeCredentialIdsByProvider[String(row.provider_key)] = String(row.id);
+    }
     return {
       items: rows.map((row) => this.view(row)),
       providers: this.catalog(),
-      activeCredentialId: rows.find((row) => row.is_active === true)?.id || null
+      // Keep the legacy field for older clients; new clients use the per-provider map.
+      activeCredentialId: activeRows[0]?.id || null,
+      activeCredentialIdsByProvider
     };
   }
 
@@ -613,9 +621,9 @@ export class ContentStudioCredentialsService {
     const activeRows: any[] = rowsOf(
       await tx.query(
         `SELECT id FROM ai_content_provider_credentials
-          WHERE scope = $1 AND is_active = true AND deleted_at IS NULL
+          WHERE scope = $1 AND provider_key = $2 AND is_active = true AND deleted_at IS NULL
           FOR UPDATE`,
-        [row.scope]
+        [row.scope, provider]
       )
     );
     const previousActiveIds = activeRows
@@ -625,13 +633,13 @@ export class ContentStudioCredentialsService {
     await tx.query(
       `UPDATE ai_content_provider_credentials
           SET is_active = false, updated_at = now()
-        WHERE scope = $1 AND is_active = true AND deleted_at IS NULL AND id <> $2`,
-      [row.scope, id]
+        WHERE scope = $1 AND provider_key = $2 AND is_active = true AND deleted_at IS NULL AND id <> $3`,
+      [row.scope, provider, id]
     );
     const updated: any[] = rowsOf(
       await tx.query(
         `UPDATE ai_content_provider_credentials
-            SET is_active = true, updated_at = now()
+            SET is_active = true, activated_at = now(), updated_at = now()
           WHERE id = $1 AND deleted_at IS NULL RETURNING *`,
         [id]
       )
@@ -676,7 +684,7 @@ export class ContentStudioCredentialsService {
       if (!rows.length) throw errors.notFound('API مورد نظر پیدا نشد.');
       const row = rows[0];
       if (row.is_active === true) {
-        throw errors.conflict('API فعال را نمی‌توان حذف کرد؛ ابتدا API جایگزین را فعال کنید.');
+        throw errors.conflict('کلید فعال این ارائه‌دهنده را نمی‌توان حذف کرد؛ ابتدا کلید جایگزین همین ارائه‌دهنده را فعال کنید.');
       }
       await tx.query(`DELETE FROM ai_content_provider_credentials WHERE id = $1`, [id]);
       await this.recordAudit(

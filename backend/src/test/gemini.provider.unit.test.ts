@@ -117,7 +117,8 @@ function harness(
     quota as any,
     usage as any,
     flags as any,
-    settings as any
+    settings as any,
+    { resolve: async () => null } as any
   );
   return { gateway, recorded, refunds };
 }
@@ -292,6 +293,14 @@ test('invalid credentials are mapped without exposing the key', async () => {
       }
     );
   }
+
+  const invalidModel = new GeminiProvider(async () =>
+    reply(400, { error: { code: 400, status: 'INVALID_ARGUMENT', message: 'Unknown model identifier.' } })
+  );
+  await assert.rejects(
+    () => invalidModel.generate(request()),
+    (error: any) => error.code === 'AI_PROVIDER_REJECTED'
+  );
 });
 
 test('429, 5xx and network failures map to the standard gateway codes', async () => {
@@ -363,7 +372,15 @@ test('a blocked or empty answer is an invalid response, never empty text', async
   );
   await assert.rejects(
     () => blocked.generate(request()),
-    (error: any) => error.code === 'AI_INVALID_RESPONSE'
+    (error: any) => error.code === 'AI_CONTENT_BLOCKED'
+  );
+
+  const safetyFinished = new GeminiProvider(async () =>
+    reply(200, { candidates: [{ content: { parts: [] }, finishReason: 'SAFETY' }] })
+  );
+  await assert.rejects(
+    () => safetyFinished.generate(request()),
+    (error: any) => error.code === 'AI_CONTENT_BLOCKED'
   );
 
   const empty = new GeminiProvider(async () => reply(200, { candidates: [{ content: { parts: [] } }] }));

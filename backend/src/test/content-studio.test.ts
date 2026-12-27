@@ -5098,6 +5098,10 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.ok(catalogIds.includes('studio-test'));
       assert.ok(catalogIds.includes('mock'));
       assert.ok(catalogIds.includes('gemini'));
+      assert.ok(catalogIds.includes('groq'));
+      assert.ok(catalogIds.includes('openai'));
+      assert.ok(catalogIds.includes('openrouter'));
+      assert.ok(catalogIds.includes('deepseek'));
       assert.equal(catalogIds.includes('anthropic'), false, 'an unregistered provider is not in the server catalog');
 
       // Unknown and unsupported providers are refused; a paid provider can be stored inactive.
@@ -5246,23 +5250,25 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(replacedTest.body.ok, true);
       assert.ok(adapterKeys.includes(secrets[3]), 'the replacement key must be decrypted and handed to the adapter');
 
-      // Atomic activation replaces the previous active credential and keeps it.
+      // Activation replaces only the previous key for the same provider; other providers stay active.
       const activateA = await call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/activate`, {});
       assert.ok(activateA.status === 201 || activateA.status === 200, JSON.stringify(activateA.body));
       assert.equal(activateA.body.isActive, true);
       const geminiAfterA = (await ctx.dataSource.query(`SELECT * FROM ai_content_provider_credentials WHERE id = $1`, [geminiStored.body.id]))[0];
-      assert.equal(geminiAfterA.is_active, false, 'the previous active credential is kept but deactivated');
+      assert.equal(geminiAfterA.is_active, true, 'activating studio-test must not deactivate Gemini');
       const activateB = await call('POST', `/admin/content-studio/providers/credentials/${credB.body.id}/activate`, {});
       assert.ok(activateB.status === 201 || activateB.status === 200, JSON.stringify(activateB.body));
       const activeCount = await ctx.dataSource.query(
         `SELECT count(*)::int AS n FROM ai_content_provider_credentials WHERE is_active = true AND deleted_at IS NULL`
       );
-      assert.equal(Number(activeCount[0].n), 1);
+      assert.equal(Number(activeCount[0].n), 2, 'Gemini and studio-test can both stay active');
       const listAfterActivation = await call('GET', '/admin/content-studio/providers/credentials');
       assert.equal(listAfterActivation.body.activeCredentialId, credB.body.id);
+      assert.equal(listAfterActivation.body.activeCredentialIdsByProvider.gemini, geminiStored.body.id);
+      assert.equal(listAfterActivation.body.activeCredentialIdsByProvider['studio-test'], credB.body.id);
       assert.equal(listAfterActivation.body.items.length, 4);
 
-      // Concurrent activation still leaves exactly one active credential.
+      // Concurrent activation of keys for one provider leaves one active key for that provider.
       const [raceA, raceB] = await Promise.all([
         call('POST', `/admin/content-studio/providers/credentials/${credA.body.id}/activate`, {}),
         call('POST', `/admin/content-studio/providers/credentials/${credB.body.id}/activate`, {})
@@ -5272,9 +5278,9 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       const activeAfterRace = await ctx.dataSource.query(
         `SELECT count(*)::int AS n FROM ai_content_provider_credentials WHERE is_active = true AND deleted_at IS NULL`
       );
-      assert.equal(Number(activeAfterRace[0].n), 1);
+      assert.equal(Number(activeAfterRace[0].n), 2, 'one active key remains for each provider');
       const activeRowAfterRace = await ctx.dataSource.query(
-        `SELECT id FROM ai_content_provider_credentials WHERE is_active = true AND deleted_at IS NULL`
+        `SELECT id FROM ai_content_provider_credentials WHERE provider_key = 'studio-test' AND is_active = true AND deleted_at IS NULL`
       );
       assert.ok([credA.body.id, credB.body.id].includes(activeRowAfterRace[0].id));
 

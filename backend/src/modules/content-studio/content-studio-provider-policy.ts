@@ -53,7 +53,11 @@ const PROVIDER_CATALOG: Record<string, ProviderCatalogEntry> = {
   // Gemini's real cost depends on model, account, quota and billing state, so
   // it is never assumed free without server-side evidence/opt-in.
   gemini: { kind: 'external', costStatus: 'unknown' },
+  // Groq's cost depends on the selected model and the account's current plan/quota.
+  groq: { kind: 'external', costStatus: 'unknown' },
   openai: { kind: 'external', costStatus: 'paid' },
+  openrouter: { kind: 'external', costStatus: 'unknown' },
+  deepseek: { kind: 'external', costStatus: 'paid' },
   anthropic: { kind: 'external', costStatus: 'paid' },
   // Test-only adapters registered when NODE_ENV=test; they never call a network.
   mock: { kind: 'internal', costStatus: 'confirmed_free' },

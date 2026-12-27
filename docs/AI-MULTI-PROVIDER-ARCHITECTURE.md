@@ -1,0 +1,135 @@
+# AI Multi-Provider Architecture
+
+## Goal
+
+Xdars uses one general-purpose AI center for current and future product areas. Feature
+modules depend on the shared AI gateway and stable task IDs, never on a specific
+provider. The gateway owns provider selection, credentials, bounded fallback,
+accounting and safe error normalization.
+
+A provider is a service/API boundary (for example Groq or OpenRouter); a model is an
+ID exposed by that provider. One provider may expose many models. Adding a model from
+an already-supported provider does not require a new adapter.
+
+## Current implementation
+
+### Provider adapters
+
+Production adapters currently registered in the shared AI provider registry:
+
+| Provider | Transport | Cost policy |
+| --- | --- | --- |
+| Gemini | Native Gemini REST | Unknown; explicit server opt-in |
+| Groq | OpenAI-compatible Chat Completions | Unknown; explicit server opt-in |
+| OpenAI | OpenAI-compatible Chat Completions | Paid; explicit server opt-in |
+| OpenRouter | OpenAI-compatible Chat Completions | Account/model dependent; explicit server opt-in |
+| DeepSeek | OpenAI-compatible Chat Completions | Paid; explicit server opt-in |
+
+Anthropic is classified in the Content Studio provider catalog but is not yet a
+registered production adapter. Mock and studio-test adapters remain test-only.
+
+Endpoints are fixed in server code; database values and browser requests cannot set
+arbitrary URLs. Provider costs are never inferred to be free. Non-free and
+unknown-cost providers require the existing server-side opt-in:
+`AI_CONTENT_ALLOW_PAID_PROVIDER=yes`.
+
+### Shared task catalog
+
+The server-owned catalog currently defines:
+
+- `exam.grading`: critical; JSON; data minimization; human approval.
+- `learning.analysis`: high sensitivity; JSON; data minimization; human approval.
+- `teaching.recommendation`: high sensitivity; JSON; data minimization; human approval.
+- `teacher.assistant`: medium sensitivity; data minimization.
+- `report.summarization`: medium sensitivity; data minimization.
+- `cmq.question_generation` and `cmq.question_review`: JSON; data minimization;
+  human approval.
+
+Task definitions are code-owned. A teacher-facing request cannot invent a task,
+choose a provider, override a model, or assert that data has been anonymized.
+Trusted server-side feature modules call `AiGatewayService.generateTask()` only
+after their authorization, consent and data-minimization checks. The gateway requires
+an explicit server-side `dataMinimized: true` marker for catalog tasks.
+
+### Global credentials
+
+The central AI gateway stores keys in the shared credential table with the dedicated
+scope `ai_gateway`, separate from `content_studio`. Therefore, a Content Studio key
+is not automatically available to exam grading or any other task.
+
+Keys are AES-256-GCM encrypted using the existing versioned server key ring
+(`AI_CONTENT_CREDENTIAL_ENC_KEY`, with previous-key rotation support), shown only as
+masked hints, and never returned to the browser. New keys are inactive until a
+connectivity test succeeds and an administrator activates them. One active key per
+provider is supported; different providers can remain active simultaneously.
+Sensitive create/test/activate/delete actions require scoped re-authentication,
+a written reason and an audit event.
+
+### Hybrid task routing
+
+The administrator can choose a route per task:
+
+- **Manual:** the administrator orders a primary provider/model followed by fallback
+  candidates. The router respects that order.
+- **Automatic:** manager-provided candidates are preferences; other active provider
+  credentials and the legacy server-configured provider may also be considered.
+  Where there is sufficient recent task telemetry, providers are ranked by success
+  rate and latency, with the manager's ordering used as the deterministic tie-breaker.
+
+The task route stores timeout, output-token ceiling, maximum attempts and whether
+fallback is enabled. Every target must use a registered provider and pass the
+server-side cost gate. If no task-specific policy has been saved, legacy server
+configuration is retained for backwards compatibility; the system does not silently
+choose any newly saved key.
+
+Fallback is bounded and only occurs for retryable transient errors:
+timeouts, temporary unavailability, rate limiting, exhausted provider quota and
+invalid model responses. Invalid credentials do not trigger fallback. One teacher
+quota reservation covers the complete fallback sequence; individual attempts are
+recorded in the usage ledger. Provider response text and prompts are not written to
+the usage ledger.
+
+### Admin endpoints
+
+All endpoints below are protected by session authentication, the
+`SETTINGS_MANAGE` permission, and scoped re-authentication for state changes:
+
+- `GET /admin/ai/routing`
+- `PUT /admin/ai/routing/:taskKey`
+- `GET /admin/ai/providers/credentials`
+- `POST /admin/ai/providers/credentials`
+- `POST /admin/ai/providers/credentials/:id/test`
+- `POST /admin/ai/providers/credentials/:id/activate`
+- `DELETE /admin/ai/providers/credentials/:id`
+
+The Super Admin AI page provides provider-key management, per-task routing,
+usage reporting and teacher quota controls.
+
+## Safety and integration boundaries
+
+- Never send national codes, student account IDs, private student photos or unrelated
+  workspace data to an external model. Minimize and pseudonymize task input before
+  calling `generateTask()`.
+- Keep Content Studio source-license and external-processing checks intact.
+- The task catalog marks grading, learning analysis, teaching recommendations and
+  CMQ generation/review as requiring human approval. The gateway returns this
+  requirement as routing metadata; feature modules must preserve it by saving AI
+  results as drafts and requiring teacher/admin approval. The gateway does not
+  automatically publish, grade, approve, or mutate core records.
+- Every task must validate its response against its own schema and curriculum
+  constraints before saving. Generic JSON parsing alone is not semantic validation.
+- A successful provider fallback still represents one logical teacher request and
+  consumes one teacher quota slot. Failed attempts remain separately auditable.
+- Do not use multiple accounts to evade provider rate limits or free-tier restrictions.
+
+## Remaining work
+
+This PR establishes the shared gateway, registry, credential vault, admin routes,
+routing UI, basic automatic ranking, bounded fallback and focused unit tests.
+It does **not** yet connect actual exam grading, analytics or teaching-recommendation
+workflows to these task IDs; those feature modules must be integrated individually
+with their own authorization, privacy transformations, schemas, idempotency and
+human approval. It also does not yet include live model catalogs, provider-specific
+capability discovery, circuit breakers, multi-model pipeline designer, per-task
+concurrency/cost budgets or semantic evaluation datasets. Those are follow-up stages,
+not claims of current functionality.

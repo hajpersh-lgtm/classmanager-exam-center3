@@ -146,15 +146,47 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 4z. The three newest migrations are the exam controls: the assignment
-    //     window, the supervision log and the navigation progress counter. Each down removes only its own
-    //     objects — the throwaway database holds no supervision row, so the
-    //     data-safety guard allows the first one — and leaves the tables they
-    //     belong beside untouched.
-    //
-    //     The newest migration is the assignment window, so it is undone first:
-    //     its down removes only the three columns it added and its window
-    //     constraint, and leaves the assignment rows and table in place.
+    // 4z. The latest migration adds task-routing policy storage and a default
+    //     model hint to centrally managed credentials. Its rollback removes only
+    //     that table and column.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const aiRoutingArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name = 'ai_task_routes'
+       UNION ALL
+       SELECT column_name AS name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'ai_content_provider_credentials'
+           AND column_name = 'default_model'`
+    );
+    assert.deepEqual(aiRoutingArtifacts.map((row: any) => row.name), [], 'AI routing rollback removes its table and model column');
+
+    // Roll back the per-provider credential activation migration next.
+    // It restores the previous one-active-key-per-scope rule without deleting rows.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const credentialActivationArtifacts = await dataSource.query(
+      `SELECT column_name AS name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'ai_content_provider_credentials'
+           AND column_name = 'activated_at'
+       UNION ALL
+       SELECT indexname AS name FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND indexname = 'ai_content_provider_credentials_one_active_provider_idx'`
+    );
+    assert.deepEqual(
+      credentialActivationArtifacts.map((row: any) => row.name),
+      [],
+      'credential rollback removes only its activation timestamp and per-provider index'
+    );
+    const legacyCredentialIndex = await dataSource.query(
+      `SELECT indexname FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND indexname = 'ai_content_provider_credentials_one_active_idx'`
+    );
+    assert.equal(legacyCredentialIndex.length, 1, 'credential rollback restores the original scoped uniqueness rule');
+
+    // The following three migrations are the exam controls: assignment window,
+    // proctoring log and navigation progress. Their rollback leaves each parent
+    // table and its historical data intact.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const assignmentWindowArtifacts = await dataSource.query(
       `SELECT column_name AS name FROM information_schema.columns
@@ -377,15 +409,15 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The ten migrations rolled back above are the newest ten in the
-    // registry: content-revision, credentials, the CMQ review policy, the
-    // uploaded source document the review is grounded in, its foreign keys, the
-    // CMQ question registry, the CMQ answer confirmation, the exam navigation
-    // progress, the exam supervision log and the assignment window.
+    // The twelve migrations rolled back above are the newest twelve in the
+    // registry: AI task routing, per-provider credential activation, assignment
+    // window, proctoring, navigation progress, answer confirmation, question
+    // registry, CMQ integrity, source documents, review policy, credential storage
+    // and content revision.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-10),
-      're-applying restores the content-revision, credential, CMQ policy, source-document, integrity, registry, answer-confirmation, navigation-progress, proctoring and assignment-window migrations in order'
+      migrationNames.slice(-12),
+      're-applying restores the AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(

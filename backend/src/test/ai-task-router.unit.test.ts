@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  defaultAiTaskRoutePolicy,
+  isRetryableAiProviderFailure,
+  normalizeAiTaskRoutePolicy
+} from '../modules/ai/ai-task-router.service';
+import { getAiTaskDefinition, listAiTaskDefinitions } from '../modules/ai/ai-task.registry';
+import { AiTaskRouterService } from '../modules/ai/ai-task-router.service';
+import { AiProviderRegistry } from '../modules/ai/providers/registry';
+
+test('the task catalog is server-owned and marks sensitive educational outputs for human approval', () => {
+  const keys = listAiTaskDefinitions().map((item) => item.key);
+  assert.ok(keys.includes('exam.grading'));
+  assert.ok(keys.includes('learning.analysis'));
+  assert.ok(keys.includes('teaching.recommendation'));
+  assert.equal(getAiTaskDefinition('exam.grading')?.requiresHumanApproval, true);
+  assert.equal(getAiTaskDefinition('learning.analysis')?.requiresDataMinimization, true);
+  assert.equal(getAiTaskDefinition('teaching.recommendation')?.requiresJson, true);
+  assert.equal(getAiTaskDefinition('not.registered'), null);
+});
+
+test('default routing policy is automatic, bounded and task-specific', () => {
+  const grading = defaultAiTaskRoutePolicy('exam.grading');
+  assert.equal(grading.mode, 'automatic');
+  assert.equal(grading.timeoutMs, 45_000);
+  assert.equal(grading.maxOutputTokens, 3_000);
+  assert.equal(grading.allowFallback, true);
+  assert.equal(grading.maxAttempts, 3);
+
+  const assistant = defaultAiTaskRoutePolicy('teacher.assistant');
+  assert.equal(assistant.timeoutMs, 30_000);
+  assert.equal(assistant.maxOutputTokens, 2_000);
+});
+
+test('routing policy normalization enforces safe bounds and keeps manager order', () => {
+  const normalized = normalizeAiTaskRoutePolicy('exam.grading', {
+    mode: 'manual',
+    targets: [
+      { provider: 'groq', model: 'qwen/qwen3-27b' },
+      { provider: 'gemini', model: 'gemini-2.5-flash' }
+    ],
+    timeoutMs: 999_999,
+    maxOutputTokens: 99_999,
+    maxAttempts: 99,
+    allowFallback: false
+  });
+  assert.equal(normalized.mode, 'manual');
+  assert.deepEqual(normalized.targets.map((item) => item.provider), ['groq', 'gemini']);
+  assert.equal(normalized.timeoutMs, 45_000);
+  assert.equal(normalized.maxOutputTokens, 3_000);
+  assert.equal(normalized.maxAttempts, 3);
+  assert.equal(normalized.allowFallback, false);
+});
+
+
+test('legacy task routing still requires server opt-in for paid or unknown-cost providers', async () => {
+  const openai: any = { id: 'openai', requiresApiKey: true };
+  const registry = new AiProviderRegistry([openai]);
+  const dataSource: any = { query: async () => [] };
+  const credentials: any = { active: async () => null };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = {
+    provider: 'openai',
+    model: 'gpt-test',
+    apiKey: 'legacy-secret',
+    timeoutMs: 20_000,
+    providerSettings: {}
+  };
+  const previous = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+  try {
+    delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const denied = await router.resolve('teacher.assistant', legacy);
+    assert.deepEqual(denied?.candidates, []);
+
+    process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+    const allowed = await router.resolve('teacher.assistant', legacy);
+    assert.deepEqual(allowed?.candidates.map((item) => item.provider.id), ['openai']);
+  } finally {
+    if (previous === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previous;
+  }
+});
+
+test('automatic routing never borrows globally active credentials outside the task allowlist', async () => {
+  const calls: string[] = [];
+  const alpha: any = { id: 'gemini', requiresApiKey: true };
+  const beta: any = { id: 'groq', requiresApiKey: true };
+  const registry = new AiProviderRegistry([alpha, beta]);
+  const dataSource: any = {
+    query: async (sql: string) => {
+      calls.push(sql);
+      if (sql.includes('SELECT policy FROM ai_task_routes')) {
+        return [{
+          policy: {
+            mode: 'automatic',
+            targets: [],
+            timeoutMs: 45_000,
+            maxOutputTokens: 3_000,
+            maxAttempts: 3,
+            allowFallback: true
+          }
+        }];
+      }
+      return [];
+    }
+  };
+  let credentialReads = 0;
+  const credentials: any = {
+    list: async () => ({ credentials: [
+      { provider: 'gemini', isActive: true, defaultModel: 'alpha-model' },
+      { provider: 'groq', isActive: true, defaultModel: 'beta-model' }
+    ] }),
+    active: async () => {
+      credentialReads += 1;
+      return { id: 'credential', provider: 'gemini', model: 'alpha-model', apiKey: 'secret' };
+    }
+  };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = { provider: '', model: '', apiKey: '', timeoutMs: 20_000, providerSettings: {} };
+  const route = await router.resolve('exam.grading', legacy);
+
+  assert.deepEqual(route?.candidates, []);
+  assert.equal(credentialReads, 0, 'no global provider credential may be loaded for an empty task allowlist');
+  assert.equal(calls.length, 1, 'no performance query is needed when no task-approved provider exists');
+});
+
+test('an active but unusable credential never falls back to a legacy environment secret', async () => {
+  const mock: any = { id: 'mock', requiresApiKey: true };
+  const registry = new AiProviderRegistry([mock]);
+  const dataSource: any = {
+    query: async (sql: string) => sql.includes('SELECT policy FROM ai_task_routes')
+      ? [{
+          policy: {
+            mode: 'manual',
+            targets: [{ provider: 'mock', model: 'approved-model' }],
+            timeoutMs: 30_000,
+            maxOutputTokens: 2_000,
+            maxAttempts: 2,
+            allowFallback: true
+          }
+        }]
+      : []
+  };
+  const credentials: any = {
+    active: async () => { throw new Error('active credential is not decryptable'); }
+  };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = {
+    provider: 'mock',
+    model: 'legacy-model',
+    apiKey: 'legacy-secret',
+    timeoutMs: 20_000,
+    providerSettings: {}
+  };
+
+  await assert.rejects(() => router.resolve('teacher.assistant', legacy), /not decryptable/);
+});
+
+test('automatic routing uses only the providers explicitly allowlisted for that task', async () => {
+  const alpha: any = { id: 'gemini', requiresApiKey: true };
+  const beta: any = { id: 'groq', requiresApiKey: true };
+  const registry = new AiProviderRegistry([alpha, beta]);
+  let routeRead = false;
+  const dataSource: any = {
+    query: async (sql: string) => {
+      if (sql.includes('SELECT policy FROM ai_task_routes')) {
+        routeRead = true;
+        return [{
+          policy: {
+            mode: 'automatic',
+            targets: [{ provider: 'groq', model: 'beta-approved' }],
+            timeoutMs: 45_000,
+            maxOutputTokens: 3_000,
+            maxAttempts: 3,
+            allowFallback: true
+          }
+        }];
+      }
+      return [];
+    }
+  };
+  const credentials: any = {
+    list: async () => ({ credentials: [
+      { provider: 'gemini', isActive: true, defaultModel: 'alpha-model' },
+      { provider: 'groq', isActive: true, defaultModel: 'beta-model' }
+    ] }),
+    active: async (provider: string) => provider === 'groq'
+      ? { id: 'beta-key', provider: 'groq', model: 'beta-model', apiKey: 'beta-secret' }
+      : { id: 'alpha-key', provider: 'gemini', model: 'alpha-model', apiKey: 'alpha-secret' }
+  };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = { provider: '', model: '', apiKey: '', timeoutMs: 20_000, providerSettings: {} };
+  const previousOptIn = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+  process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+  let route: any;
+  try {
+    route = await router.resolve('exam.grading', legacy);
+  } finally {
+    if (previousOptIn === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousOptIn;
+  }
+
+  assert.equal(routeRead, true);
+  assert.deepEqual(route?.candidates.map((item) => item.provider.id), ['groq']);
+  assert.deepEqual(route?.candidates.map((item) => item.config.model), ['beta-approved']);
+});
+
+test('fallback is restricted to retryable provider failures', () => {
+  for (const code of ['AI_TIMEOUT', 'AI_UNAVAILABLE', 'AI_RATE_LIMITED', 'AI_PROVIDER_QUOTA_EXHAUSTED', 'AI_INVALID_RESPONSE']) {
+    assert.equal(isRetryableAiProviderFailure(code), true, code);
+  }
+  for (const code of ['AI_INVALID_CREDENTIALS', 'AI_PROVIDER_REJECTED', 'AI_CONTENT_BLOCKED', 'FORBIDDEN', 'AI_TEACHER_QUOTA_EXHAUSTED', 'VALIDATION_FAILED']) {
+    assert.equal(isRetryableAiProviderFailure(code), false, code);
+  }
+});
