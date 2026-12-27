@@ -162,29 +162,31 @@ export class AiTaskRouterService {
       allowFallback: body?.allowFallback !== false && definition.allowFallback
     };
 
-    await this.dataSource.query(
-      `INSERT INTO ai_task_routes (task_key, policy, updated_by)
-       VALUES ($1, $2::jsonb, $3)
-       ON CONFLICT (task_key) DO UPDATE
-         SET policy = EXCLUDED.policy, updated_by = EXCLUDED.updated_by, updated_at = now()`,
-      [taskKey, JSON.stringify(policy), actor]
-    );
-    await this.audit.record({
-      actorUserId: actor,
-      action: 'ai.task_route.updated',
-      entity: 'ai_task_route',
-      entityId: taskKey,
-      metadata: {
-        taskKey,
-        mode,
-        targets,
-        timeoutMs: policy.timeoutMs,
-        maxOutputTokens: policy.maxOutputTokens,
-        maxAttempts: policy.maxAttempts,
-        allowFallback: policy.allowFallback,
-        reason
-      },
-      ip
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO ai_task_routes (task_key, policy, updated_by)
+         VALUES ($1, $2::jsonb, $3)
+         ON CONFLICT (task_key) DO UPDATE
+           SET policy = EXCLUDED.policy, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+        [taskKey, JSON.stringify(policy), actor]
+      );
+      await this.audit.record({
+        actorUserId: actor,
+        action: 'ai.task_route.updated',
+        entity: 'ai_task_route',
+        entityId: taskKey,
+        metadata: {
+          taskKey,
+          mode,
+          targets,
+          timeoutMs: policy.timeoutMs,
+          maxOutputTokens: policy.maxOutputTokens,
+          maxAttempts: policy.maxAttempts,
+          allowFallback: policy.allowFallback,
+          reason
+        },
+        ip
+      }, tx);
     });
     return { taskKey, policy };
   }
