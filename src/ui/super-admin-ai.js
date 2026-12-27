@@ -736,7 +736,16 @@
       else renderProviders(host);
     }
 
-    ctx().setView(body, [\n      ctx().pageHead('مرکز هوش مصنوعی Xdars', 'مدیریت ارائه‌دهندگان، مسیریابی وظایف، مصرف، هزینه و سهمیه‌های سامانه.', [\n        usageButton, routingButton, providersButton, quotaButton\n      ]),\n      statusHost,\n      host\n    ]);
+    ctx().setView(body, [
+      ctx().pageHead('مرکز هوش مصنوعی Xdars', 'مدیریت ارائه‌دهندگان، مسیریابی وظایف، مصرف، هزینه و سهمیه‌های سامانه.', [
+        usageButton,
+        routingButton,
+        providersButton,
+        quotaButton
+      ]),
+      statusHost,
+      host
+    ]);
     renderStatus(statusHost, { client: client(), state: state() }).catch(() => {});
     show('usage');
   }
