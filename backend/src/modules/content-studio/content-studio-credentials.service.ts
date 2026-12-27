@@ -151,7 +151,8 @@ export class ContentStudioCredentialsService {
 
   private async modelFor(provider: string, tx?: any): Promise<string> {
     const row = await this.providerRow(provider, tx);
-    return cleanText((row && row.model) || getAiConfig().model, 120);
+    const config = getAiConfig();
+    return cleanText((row && row.model) || (config.provider === provider ? config.model : ''), 120);
   }
 
   // -------------------------------------------------------------- views
