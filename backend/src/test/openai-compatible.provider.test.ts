@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AiProviderError, AiProviderRequest } from '../modules/ai/providers/ai-provider';
 import {
+  DeepSeekProvider,
   GroqProvider,
   OpenAiCompatibleFetch,
   OpenAiCompatibleFetchResponse,
-  OpenAiProvider
+  OpenAiProvider,
+  OpenRouterProvider
 } from '../modules/ai/providers/openai-compatible.provider';
 
 const SECRET = 'groq-secret-never-return-this-7f2a';
@@ -80,6 +82,26 @@ test('OpenAI is registered through the same transport but keeps its own endpoint
   assert.equal(captured.calls[0].url, 'https://api.openai.com/v1/chat/completions');
   assert.equal(result.text, 'OK');
   assert.equal(result.json, undefined);
+});
+
+test('OpenRouter and DeepSeek use their own fixed compatible endpoints', async () => {
+  const openRouterCapture = capture(reply(200, {
+    choices: [{ message: { content: 'from model catalog' } }]
+  }));
+  const openRouter = new OpenRouterProvider(openRouterCapture.fetchImpl);
+  const openRouterResult = await openRouter.generate(request({ model: 'qwen/qwen3.8-27b', json: false }));
+  assert.equal(openRouter.id, 'openrouter');
+  assert.equal(openRouterCapture.calls[0].url, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(openRouterResult.text, 'from model catalog');
+
+  const deepSeekCapture = capture(reply(200, {
+    choices: [{ message: { content: 'deepseek response' } }]
+  }));
+  const deepSeek = new DeepSeekProvider(deepSeekCapture.fetchImpl);
+  const deepSeekResult = await deepSeek.generate(request({ model: 'deepseek-flash', json: false }));
+  assert.equal(deepSeek.id, 'deepseek');
+  assert.equal(deepSeekCapture.calls[0].url, 'https://api.deepseek.com/chat/completions');
+  assert.equal(deepSeekResult.text, 'deepseek response');
 });
 
 test('fenced JSON is parsed and malformed JSON is rejected', async () => {
