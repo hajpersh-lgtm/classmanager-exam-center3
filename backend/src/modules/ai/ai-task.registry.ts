@@ -18,6 +18,7 @@ export interface AiTaskDefinition {
   allowFallback: boolean;
   /** External providers receive no direct identifiers for these task classes. */
   requiresDataMinimization: boolean;
+  /** Results from these tasks must remain a draft until a human confirms them. */
   requiresHumanApproval: boolean;
 }
 
@@ -44,7 +45,7 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultMaxOutputTokens: 3000,
     allowFallback: true,
     requiresDataMinimization: true,
-    requiresHumanApproval: false
+    requiresHumanApproval: true
   },
   {
     key: 'teaching.recommendation',
@@ -56,7 +57,7 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultMaxOutputTokens: 2500,
     allowFallback: true,
     requiresDataMinimization: true,
-    requiresHumanApproval: false
+    requiresHumanApproval: true
   },
   {
     key: 'teacher.assistant',
@@ -68,7 +69,7 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultMaxOutputTokens: 2000,
     allowFallback: true,
     requiresDataMinimization: true,
-    requiresHumanApproval: true
+    requiresHumanApproval: false
   },
   {
     key: 'report.summarization',
@@ -79,7 +80,8 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultTimeoutMs: 30000,
     defaultMaxOutputTokens: 1800,
     allowFallback: true,
-    requiresDataMinimization: true
+    requiresDataMinimization: true,
+    requiresHumanApproval: false
   },
   {
     key: 'cmq.question_generation',
@@ -90,7 +92,8 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultTimeoutMs: 45000,
     defaultMaxOutputTokens: 3000,
     allowFallback: true,
-    requiresDataMinimization: true
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
   },
   {
     key: 'cmq.question_review',
@@ -101,7 +104,8 @@ const DEFINITIONS: AiTaskDefinition[] = [
     defaultTimeoutMs: 45000,
     defaultMaxOutputTokens: 2500,
     allowFallback: true,
-    requiresDataMinimization: true
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
   }
 ];
 
