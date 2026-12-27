@@ -423,15 +423,15 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The twelve migrations rolled back above are the newest twelve in the
-    // registry: AI task routing, per-provider credential activation, assignment
-    // window, proctoring, navigation progress, answer confirmation, question
-    // registry, CMQ integrity, source documents, review policy, credential storage
-    // and content revision.
+    // The thirteen migrations rolled back above are the newest thirteen in the
+    // registry: circuit breakers, AI task routing, per-provider credential
+    // activation, assignment window, proctoring, navigation progress, answer
+    // confirmation, question registry, CMQ integrity, source documents, review
+    // policy, credential storage and content revision.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-12),
-      're-applying restores the AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
+      migrationNames.slice(-13),
+      're-applying restores the circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(
