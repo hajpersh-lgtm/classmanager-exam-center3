@@ -282,16 +282,24 @@ export class ContentStudioGatewayService {
 
   async providers(): Promise<ProviderView[]> {
     const config = getAiConfig();
-    const { credential, provider: activeId } = await this.activeIdentity();
-    let activeCredentialReadable = false;
-    if (credential) {
+    const { provider: activeId } = await this.activeIdentity();
+    const credentialRows: any[] = await this.dataSource.query(
+      `SELECT * FROM ai_content_provider_credentials
+        WHERE scope = $1 AND is_active = true AND deleted_at IS NULL`,
+      [CREDENTIAL_SCOPE]
+    );
+    const activeCredentials = new Map<string, { readable: boolean }>();
+    for (const credential of credentialRows) {
+      let readable = false;
       try {
         decryptCredentialSecret(String(credential.encrypted_secret || ''));
-        activeCredentialReadable = true;
+        readable = true;
       } catch {
-        activeCredentialReadable = false;
+        readable = false;
       }
+      activeCredentials.set(String(credential.provider_key).toLowerCase(), { readable });
     }
+
     const rows: any[] = await this.dataSource.query(
       `SELECT provider, model, enabled, is_paid, notes, updated_at FROM ai_content_providers ORDER BY provider`
     );
@@ -304,9 +312,10 @@ export class ContentStudioGatewayService {
       const policy = this.policyFor(id);
       const model = cleanText((row && row.model) || (id === config.provider ? config.model : ''), 120);
       const requiresApiKey = adapter ? adapter.requiresApiKey : true;
-      const usesActiveCredential =
-        !!credential && cleanText(credential.provider_key, 60).toLowerCase() === id;
-      const apiKeyAvailable = usesActiveCredential ? activeCredentialReadable : !!config.apiKey;
+      const activeCredential = activeCredentials.get(id);
+      const apiKeyAvailable = activeCredential
+        ? activeCredential.readable
+        : config.provider === id && !!config.apiKey;
       const configured = !!adapter && !!model && (!requiresApiKey || apiKeyAvailable);
       out.push({
         provider: id,
