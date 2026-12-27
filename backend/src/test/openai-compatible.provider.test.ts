@@ -156,6 +156,14 @@ test('provider HTTP errors map to safe shared gateway codes', async () => {
     () => unavailable.generate(request()),
     (error: any) => error.code === 'AI_UNAVAILABLE'
   );
+
+  const rejected = new GroqProvider(async () => reply(400, {
+    error: { message: 'model not found: qwen/unknown-model' }
+  }));
+  await assert.rejects(
+    () => rejected.generate(request()),
+    (error: any) => error.code === 'AI_PROVIDER_REJECTED'
+  );
 });
 
 test('request timeout aborts the provider call', async () => {
