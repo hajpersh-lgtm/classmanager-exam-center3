@@ -1,0 +1,155 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { AiProviderError, AiProviderRequest } from '../modules/ai/providers/ai-provider';
+import {
+  GroqProvider,
+  OpenAiCompatibleFetch,
+  OpenAiCompatibleFetchResponse,
+  OpenAiProvider
+} from '../modules/ai/providers/openai-compatible.provider';
+
+const SECRET = 'groq-secret-never-return-this-7f2a';
+
+function request(overrides: Partial<AiProviderRequest> = {}): AiProviderRequest {
+  return {
+    model: 'qwen/qwen3.8-27b',
+    apiKey: SECRET,
+    system: 'فقط JSON معتبر تولید کن.',
+    prompt: 'یک شیء JSON ساده بساز.',
+    json: true,
+    timeoutMs: 1_000,
+    settings: { temperature: 0.2, topP: 0.9, stopSequences: ['END'] },
+    signal: new AbortController().signal,
+    ...overrides
+  };
+}
+
+function reply(status: number, body: unknown): OpenAiCompatibleFetchResponse {
+  return { ok: status >= 200 && status < 300, status, json: async () => body };
+}
+
+function capture(result: OpenAiCompatibleFetchResponse) {
+  const calls: Array<{ url: string; init: any }> = [];
+  const fetchImpl: OpenAiCompatibleFetch = async (url, init) => {
+    calls.push({ url, init });
+    return result;
+  };
+  return { fetchImpl, calls };
+}
+
+test('Groq uses its fixed OpenAI-compatible endpoint, header auth and JSON mode', async () => {
+  const captured = capture(reply(200, {
+    choices: [{ message: { role: 'assistant', content: '{"answer":"۲۳/۲۰"}' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 86, completion_tokens: 236, total_tokens: 322 }
+  }));
+  const provider = new GroqProvider(captured.fetchImpl);
+  const result = await provider.generate(request());
+
+  assert.equal(provider.id, 'groq');
+  assert.equal(captured.calls.length, 1);
+  const { url, init } = captured.calls[0];
+  assert.equal(url, 'https://api.groq.com/openai/v1/chat/completions');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.headers.authorization, 'Bearer ' + SECRET);
+  assert.equal(url.includes(SECRET), false);
+  assert.equal(init.body.includes(SECRET), false);
+
+  const body = JSON.parse(init.body);
+  assert.equal(body.model, 'qwen/qwen3.8-27b');
+  assert.equal(body.messages[0].role, 'system');
+  assert.equal(body.messages[1].role, 'user');
+  assert.deepEqual(body.response_format, { type: 'json_object' });
+  assert.equal(body.temperature, 0.2);
+  assert.equal(body.top_p, 0.9);
+  assert.deepEqual(body.stop, ['END']);
+
+  assert.deepEqual(result.json, { answer: '۲۳/۲۰' });
+  assert.equal(result.usage?.promptTokens, 86);
+  assert.equal(result.usage?.completionTokens, 236);
+  assert.equal(result.usage?.totalTokens, 322);
+});
+
+test('OpenAI is registered through the same transport but keeps its own endpoint and ID', async () => {
+  const captured = capture(reply(200, {
+    choices: [{ message: { content: 'OK' } }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  }));
+  const provider = new OpenAiProvider(captured.fetchImpl);
+  const result = await provider.generate(request({ json: false }));
+  assert.equal(provider.id, 'openai');
+  assert.equal(captured.calls[0].url, 'https://api.openai.com/v1/chat/completions');
+  assert.equal(result.text, 'OK');
+  assert.equal(result.json, undefined);
+});
+
+test('fenced JSON is parsed and malformed JSON is rejected', async () => {
+  const valid = new GroqProvider(async () => reply(200, {
+    choices: [{ message: { content: '```json\n{"valid":true}\n```' } }]
+  }));
+  const result = await valid.generate(request());
+  assert.deepEqual(result.json, { valid: true });
+
+  const invalid = new GroqProvider(async () => reply(200, {
+    choices: [{ message: { content: 'این JSON نیست' } }]
+  }));
+  await assert.rejects(
+    () => invalid.generate(request()),
+    (error: any) => error instanceof AiProviderError && error.code === 'AI_INVALID_RESPONSE'
+  );
+});
+
+test('provider HTTP errors map to safe shared gateway codes', async () => {
+  const invalidKey = new GroqProvider(async () => reply(401, {
+    error: { message: 'invalid api key ' + SECRET }
+  }));
+  await assert.rejects(
+    () => invalidKey.generate(request()),
+    (error: any) => {
+      assert.equal(error.code, 'AI_INVALID_CREDENTIALS');
+      assert.equal(error.message.includes(SECRET), false);
+      return true;
+    }
+  );
+
+  const rate = new GroqProvider(async () => reply(429, {
+    error: { message: 'Rate limit exceeded' }
+  }));
+  await assert.rejects(
+    () => rate.generate(request()),
+    (error: any) => error.code === 'AI_RATE_LIMITED'
+  );
+
+  const quota = new GroqProvider(async () => reply(429, {
+    error: { message: 'Daily quota exceeded for this model' }
+  }));
+  await assert.rejects(
+    () => quota.generate(request()),
+    (error: any) => error.code === 'AI_PROVIDER_QUOTA_EXHAUSTED'
+  );
+
+  const unavailable = new GroqProvider(async () => reply(503, {
+    error: { message: 'temporarily unavailable' }
+  }));
+  await assert.rejects(
+    () => unavailable.generate(request()),
+    (error: any) => error.code === 'AI_UNAVAILABLE'
+  );
+});
+
+test('request timeout aborts the provider call', async () => {
+  let aborted = false;
+  const provider = new GroqProvider((_url, init) =>
+    new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => {
+        aborted = true;
+        reject(new Error('aborted'));
+      });
+    })
+  );
+
+  await assert.rejects(
+    () => provider.generate(request({ timeoutMs: 20 })),
+    (error: any) => error instanceof AiProviderError && error.code === 'AI_TIMEOUT'
+  );
+  assert.equal(aborted, true);
+});
