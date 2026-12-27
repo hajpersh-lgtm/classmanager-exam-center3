@@ -205,7 +205,8 @@ export class AiTaskRouterService {
     // to every key that happens to be stored in the credential vault.
     if (!rows.length) {
       const legacy = this.registry.resolve(legacyConfig.provider);
-      const candidates = legacy && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
+      const legacyPolicy = classifyProvider(legacyConfig.provider);
+      const candidates = legacy && legacyPolicy.allowed && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
         ? [{ provider: legacy, config: { ...legacyConfig } }]
         : [];
       return {
