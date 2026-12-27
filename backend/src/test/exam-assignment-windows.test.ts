@@ -146,9 +146,11 @@ test('assignment windows — migration, legacy rows and per-assignment rules', a
     assert.equal((byName.get('starts_at') as any).is_nullable, 'YES');
     assert.equal((byName.get('duration_minutes') as any).is_nullable, 'YES');
     assert.equal((byName.get('settings') as any).is_nullable, 'NO');
-    // The new migration is registered last, so a fresh database migrates to it.
-    const last: any = MIGRATIONS[MIGRATIONS.length - 1];
-    assert.equal(last.name, 'ExamAssignmentWindows1700000004900');
+    // Assignment-window migration remains registered even when later migrations exist.
+    assert.ok(
+      MIGRATIONS.some((migration: any) => migration.name === 'ExamAssignmentWindows1700000004900'),
+      'the assignment-window migration is included in the full migration chain'
+    );
   });
 
   await t.test('an assignment created the old way keeps its exact behaviour', async () => {
