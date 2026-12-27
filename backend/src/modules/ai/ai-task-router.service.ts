@@ -97,8 +97,8 @@ export class AiTaskRouterService {
     private readonly dataSource: DataSource,
     private readonly registry: AiProviderRegistry,
     private readonly credentials: AiProviderCredentialsService,
-    private readonly circuitBreaker?: AiProviderCircuitBreakerService,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    private readonly circuitBreaker?: AiProviderCircuitBreakerService
   ) {}
 
   async adminView() {
