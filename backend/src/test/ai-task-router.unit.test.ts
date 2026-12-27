@@ -54,6 +54,34 @@ test('routing policy normalization enforces safe bounds and keeps manager order'
 });
 
 
+test('legacy task routing still requires server opt-in for paid or unknown-cost providers', async () => {
+  const openai: any = { id: 'openai', requiresApiKey: true };
+  const registry = new AiProviderRegistry([openai]);
+  const dataSource: any = { query: async () => [] };
+  const credentials: any = { active: async () => null };
+  const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
+  const legacy: any = {
+    provider: 'openai',
+    model: 'gpt-test',
+    apiKey: 'legacy-secret',
+    timeoutMs: 20_000,
+    providerSettings: {}
+  };
+  const previous = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+  try {
+    delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const denied = await router.resolve('teacher.assistant', legacy);
+    assert.deepEqual(denied?.candidates, []);
+
+    process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+    const allowed = await router.resolve('teacher.assistant', legacy);
+    assert.deepEqual(allowed?.candidates.map((item) => item.provider.id), ['openai']);
+  } finally {
+    if (previous === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previous;
+  }
+});
+
 test('automatic routing never borrows globally active credentials outside the task allowlist', async () => {
   const calls: string[] = [];
   const alpha: any = { id: 'gemini', requiresApiKey: true };
