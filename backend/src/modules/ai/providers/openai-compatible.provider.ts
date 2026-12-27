@@ -51,7 +51,7 @@ function safeTokenCount(value: unknown): number | undefined {
 
 function parseJsonText(value: string): unknown {
   const candidates = [value];
-  const fenced = value.match(/^\`\`\`(?:json)?\\s*([\\s\\S]*?)\\s*\`\`\`$/i);
+  const fenced = value.match(new RegExp('^\\x60\\x60\\x60(?:json)?\\s*([\\s\\S]*?)\\s*\\x60\\x60\\x60$', 'i'));
   if (fenced) candidates.push(fenced[1]);
   for (const candidate of candidates) {
     try {
