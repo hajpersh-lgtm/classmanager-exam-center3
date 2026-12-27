@@ -9,8 +9,8 @@ import { FeatureFlagsService } from '../features/feature-flags.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { AiProvider, AiProviderError, AiProviderResponse, AiProviderUsage } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
-import { AiTaskRouteResolution, AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
-import { isAiTaskKey } from './ai-task.registry';
+import { AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
+import { getAiTaskDefinition, isAiTaskKey } from './ai-task.registry';
 
 export interface AiGenerateInput {
   feature: string;
@@ -18,6 +18,8 @@ export interface AiGenerateInput {
   system?: string;
   json?: boolean;
   maxTokens?: number;
+  /** Set only by a trusted server module after identifiers have been removed. */
+  dataMinimized?: boolean;
 }
 
 export interface AiGenerateResult {
@@ -33,6 +35,7 @@ export interface AiGenerateResult {
     mode: 'legacy' | 'manual' | 'automatic';
     attemptCount: number;
     fallbackUsed: boolean;
+    humanApprovalRequired: boolean;
   };
 }
 
@@ -95,7 +98,11 @@ export class AiGatewayService {
    * from the generic teacher-facing HTTP endpoint.
    */
   generateTask(principal: Principal, taskKey: string, input: AiGenerateInput): Promise<AiGenerateResult> {
-    if (!isAiTaskKey(taskKey)) throw errors.validation('وظیفهٔ هوش مصنوعی معتبر نیست.');
+    const definition = getAiTaskDefinition(taskKey);
+    if (!definition || !isAiTaskKey(taskKey)) throw errors.validation('وظیفهٔ هوش مصنوعی معتبر نیست.');
+    if (definition.requiresDataMinimization && input.dataMinimized !== true) {
+      throw errors.forbidden('پیش از ارسال داده به هوش مصنوعی، شناسه‌ها و اطلاعات مستقیم دانش‌آموزان باید حذف یا مستعارسازی شوند.');
+    }
     return this.execute(principal, input, taskKey);
   }
 
@@ -206,7 +213,8 @@ export class AiGatewayService {
               taskKey,
               mode: route?.mode || 'legacy',
               attemptCount: attemptLog.length,
-              fallbackUsed: attemptLog.length > 1
+              fallbackUsed: attemptLog.length > 1,
+              humanApprovalRequired: getAiTaskDefinition(taskKey)?.requiresHumanApproval === true
             }
           } : {})
         };
