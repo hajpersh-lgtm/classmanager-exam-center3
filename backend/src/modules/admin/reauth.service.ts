@@ -53,6 +53,9 @@ export const REAUTH_SCOPES = {
   SESSION_REVOKE: 'session.revoke',
   /** Changing a teacher's AI quota limit, granting quota or issuing a refund. */
   AI_QUOTA: 'ai.quota',
+  /** Changing AI task routing policies and provider credentials. */
+  AI_ROUTING: 'ai.routing',
+  AI_CREDENTIALS: 'ai.credentials',
   /** Changing a sensitive platform setting or a feature flag. */
   PLATFORM_SETTINGS: 'platform.settings',
   /** Deactivating a curriculum taxonomy entry. */
