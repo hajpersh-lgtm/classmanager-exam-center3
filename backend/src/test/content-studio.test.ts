@@ -5100,6 +5100,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.ok(catalogIds.includes('gemini'));
       assert.ok(catalogIds.includes('groq'));
       assert.ok(catalogIds.includes('openai'));
+      assert.ok(catalogIds.includes('openrouter'));
+      assert.ok(catalogIds.includes('deepseek'));
       assert.equal(catalogIds.includes('anthropic'), false, 'an unregistered provider is not in the server catalog');
 
       // Unknown and unsupported providers are refused; a paid provider can be stored inactive.
