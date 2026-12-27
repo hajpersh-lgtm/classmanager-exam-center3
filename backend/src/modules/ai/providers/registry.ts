@@ -1,6 +1,6 @@
 import { AiProvider } from './ai-provider';
 import { GeminiProvider } from './gemini.provider';
-import { GroqProvider, OpenAiProvider } from './openai-compatible.provider';
+import { DeepSeekProvider, GroqProvider, OpenAiProvider, OpenRouterProvider } from './openai-compatible.provider';
 import { MockAiProvider } from './mock.provider';
 import { ContentStudioTestProvider } from './studio-test.provider';
 
@@ -38,7 +38,9 @@ export function createDefaultProviderRegistry(): AiProviderRegistry {
   const registry = new AiProviderRegistry([
     new GeminiProvider(),
     new GroqProvider(),
-    new OpenAiProvider()
+    new OpenAiProvider(),
+    new OpenRouterProvider(),
+    new DeepSeekProvider()
   ]);
   if (process.env.NODE_ENV === 'test') {
     registry.register(new MockAiProvider());
