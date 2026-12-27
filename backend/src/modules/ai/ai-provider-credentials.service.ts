@@ -99,6 +99,8 @@ export class AiProviderCredentialsService {
     const displayName = clean(body?.displayName || body?.name, 120);
     const model = clean(body?.defaultModel || body?.model, 120);
     const apiKey = String(body?.apiKey || '').trim();
+    const reason = clean(body?.reason, 500);
+    if (reason.length < 3) throw errors.validation('دلیل ثبت کلید الزامی است.');
     if (!displayName) throw errors.validation('نام نمایشی کلید الزامی است.');
     if (!MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ مدل معتبر نیست.');
     if (!apiKey || apiKey.length > MAX_SECRET_LENGTH) throw errors.validation('کلید API معتبر نیست.');
@@ -108,7 +110,7 @@ export class AiProviderCredentialsService {
     try {
       encrypted = encryptCredentialSecret(apiKey);
     } catch {
-      throw errors.unavailable('کلید رمزنگاری اعتبارنامه‌های هوش مصنوعی روی سرور آماده نیست.');
+      throw errors.conflict('کلید رمزنگاری اعتبارنامه‌های هوش مصنوعی روی سرور آماده نیست.');
     }
     const rows = await this.dataSource.query(
       `INSERT INTO ai_content_provider_credentials
@@ -125,13 +127,19 @@ export class AiProviderCredentialsService {
       action: 'ai.provider_credential.created',
       entity: 'ai_provider_credential',
       entityId: id,
-      metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider, displayName, secretHint: secretHint(apiKey) },
+      metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider, displayName, secretHint: secretHint(apiKey), reason },
       ip
     });
     return { id, provider, displayName, defaultModel: model, secretHint: secretHint(apiKey), status: 'unverified', isActive: false };
   }
 
-  async test(actor: string, credentialId: string, ip = '') {
+  async test(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
+    const reason = clean(reasonValue, 500);
+    if (reason.length < 3) throw errors.validation('دلیل آزمایش کلید الزامی است.');
+    const reason = clean(reasonValue, 500);
+    if (reason.length < 3) throw errors.validation('دلیل فعال‌سازی کلید الزامی است.');
+    const reason = clean(reasonValue, 500);
+    if (reason.length < 3) throw errors.validation('دلیل حذف کلید الزامی است.');
     const rows = rowsOf(await this.dataSource.query(
       `SELECT * FROM ai_content_provider_credentials
         WHERE id = $1 AND scope = $2 AND deleted_at IS NULL LIMIT 1`,
@@ -186,13 +194,13 @@ export class AiProviderCredentialsService {
       action: 'ai.provider_credential.tested',
       entity: 'ai_provider_credential',
       entityId: credentialId,
-      metadata: { provider, model, success: ok, errorCode, latencyMs: Date.now() - started },
+      metadata: { provider, model, success: ok, errorCode, latencyMs: Date.now() - started, reason },
       ip
     });
     return { id: credentialId, provider, model, success: ok, errorCode, latencyMs: Date.now() - started };
   }
 
-  async activate(actor: string, credentialId: string, ip = '') {
+  async activate(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
     const rows = rowsOf(await this.dataSource.query(
       `SELECT id, provider_key, status, last_test_status
          FROM ai_content_provider_credentials
@@ -225,14 +233,14 @@ export class AiProviderCredentialsService {
         action: 'ai.provider_credential.activated',
         entity: 'ai_provider_credential',
         entityId: credentialId,
-        metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider },
+        metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider, reason },
         ip
       }, tx);
     });
     return { id: credentialId, provider, isActive: true };
   }
 
-  async remove(actor: string, credentialId: string, ip = '') {
+  async remove(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
     const rows = rowsOf(await this.dataSource.query(
       `SELECT provider_key, is_active FROM ai_content_provider_credentials
         WHERE id = $1 AND scope = $2 AND deleted_at IS NULL LIMIT 1`,
@@ -252,7 +260,7 @@ export class AiProviderCredentialsService {
       action: 'ai.provider_credential.deleted',
       entity: 'ai_provider_credential',
       entityId: credentialId,
-      metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider: String(row.provider_key) },
+      metadata: { scope: AI_GATEWAY_CREDENTIAL_SCOPE, provider: String(row.provider_key), reason },
       ip
     });
     return { id: credentialId, deleted: true };
