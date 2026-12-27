@@ -40,6 +40,12 @@ test('negative and security boundaries — over the running API', async (t) => {
     await H.closeContext(context);
   });
 
+  await t.test('public API responses do not disclose the Express framework', async () => {
+    const response = await new H.Session('security-headers').get('/health/ready');
+    expect(response, 200, 'public readiness probe');
+    assert.equal(response.headers.get('x-powered-by'), null, 'Express identification header is disabled');
+  });
+
   // Two independent teachers, each with their own workspace, class, student and
   // published exam: the cross-workspace boundary needs a real second tenant.
   const teacherA = await H.teacherFixture(context, { name: 'E2E Security A' });

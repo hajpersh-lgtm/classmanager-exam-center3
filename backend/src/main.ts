@@ -101,6 +101,9 @@ async function bootstrap() {
   if (config.secureDeployment) app.use(originGuard());
 
   const server = app.getHttpAdapter().getInstance();
+  // Express advertises its framework with X-Powered-By by default. Keep the
+  // runtime fingerprint out of every response, including the cPanel static page.
+  server.disable('x-powered-by');
   server.get('/health', (_req, res) => res.json({ status: 'ok', version: config.version }));
   if (config.trustProxy) server.set('trust proxy', 1);
 

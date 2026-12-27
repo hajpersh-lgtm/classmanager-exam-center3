@@ -124,7 +124,7 @@ enforced today:
 ### 3.5 Response headers
 
 - API: helmet (`default-src 'none'`, `frame-ancestors 'none'`, nosniff, no-referrer,
-  HSTS), `Cache-Control: no-store`.
+  HSTS), `Cache-Control: no-store`; Express's default `X-Powered-By` fingerprint is disabled.
 - Page: strict CSP (`script-src 'self'`, no eval, no inline script), `frame-ancestors 'self'`,
   nosniff, no-referrer, Permissions-Policy, and HSTS only over HTTPS — see `deploy/nginx.conf`.
   `connect-src` is `'self'` by default and gains only the validated API origin (`CMEC_API_ORIGIN`)
