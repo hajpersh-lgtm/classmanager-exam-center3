@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { Principal } from '../../common/principal';
+import { AiGatewayService } from '../ai/ai-gateway.service';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import {
@@ -601,6 +603,104 @@ export class AttemptsService {
           correctAnswer: correctAnswerText(question as any)
         };
       })
+    };
+  }
+
+  /**
+   * Produces a non-persistent AI marking suggestion for a teacher to review.
+   * The deterministic grade remains authoritative; this method never writes
+   * marks, feedback, grading status or published results.
+   */
+  async suggestAiGrading(principal: Principal, attemptId: string) {
+    if (!principal || principal.kind !== 'user' || !principal.userId) {
+      throw errors.forbidden('این بخش فقط برای معلمان در دسترس است.');
+    }
+    const attempt = await this.attempts.findOne({ where: { id: attemptId } });
+    if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
+    await this.access.requireManager(principal.userId, attempt.workspaceId);
+    if (attempt.status === 'in_progress') throw errors.conflict('تا ارسال پاسخ‌برگ، امکان پیشنهاد تصحیح وجود ندارد.');
+
+    const record = await this.grading.findOne({ where: { attemptId } });
+    if (!record) throw errors.conflict('ابتدا تصحیح پایهٔ پاسخ‌برگ باید ایجاد شود.');
+    if (record.status === 'finalized') throw errors.conflict('پاسخ‌برگ نهایی شده است؛ برای دریافت پیشنهاد، ابتدا آن را بازگشایی کنید.');
+
+    const details: any = record.details || {};
+    const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    const reviewRows = (details.questions || [])
+      .map((row: any, index: number) => ({ row, index }))
+      .filter(({ row }: any) => row.requiresManual === true || row.needsReview === true);
+
+    if (!reviewRows.length) {
+      return { taskKey: 'exam.grading', suggestions: [], message: 'سؤالی برای بازبینی هوشمند وجود ندارد.' };
+    }
+
+    const questions = reviewRows.map(({ row, index }: any) => {
+      const question = findSnapshotQuestion(snapshot, row.questionId);
+      return {
+        questionId: String(row.questionId),
+        order: index + 1,
+        question: String(row.text || question?.text || '').slice(0, 1200),
+        answer: String(studentAnswerText(question as any, row.answer) || '').slice(0, 1200),
+        referenceAnswer: String(correctAnswerText(question as any) || '').slice(0, 1200),
+        maxScore: Number(row.points) || 0,
+        currentAutomaticSuggestion: Number(row.suggestedScore ?? row.earned ?? 0),
+        reviewReason: String(row.reviewReason || '').slice(0, 240)
+      };
+    });
+
+    const prompt = [
+      'وظیفه: پیشنهاد تصحیح آموزشی برای پاسخ‌های نیازمند بازبینی معلم.',
+      'فقط بر اساس صورت سؤال، پاسخ دانش‌آموز، پاسخ مرجع و بارم تصمیم بگیر.',
+      'برای هر مورد یک نمره پیشنهادی بین صفر و maxScore با گام‌های ۰٫۲۵ بده.',
+      'اگر پاسخ مرجع ناقص یا سؤال مبهم است، confidence را low قرار بده و دلیل را توضیح بده.',
+      'نمره قطعی صادر نکن؛ این‌ها صرفاً پیشنهاد برای معلم هستند.',
+      'خروجی فقط JSON با شکل {"suggestions":[{"questionId":"...","suggestedScore":0,"maxScore":1,"confidence":"low|medium|high","rationale":"...","feedback":"..."}]} باشد.',
+      'داده‌ها:',
+      JSON.stringify(questions)
+    ].join('\n');
+    if (prompt.length > 7800) throw errors.validation('حجم پاسخ‌های نیازمند بازبینی برای یک درخواست هوش مصنوعی بیش از حد است.');
+
+    const generated = await this.aiGateway.generateTask(principal, 'exam.grading', {
+      feature: 'exam.grading',
+      system: 'تو دستیار تصحیح آزمون Xdars هستی. داده‌ها را محرمانه نگه دار، شناسه‌ها را بازگو نکن و فقط JSON معتبر برگردان.',
+      prompt,
+      json: true,
+      maxTokens: 1800,
+      dataMinimized: true
+    });
+
+    const payload: any = generated.json;
+    if (!payload || !Array.isArray(payload.suggestions)) {
+      throw errors.conflict('خروجی هوش مصنوعی ساختار معتبر پیشنهاد تصحیح ندارد.');
+    }
+    const allowed = new Map(questions.map((item) => [item.questionId, item]));
+    const seen = new Set<string>();
+    const suggestions = payload.suggestions.flatMap((item: any) => {
+      const questionId = String(item?.questionId || '');
+      const source: any = allowed.get(questionId);
+      if (!source || seen.has(questionId)) return [];
+      const score = Number(item.suggestedScore);
+      if (!Number.isFinite(score) || score < 0 || score > source.maxScore ||
+          Math.abs(score * 4 - Math.round(score * 4)) > 0.000001) return [];
+      const confidence = ['low', 'medium', 'high'].includes(item.confidence) ? item.confidence : 'low';
+      seen.add(questionId);
+      return [{
+        questionId,
+        suggestedScore: score,
+        maxScore: source.maxScore,
+        confidence,
+        rationale: String(item.rationale || '').slice(0, 600),
+        feedback: String(item.feedback || '').slice(0, 600)
+      }];
+    });
+
+    return {
+      taskKey: 'exam.grading',
+      suggestions,
+      requiresTeacherApproval: true,
+      provider: generated.provider,
+      model: generated.model,
+      latencyMs: generated.latencyMs
     };
   }
 
