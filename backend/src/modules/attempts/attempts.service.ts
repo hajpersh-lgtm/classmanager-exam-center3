@@ -706,6 +706,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     return rows.some((row: any) =>
       ['fill', 'short', 'essay'].includes(String(row?.type || '')) &&
       (row?.requiresManual === true || row?.needsReview === true) &&
+      row?.teacherScore == null &&
       String(row?.answer == null ? '' : row.answer).trim().length > 0
     );
   }
@@ -1037,6 +1038,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       .filter(({ row }: any) =>
         AI_REVIEW_TYPES.has(String(row.type || '')) &&
         (row.requiresManual === true || row.needsReview === true) &&
+        row.teacherScore == null &&
         String(row.answer == null ? '' : row.answer).trim().length > 0
       );
 
