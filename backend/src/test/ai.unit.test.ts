@@ -58,7 +58,7 @@ class StubProvider implements AiProvider {
 
 function harness(
   providers: AiProvider[],
-  options: { reserve?: () => Promise<any>; recordFails?: boolean; taskRouter?: any } = {}
+  options: { reserve?: () => Promise<any>; recordFails?: boolean; taskRouter?: any; circuitBreaker?: any } = {}
 ) {
   const recorded: any[] = [];
   const refunds: Array<{ eventId: string; userId: string; period: string }> = [];
@@ -87,10 +87,56 @@ function harness(
   const flags = { isEnabled: async () => true };
   const settings = { get: async () => true };
   const taskRouter = options.taskRouter || { resolve: async () => null };
-  const gateway = new AiGatewayService(registry, quota as any, usage as any, flags as any, settings as any, taskRouter as any);
+  const gateway = new AiGatewayService(registry, quota as any, usage as any, flags as any, settings as any, taskRouter as any, options.circuitBreaker);
   return { gateway, recorded, refunds, registry };
 }
 
+
+test('preflight route defers half-open circuit probe until provider dispatch', async () => {
+  const provider = new StubProvider('alpha', async () => ({ text: 'dispatched' }));
+  const route: any = {
+    taskKey: 'teacher.assistant',
+    mode: 'manual',
+    requiresJson: false,
+    allowFallback: false,
+    maxAttempts: 1,
+    candidates: [{
+      provider,
+      config: { provider: 'alpha', model: 'model-a', apiKey: SECRET, timeoutMs: 2000, providerSettings: {} }
+    }],
+    circuitBreakerDeferred: true
+  };
+  let resolveOptions: any = null;
+  const breakerCalls: string[] = [];
+  const { gateway } = harness([provider], {
+    taskRouter: {
+      resolve: async (_taskKey: string, _config: any, options: any) => {
+        resolveOptions = options;
+        return route;
+      }
+    },
+    circuitBreaker: {
+      filterAvailable: async (taskKey: string, candidates: any[]) => {
+        breakerCalls.push(taskKey);
+        return candidates;
+      }
+    }
+  });
+
+  await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+    const preflight = await gateway.resolveTaskRoute('teacher.assistant');
+    assert.equal(resolveOptions?.deferCircuitBreaker, true);
+    assert.equal(breakerCalls.length, 0, 'preflight must not consume the half-open probe lease');
+    const result = await gateway.generateTask(teacher, 'teacher.assistant', {
+      feature: 'test.deferred-circuit',
+      prompt: 'anonymized',
+      dataMinimized: true
+    }, preflight);
+    assert.equal(result.text, 'dispatched');
+    assert.deepEqual(breakerCalls, ['teacher.assistant'], 'the probe is acquired once at dispatch');
+    assert.equal(provider.calls, 1);
+  });
+});
 
 test('task router falls back on transient provider failures and charges one teacher quota slot', async () => {
   const alpha = new StubProvider('alpha', async () => {
