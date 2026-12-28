@@ -5195,7 +5195,7 @@
       const itemLine = (item, index) => h('div', { class: 'list-row' },
         h('div', null,
           h('strong', { text: item.studentName || ('پاسخ‌برگ ' + U.faNum(index + 1)) }),
-          h('div', { class: 'small muted', text: (item.studentCode ? 'کد ' + item.studentCode + ' · ' : '') + U.faNum((item.suggestions || []).length) + ' پیشنهاد · ' + (item.model || item.provider || 'مدل ثبت نشده') })
+          h('div', { class: 'small muted', text: U.faNum((item.suggestions || []).length) + ' پیشنهاد · ' + (item.model || item.provider || 'مدل ثبت نشده') })
         ),
         D.badge(batchStatusLabel(item.status), item.status === 'approved' ? 'green' : item.status === 'ready_for_review' ? 'green' : item.status === 'needs_teacher_review' || item.status === 'failed' ? 'orange' : 'gray'),
         D.button('مشاهده پاسخ‌برگ', { variant: 'ghost', small: true, onclick: () => ctx().withBusy(null, () => openSubmission(item.attemptId, item.suggestions))() })
