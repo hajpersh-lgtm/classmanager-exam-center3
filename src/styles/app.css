@@ -3124,3 +3124,91 @@ input.runner-answer { min-height: 48px; }
     transform: none; margin-block-start: 34px;
   }
 }
+
+
+/* Xdars AI provider workspace — focused, responsive, light admin surface. */
+.ai-provider-workspace {
+  --ai-ink: #292044;
+  --ai-muted: #786f8c;
+  --ai-line: #eee8f7;
+  --ai-violet: #7650c8;
+  --ai-pink: #e879ad;
+  display: grid;
+  gap: 18px;
+  color: var(--ai-ink);
+}
+.ai-provider-workspace > .card {
+  border: 1px solid var(--ai-line);
+  border-radius: 22px;
+  background: linear-gradient(145deg, #fff 0%, #fcfaff 100%);
+  box-shadow: 0 8px 28px rgba(67, 43, 105, .055);
+  padding: clamp(16px, 2.5vw, 26px);
+  min-width: 0;
+}
+.ai-provider-workspace > .card:first-of-type {
+  border-top: 3px solid transparent;
+  border-image: linear-gradient(90deg, var(--ai-violet), var(--ai-pink)) 1;
+}
+.ai-provider-workspace .card-head {
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.ai-provider-workspace .card-head h3 {
+  color: var(--ai-ink);
+  font-size: 1.08rem;
+  font-weight: 800;
+  letter-spacing: -.02em;
+}
+.ai-provider-workspace .grid-2 {
+  gap: 14px;
+  align-items: start;
+}
+.ai-provider-workspace label,
+.ai-provider-workspace .field-label {
+  color: #514765;
+  font-weight: 700;
+}
+.ai-provider-workspace input,
+.ai-provider-workspace select,
+.ai-provider-workspace textarea {
+  border: 1px solid #e8e0f2;
+  border-radius: 13px;
+  background: #fff;
+  min-height: 46px;
+  transition: border-color .16s ease, box-shadow .16s ease;
+}
+.ai-provider-workspace input:focus,
+.ai-provider-workspace select:focus,
+.ai-provider-workspace textarea:focus {
+  border-color: #9b7cda;
+  box-shadow: 0 0 0 3px rgba(118, 80, 200, .12);
+  outline: 0;
+}
+.ai-provider-workspace button.btn-primary,
+.ai-provider-workspace .button-primary {
+  border-radius: 13px;
+  background: linear-gradient(110deg, #7650c8, #a45fc2);
+  box-shadow: 0 5px 14px rgba(118, 80, 200, .18);
+  font-weight: 800;
+}
+.ai-provider-workspace .data-table-wrap,
+.ai-provider-workspace .table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--ai-line);
+  border-radius: 15px;
+}
+.ai-provider-workspace table {
+  min-width: 650px;
+}
+.ai-provider-workspace .small.muted {
+  color: var(--ai-muted);
+  line-height: 1.85;
+}
+@media (max-width: 700px) {
+  .ai-provider-workspace { gap: 12px; }
+  .ai-provider-workspace > .card { border-radius: 17px; padding: 15px; }
+  .ai-provider-workspace .grid-2 { grid-template-columns: minmax(0, 1fr); }
+  .ai-provider-workspace .card-head { flex-wrap: wrap; }
+  .ai-provider-workspace .card-head h3 { width: 100%; }
+}
