@@ -146,8 +146,23 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 4z. Roll back task-spend budgets first; circuit breakers are the
-    // preceding migration and must remain intact until the next rollback.
+    // 4z. Roll back the newest exam-wide AI grading batch migration first.
+    // The task-spend-budget migration (#53) must remain intact until the next rollback.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const aiBatchArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name IN (
+           'ai_exam_grading_batches', 'ai_exam_grading_batch_items')
+       UNION ALL
+       SELECT indexname AS name FROM pg_indexes
+         WHERE schemaname = 'public' AND indexname IN (
+           'ai_exam_grading_batches_one_active_exam_uq',
+           'ai_exam_grading_batch_items_queue_idx',
+           'ai_exam_grading_batch_items_batch_idx')`
+    );
+    assert.deepEqual(aiBatchArtifacts.map((row: any) => row.name), [], 'exam-wide AI batch rollback removes both tables and all three indexes');
+
+    // 4zz. Task-spend budgets are now the latest migration.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const spendBudgetArtifacts = await dataSource.query(
       `SELECT table_name AS name FROM information_schema.tables
@@ -448,8 +463,8 @@ test('migrations: a fresh database migrates completely and a second run applies 
     // review policy, credential storage and content revision.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-14),
-      're-applying restores the task-spend-budget, circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
+      migrationNames.slice(-15),
+      're-applying restores the exam-wide AI grading batch, task-spend-budget, circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(
