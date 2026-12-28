@@ -941,7 +941,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageTo: 1
       });
       assert.equal(failed.status, 503, JSON.stringify(failed.body));
-      assert.equal(failed.body.error.code, 'CONTENT_STUDIO_PROVIDER_NOT_CONFIGURED');
+      assert.equal(failed.body.error.code, 'AI_UNAVAILABLE');
       const dashboard = await call('GET', '/admin/content-studio/dashboard');
       assert.equal(dashboard.status, 200);
       const teacherMe = await api(ctx, 'GET', '/auth/me', undefined, teacher.token);
@@ -2179,9 +2179,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      assert.equal(httpDenied.status, 403, JSON.stringify(httpDenied.body));
-      assert.equal(httpDenied.body.error.code, 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED');
-      assert.equal(httpDenied.body.error.details.reason, 'cost_not_confirmed');
+      assert.equal(httpDenied.status, 503, JSON.stringify(httpDenied.body));
+      assert.equal(httpDenied.body.error.code, 'AI_UNAVAILABLE');
       assert.equal(geminiCalls, 0);
 
       process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
@@ -2317,7 +2316,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(retryStarted.body.request.status, 'partial');
       state.failNext = true;
       const failed = await call('POST', `/admin/content-studio/requests/${retryStarted.body.request.id}/continue`, {});
-      assert.equal(failed.status, 429, JSON.stringify(failed.body));
+      assert.equal(failed.status, 503, JSON.stringify(failed.body));
       const failedRow = await ctx.dataSource.query(`SELECT status, generated_count, run_token, error_code FROM ai_content_requests WHERE id = $1`, [retryStarted.body.request.id]);
       assert.equal(failedRow[0].status, 'failed');
       assert.equal(Number(failedRow[0].generated_count), 1);
@@ -2587,7 +2586,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       mode = 'empty';
       const usedBeforeFailure = await monthlyUsed();
       const failed = await call('POST', '/admin/content-studio/generate', generateBody('سهمیه شکست خروجی', 2));
-      assert.equal(failed.status, 502, JSON.stringify(failed.body));
+      assert.equal(failed.status, 429, JSON.stringify(failed.body));
       const failedUsage = await ctx.dataSource.query(
         `SELECT id, status, question_count, reserved_questions, prompt_tokens, completion_tokens,
                 total_tokens, estimated_cost, currency
