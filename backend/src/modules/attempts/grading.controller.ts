@@ -25,6 +25,11 @@ export class GradingController {
     return this.service.getAiGradingBatch(teacherId(principal), batchId);
   }
 
+  @Post('ai-grading-batches/:batchId/approve-ready')
+  approveReadyAiGradingBatch(@CurrentPrincipal() principal: Principal, @Param('batchId') batchId: string) {
+    return this.service.approveReadyAiGradingBatch(teacherId(principal), batchId);
+  }
+
   @Post('ai-grading-batches/:batchId/retry-failed')
   retryFailedAiGradingBatch(@CurrentPrincipal() principal: Principal, @Param('batchId') batchId: string) {
     return this.service.retryFailedAiGradingBatch(teacherId(principal), batchId);
