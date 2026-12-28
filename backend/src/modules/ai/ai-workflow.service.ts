@@ -29,7 +29,7 @@ type StageDefinition = {
 
 const MAX_INPUT_CHARS = 20_000;
 const MAX_STAGE_OUTPUT_CHARS = 12_000;
-const MAX_STAGES = 7;
+const MAX_STAGES = 6;
 
 function safeObject(value: unknown, label: string, maxChars = MAX_STAGE_OUTPUT_CHARS): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
