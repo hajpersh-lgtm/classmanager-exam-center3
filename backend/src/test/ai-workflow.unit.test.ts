@@ -125,12 +125,15 @@ test('workflow rejects next lesson topics not grounded in verified claims', asyn
   assert.equal(harness.calls.length, 3);
 });
 
-test('workflow rejects prerequisites not grounded in verified claims', async () => {
+test('workflow permits grade-appropriate upstream prerequisites outside assessment evidence', async () => {
   const outputs = validOutputs();
-  outputs[3] = { prerequisites: ['geometry constructions'], limitations: [] };
+  outputs[3] = { prerequisites: ['geometry constructions'], limitations: ['Prerequisite inferred from grade-level subject knowledge; teacher review required.'] };
   const harness = makeService(outputs);
-  await assert.rejects(() => harness.service.runLearningClassAnalysis(principal, evidence));
-  assert.equal(harness.calls.length, 4);
+  const result = await harness.service.runLearningClassAnalysis(principal, evidence);
+  assert.equal(harness.calls.length, 6);
+  assert.deepEqual((result.result.nextLesson as Record<string, unknown>).prerequisites, ['geometry constructions']);
+  assert.equal(result.requiresTeacherApproval, true);
+  assert.equal(result.applied, false);
 });
 
 test('workflow rejects practice skills unrelated to verified claims', async () => {
