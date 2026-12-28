@@ -710,6 +710,18 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  async getLatestAiGradingBatch(userId: string, examId: string) {
+    const exams = await this.exams.findOne({ where: { id: examId } });
+    if (!exams) throw errors.notFound('آزمون پیدا نشد.');
+    await this.access.requireManager(userId, exams.workspaceId);
+    const rows = await this.dataSource.query(
+      `SELECT id FROM ai_exam_grading_batches
+        WHERE exam_id = $1 ORDER BY created_at DESC LIMIT 1`,
+      [examId]
+    );
+    return rows.length ? this.getAiGradingBatch(userId, rows[0].id) : null;
+  }
+
   async getAiGradingBatch(userId: string, batchId: string) {
     const rows = await this.dataSource.query('SELECT * FROM ai_exam_grading_batches WHERE id = $1', [batchId]);
     const batch = rows[0];
