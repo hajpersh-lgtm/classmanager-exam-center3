@@ -146,6 +146,13 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
+    const approvalConstraintBeforeRollback = await dataSource.query(
+      `SELECT pg_get_constraintdef(oid) AS definition
+         FROM pg_constraint WHERE conname = 'ai_exam_grading_batch_items_status_chk'`
+    );
+    assert.equal(approvalConstraintBeforeRollback.length, 1);
+    assert.ok(approvalConstraintBeforeRollback[0].definition.includes('approved'), 'approval migration allows the approved item state');
+
     // 4z. Roll back teacher approval state before the underlying batch schema.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const approvalConstraint = await dataSource.query(
