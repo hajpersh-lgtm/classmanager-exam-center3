@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AiModule } from '../ai/ai.module';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
   ClassRoom,
@@ -31,7 +32,8 @@ import { GradingController } from './grading.controller';
       PublishedResult
     ]),
     AuditModule,
-    WorkspacesModule
+    WorkspacesModule,
+    AiModule
   ],
   controllers: [StudentAttemptsController, GradingController],
   providers: [AttemptsService],
