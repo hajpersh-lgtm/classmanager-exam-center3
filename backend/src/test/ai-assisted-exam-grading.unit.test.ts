@@ -185,3 +185,71 @@ test('batch worker fences result writes to the current lease generation', async 
   assert.match(result.sql, /attempts = \$7 AND lease_until > now\(\)/);
   assert.equal(result.params[6], 7, 'the result write must carry the generation returned by the claim');
 });
+
+
+async function makeApprovalHarness(confidence = 'high') {
+  const calls: any[] = [];
+  const writes: string[] = [];
+  const suggestion = {
+    questionId: 'text-q1',
+    suggestedScore: 1.25,
+    maxScore: 2,
+    confidence,
+    rationale: 'پاسخ مفهوم اصلی را پوشش داده است.'
+  };
+  const record = {
+    status: 'pending_manual',
+    details: {
+      questions: [{
+        questionId: 'text-q1',
+        type: 'essay',
+        points: 2,
+        answer: 'student response',
+        requiresManual: true,
+        teacherScore: null
+      }]
+    }
+  };
+  const query = async (sql: string) => {
+    if (sql.includes('SELECT * FROM ai_exam_grading_batches')) {
+      return [{ id: 'batch-1', workspace_id: 'workspace-1', status: 'completed' }];
+    }
+    if (sql.includes("status = 'ready_for_review'")) return [{ id: 9 }];
+    if (sql.includes('SELECT id, attempt_id, suggestions, status')) {
+      return [{ id: 9, attempt_id: 'attempt-1', suggestions: [suggestion], status: 'ready_for_review' }];
+    }
+    if (sql.includes("SET status = 'approved'")) writes.push(sql);
+    return [];
+  };
+  const dataSource = {
+    query,
+    transaction: async (callback: any) => callback({ query })
+  };
+  const service = new AttemptsService(
+    dataSource as any, {} as any, { requireManager: async () => undefined } as any,
+    {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+    { find: async () => [record] } as any, {} as any, {} as any, {} as any
+  );
+  (service as any).grade = async (...args: any[]) => { calls.push(args); };
+  (service as any).refreshAiGradingBatch = async () => undefined;
+  (service as any).getAiGradingBatch = async () => ({ batchId: 'batch-1', status: 'completed' });
+  return { service, calls, writes };
+}
+
+test('teacher approval applies only high-confidence suggestions through the normal grading writer', async () => {
+  const harness = await makeApprovalHarness('high');
+  const result = await harness.service.approveReadyAiGradingBatch(teacher.userId!, 'batch-1');
+  assert.equal(result.approval.approved, 1);
+  assert.equal(harness.calls.length, 1);
+  assert.deepEqual(harness.calls[0], [teacher.userId, 'attempt-1', { '0': 1.25 }]);
+  assert.equal(harness.writes.length, 1);
+});
+
+test('teacher approval refuses a suggestion whose confidence is not high', async () => {
+  const harness = await makeApprovalHarness('medium');
+  const result = await harness.service.approveReadyAiGradingBatch(teacher.userId!, 'batch-1');
+  assert.equal(result.approval.approved, 0);
+  assert.equal(result.approval.failed, 1);
+  assert.equal(harness.calls.length, 0);
+  assert.equal(harness.writes.length, 0);
+});
