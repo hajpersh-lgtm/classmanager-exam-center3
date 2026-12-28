@@ -17,10 +17,13 @@ on:
     types: [completed]
     branches: [main]
 
-# One guard at a time: a push run and the workflow_run for the same CI run must
-# not race to create, update or close the alert.
+# Serialize only runs for the same commit. A single global group lets a newer
+# commit's push/CI completion replace an older pending guard run, which can
+# leave the latest commit without a completed report. Per-SHA groups preserve
+# ordering for the push + workflow_run pair while allowing different commits
+# to finish independently.
 concurrency:
-  group: main-guard
+  group: main-guard-${{ github.event.workflow_run.head_sha || github.event.after || github.sha }}
   cancel-in-progress: false
 
 # Least privilege at the workflow level; the single job below adds exactly the
