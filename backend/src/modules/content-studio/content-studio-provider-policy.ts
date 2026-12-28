@@ -9,7 +9,7 @@
  *   - confirmed_free — proven free by this catalog (e.g. internal test adapters)
  *   - paid           — known to incur cost
  *   - unknown        — cost depends on model/account/quota/billing and is NOT
- *                      assumed free (Gemini is classified here)
+ *                      assumed free (Groq, Gemini and OpenRouter are classified here)
  *
  * Any provider that is not confirmed free is fail-closed and only becomes
  * usable when the product owner explicitly sets
