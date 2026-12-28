@@ -11,6 +11,7 @@ const teacher: Principal = {
 
 function makeService(options: { status?: string; questions?: any[] } = {}) {
   let gatewayCalls = 0;
+  let lastPrompt = '';
   let managerChecks = 0;
   const attempt = {
     id: '33333333-3333-3333-3333-333333333333',
@@ -24,8 +25,9 @@ function makeService(options: { status?: string; questions?: any[] } = {}) {
     details: { questions: options.questions || [] }
   };
   const gateway = {
-    generateTask: async () => {
+    generateTask: async (_principal: any, _task: any, request: any) => {
       gatewayCalls += 1;
+      lastPrompt = request.prompt;
       return { json: { suggestions: [] }, provider: 'mock', model: 'mock', latencyMs: 1 };
     }
   };
@@ -38,7 +40,7 @@ function makeService(options: { status?: string; questions?: any[] } = {}) {
     {} as any, {} as any, access as any, attempts as any, {} as any, {} as any,
     {} as any, {} as any, {} as any, grading as any, {} as any, {} as any, gateway as any
   );
-  return { service, gatewayCalls: () => gatewayCalls, managerChecks: () => managerChecks };
+  return { service, gatewayCalls: () => gatewayCalls, managerChecks: () => managerChecks, lastPrompt: () => lastPrompt };
 }
 
 test('AI grading suggestions do not call a provider when no question needs review', async () => {
@@ -66,4 +68,40 @@ test('AI grading suggestions reject a non-teacher principal before reading an at
   );
   assert.equal(harness.managerChecks(), 0);
   assert.equal(harness.gatewayCalls(), 0);
+});
+
+test('AI grading never sends objective question types to a provider', async () => {
+  const objectiveTypes = ['mcq', 'multi', 'tf', 'matching', 'numeric'];
+  const harness = makeService({
+    questions: objectiveTypes.map((type, index) => ({
+      type,
+      questionId: 'objective-' + index,
+      answer: 'student answer',
+      requiresManual: true,
+      needsReview: true
+    }))
+  });
+  const result = await harness.service.suggestAiGrading(teacher, '33333333-3333-3333-3333-333333333333');
+  assert.deepEqual(result.suggestions, []);
+  assert.equal(harness.gatewayCalls(), 0);
+});
+
+test('AI grading sends only non-empty fill, short and essay answers', async () => {
+  const supported = ['fill', 'short', 'essay'];
+  const harness = makeService({
+    questions: [
+      ...supported.map((type, index) => ({
+        type,
+        questionId: 'text-' + index,
+        answer: 'student response ' + index,
+        requiresManual: true
+      })),
+      { type: 'essay', questionId: 'empty-essay', answer: '   ', requiresManual: true },
+      { type: 'fill', questionId: 'auto-fill', answer: 'exact answer', needsReview: false, requiresManual: false }
+    ]
+  });
+  await harness.service.suggestAiGrading(teacher, '33333333-3333-3333-3333-333333333333');
+  assert.equal(harness.gatewayCalls(), 1);
+  for (const type of supported) assert.ok(harness.lastPrompt().includes(type === 'fill' ? 'student response 0' : type === 'short' ? 'student response 1' : 'student response 2'));
+  assert.ok(!harness.lastPrompt().includes('empty-essay'));
 });
