@@ -9,7 +9,7 @@ const teacher: Principal = {
   sessionId: '22222222-2222-2222-2222-222222222222'
 };
 
-function makeService(options: { status?: string; questions?: any[] } = {}) {
+function makeService(options: { status?: string; questions?: any[]; snapshotQuestions?: any[] } = {}) {
   let gatewayCalls = 0;
   let lastPrompt = '';
   let managerChecks = 0;
@@ -17,7 +17,7 @@ function makeService(options: { status?: string; questions?: any[] } = {}) {
     id: '33333333-3333-3333-3333-333333333333',
     workspaceId: '44444444-4444-4444-4444-444444444444',
     status: options.status || 'submitted',
-    snapshot: { questions: [] }
+    snapshot: { questions: options.snapshotQuestions || [] }
   };
   const record = {
     id: '55555555-5555-5555-5555-555555555555',
@@ -42,6 +42,59 @@ function makeService(options: { status?: string; questions?: any[] } = {}) {
   );
   return { service, gatewayCalls: () => gatewayCalls, managerChecks: () => managerChecks, lastPrompt: () => lastPrompt };
 }
+
+
+test('AI grading prioritizes the published answer key when one exists', async () => {
+  const harness = makeService({
+    questions: [{
+      type: 'short',
+      questionId: 'keyed-question',
+      answer: 'پاسخ دانش‌آموز',
+      requiresManual: true
+    }],
+    snapshotQuestions: [{
+      id: 'keyed-question',
+      type: 'short',
+      text: 'سؤال',
+      points: 2,
+      acceptedAnswers: ['پاسخ مرجع', 'پاسخ معادل'],
+      subject: 'علوم',
+      difficulty: 'متوسط',
+      tags: ['فصل اول']
+    }]
+  });
+  await harness.service.suggestAiGrading(teacher, '33333333-3333-3333-3333-333333333333');
+  assert.equal(harness.gatewayCalls(), 1);
+  assert.ok(harness.lastPrompt().includes('"evaluationMode":"answer_key"'));
+  assert.ok(harness.lastPrompt().includes('پاسخ مرجع / پاسخ معادل'));
+  assert.ok(harness.lastPrompt().includes('در درجهٔ اول فقط با پاسخ‌نامه'));
+});
+
+test('AI grading may use relevant curriculum knowledge when the published snapshot has no answer key', async () => {
+  const harness = makeService({
+    questions: [{
+      type: 'essay',
+      questionId: 'unkeyed-question',
+      answer: 'پاسخ تشریحی دانش‌آموز',
+      requiresManual: true
+    }],
+    snapshotQuestions: [{
+      id: 'unkeyed-question',
+      type: 'essay',
+      text: 'سؤال تشریحی',
+      points: 4,
+      subject: 'علوم',
+      difficulty: 'متوسط',
+      tags: ['انرژی']
+    }]
+  });
+  await harness.service.suggestAiGrading(teacher, '33333333-3333-3333-3333-333333333333');
+  assert.equal(harness.gatewayCalls(), 1);
+  assert.ok(harness.lastPrompt().includes('"evaluationMode":"curriculum_knowledge"'));
+  assert.ok(harness.lastPrompt().includes('"referenceAnswer":null'));
+  assert.ok(harness.lastPrompt().includes('دانش کتاب درسی متناسب'));
+  assert.ok(harness.lastPrompt().includes('منبع ساختگی نساز'));
+});
 
 test('AI grading suggestions do not call a provider when no question needs review', async () => {
   const harness = makeService();
