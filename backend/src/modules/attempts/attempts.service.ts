@@ -755,18 +755,24 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     if (batch.status === 'queued' || batch.status === 'processing') {
       throw errors.conflict('این دسته هنوز در حال پردازش است.');
     }
-    const active = await this.dataSource.query(
-      `SELECT id FROM ai_exam_grading_batches
-        WHERE exam_id = $1 AND id <> $2 AND status IN ('queued', 'processing')
-        LIMIT 1`,
-      [batch.exam_id, batchId]
-    );
-    if (active.length) throw errors.conflict('برای این آزمون یک دستهٔ تصحیح دیگر در حال اجراست.');
     await this.dataSource.transaction(async (tx) => {
+      // Serialize retries with new batch creation for this exam.
+      await tx.query('SELECT id FROM exams WHERE id = $1 FOR UPDATE', [batch.exam_id]);
+      const active = await tx.query(
+        `SELECT id FROM ai_exam_grading_batches
+          WHERE exam_id = $1 AND id <> $2 AND status IN ('queued', 'processing')
+          LIMIT 1`,
+        [batch.exam_id, batchId]
+      );
+      if (active.length) throw errors.conflict('برای این آزمون یک دستهٔ تصحیح دیگر در حال اجراست.');
       await tx.query(
         `UPDATE ai_exam_grading_batch_items
             SET status = 'queued', error_code = NULL, lease_until = NULL, processed_at = NULL, updated_at = now()
           WHERE batch_id = $1 AND status = 'failed'`,
+        [batchId]
+      );
+      await tx.query(
+        `UPDATE ai_exam_grading_batches SET status = 'queued', updated_at = now() WHERE id = $1`,
         [batchId]
       );
     });
@@ -788,7 +794,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
          )
          UPDATE ai_exam_grading_batch_items item
             SET status = 'processing', attempts = attempts + 1,
-                lease_until = now() + interval '90 seconds', updated_at = now()
+                lease_until = now() + interval '5 minutes', updated_at = now()
            FROM candidate WHERE item.id = candidate.id
          RETURNING item.id, item.batch_id, item.attempt_id`
       );
