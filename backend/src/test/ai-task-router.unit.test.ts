@@ -8,6 +8,43 @@ import {
 import { getAiTaskDefinition, listAiTaskDefinitions } from '../modules/ai/ai-task.registry';
 import { AiTaskRouterService } from '../modules/ai/ai-task-router.service';
 import { AiProviderRegistry } from '../modules/ai/providers/registry';
+import { classifyProvider } from '../modules/content-studio/content-studio-provider-policy';
+
+
+test('provider cost opt-in is isolated and the legacy global flag grants no access', () => {
+  const variables = [
+    'AI_CONTENT_ALLOW_PAID_PROVIDER',
+    'AI_PROVIDER_ALLOW_GROQ',
+    'AI_PROVIDER_ALLOW_GEMINI',
+    'AI_PROVIDER_ALLOW_OPENAI',
+    'AI_PROVIDER_ALLOW_OPENROUTER',
+    'AI_PROVIDER_ALLOW_DEEPSEEK'
+  ];
+  const previous = new Map(variables.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of variables) delete process.env[name];
+    process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+    assert.equal(classifyProvider('groq').allowed, false);
+    assert.equal(classifyProvider('gemini').allowed, false);
+    assert.equal(classifyProvider('openai').allowed, false);
+
+    process.env.AI_PROVIDER_ALLOW_GROQ = 'yes';
+    assert.equal(classifyProvider('groq').allowed, true);
+    assert.equal(classifyProvider('groq').optInEnabled, true);
+    assert.equal(classifyProvider('gemini').allowed, false);
+    assert.equal(classifyProvider('openai').allowed, false);
+    assert.equal(classifyProvider('openrouter').allowed, false);
+    assert.equal(classifyProvider('deepseek').allowed, false);
+    assert.equal(classifyProvider('unknown-provider').allowed, false);
+    assert.equal(classifyProvider('mock').allowed, true);
+  } finally {
+    for (const name of variables) {
+      const value = previous.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
 
 test('the task catalog is server-owned and marks sensitive educational outputs for human approval', () => {
   const keys = listAiTaskDefinitions().map((item) => item.key);
@@ -97,18 +134,18 @@ test('legacy task routing still requires server opt-in for paid or unknown-cost 
     timeoutMs: 20_000,
     providerSettings: {}
   };
-  const previous = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+  const previous = process.env.AI_PROVIDER_ALLOW_OPENAI;
   try {
-    delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    delete process.env.AI_PROVIDER_ALLOW_OPENAI;
     const denied = await router.resolve('teacher.assistant', legacy);
     assert.deepEqual(denied?.candidates, []);
 
-    process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+    process.env.AI_PROVIDER_ALLOW_OPENAI = 'yes';
     const allowed = await router.resolve('teacher.assistant', legacy);
     assert.deepEqual(allowed?.candidates.map((item) => item.provider.id), ['openai']);
   } finally {
-    if (previous === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previous;
+    if (previous === undefined) delete process.env.AI_PROVIDER_ALLOW_OPENAI;
+    else process.env.AI_PROVIDER_ALLOW_OPENAI = previous;
   }
 });
 
@@ -221,14 +258,14 @@ test('automatic routing uses only the providers explicitly allowlisted for that 
   };
   const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
   const legacy: any = { provider: '', model: '', apiKey: '', timeoutMs: 20_000, providerSettings: {} };
-  const previousOptIn = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-  process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+  const previousOptIn = process.env.AI_PROVIDER_ALLOW_GROQ;
+  process.env.AI_PROVIDER_ALLOW_GROQ = 'yes';
   let route: any;
   try {
     route = await router.resolve('exam.grading', legacy);
   } finally {
-    if (previousOptIn === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousOptIn;
+    if (previousOptIn === undefined) delete process.env.AI_PROVIDER_ALLOW_GROQ;
+    else process.env.AI_PROVIDER_ALLOW_GROQ = previousOptIn;
   }
 
   assert.equal(routeRead, true);
