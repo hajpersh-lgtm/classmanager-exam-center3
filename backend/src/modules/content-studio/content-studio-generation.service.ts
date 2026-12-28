@@ -4,7 +4,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { AuditService } from '../audit/audit.service';
 import { errors, ApiError } from '../../common/errors';
 import { isUuid } from '../../common/uuid';
-import { ContentStudioGatewayService, PinnedCredential } from './content-studio-gateway.service';
+import { Principal } from '../../common/principal';
+import { AiGatewayService } from '../ai/ai-gateway.service';
+import { AiTaskRouteResolution } from '../ai/ai-task-router.service';
+import { classifyProvider } from './content-studio-provider-policy';
 import { ContentStudioQuotaService } from './content-studio-quota.service';
 import {
   ContentStudioSourcesService,
@@ -253,21 +256,54 @@ export class ContentStudioGenerationService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
-    private readonly gateway: ContentStudioGatewayService,
+    private readonly aiGateway: AiGatewayService,
     private readonly quota: ContentStudioQuotaService,
     private readonly sources: ContentStudioSourcesService,
     private readonly validation: ContentStudioValidationService
   ) {}
 
-  private async resolveProvider(tx?: any): Promise<{
-    pinned: PinnedCredential;
+  /**
+   * Resolve the server-owned CMQ task route before reading source text. Every
+   * candidate is checked against every source license; only candidates with
+   * the same permitted provider kind are retained, so fallback can never cross
+   * an internal/external licensing boundary.
+   */
+  private async resolveProvider(sourceIds: string[]): Promise<{
+    route: AiTaskRouteResolution;
     context: GenerationProviderContext;
   }> {
-    const pinned = await this.gateway.resolveForRun(tx);
-    const policy = this.gateway.policyFor(pinned.provider);
+    const route = await this.aiGateway.resolveTaskRoute('cmq.question_generation');
+    const eligible: typeof route.candidates = [];
+    let firstError: unknown = null;
+    for (const candidate of route.candidates) {
+      const policy = classifyProvider(candidate.provider.id);
+      if (!policy.allowed || policy.kind === 'unknown') continue;
+      try {
+        await this.sources.assertSourcesUsable(sourceIds, {
+          provider: candidate.provider.id,
+          providerKind: policy.kind
+        });
+        eligible.push(candidate);
+      } catch (error) {
+        if (!firstError) firstError = error;
+      }
+    }
+    if (!eligible.length) {
+      if (firstError) throw firstError;
+      throw errors.forbidden('هیچ ارائه‌دهندهٔ مجازی برای مجوز منابع این درخواست در مسیر وظیفهٔ تولید سؤال وجود ندارد.');
+    }
+
+    const providerKind = classifyProvider(eligible[0].provider.id).kind;
+    const candidates = eligible.filter((candidate) => classifyProvider(candidate.provider.id).kind === providerKind);
+    const resolvedRoute: AiTaskRouteResolution = {
+      ...route,
+      candidates,
+      maxAttempts: Math.min(route.maxAttempts, candidates.length),
+      allowFallback: route.allowFallback && candidates.length > 1
+    };
     return {
-      pinned,
-      context: { provider: pinned.provider, providerKind: policy.kind }
+      route: resolvedRoute,
+      context: { provider: candidates[0].provider.id, providerKind }
     };
   }
 
@@ -336,7 +372,8 @@ export class ContentStudioGenerationService {
     return map;
   }
 
-  async create(actor: string, body: any, meta: GenerationMeta = {}) {
+  async create(actor: string, body: any, principal: Principal, meta: GenerationMeta = {}) {
+    if (!principal || principal.kind !== 'user' || principal.userId !== actor) throw errors.forbidden();
     const { specs, pageFrom, pageTo } = parseRequestSources(body);
 
     const count = Math.trunc(Number(body?.count));
@@ -350,12 +387,12 @@ export class ContentStudioGenerationService {
     const complianceMode = cleanText(body?.complianceMode, 30) || 'exact';
     if (!isOneOf(COMPLIANCE_MODES, complianceMode)) throw errors.validation('حالت انطباق با کتاب معتبر نیست.');
 
-    // Provider classification and configuration are resolved before any source
-    // text is read, so a blocked provider never receives content.
-    const { context } = await this.resolveProvider();
+    const sourceIds = specs.map((spec) => spec.sourceId);
+    // Resolve and license-filter the central task route before any source text
+    // is read, so no disallowed provider can receive educational content.
+    const { route, context } = await this.resolveProvider(sourceIds);
     const { bundles } = await this.sources.forGenerationSources(specs, context);
     const primary = bundles[0].source;
-    const sourceIds = specs.map((spec) => spec.sourceId);
 
     const fields = {
       grade: cleanText(body?.grade !== undefined ? body.grade : primary.grade, 60),
@@ -369,21 +406,14 @@ export class ContentStudioGenerationService {
 
     const runToken = randomUUID();
     const claimed = await this.dataSource.transaction(async (tx) => {
-      // Pin the active credential inside the claim transaction: the request,
-      // usage row and provider call all use this immutable snapshot.
-      const claimedProvider = await this.resolveProvider(tx);
-      const pinned = claimedProvider.pinned;
-      const pinnedContext = claimedProvider.context;
-      const usageId = await this.quota.reserveIn(
-        tx,
-        actor,
-        pinned.provider,
-        pinned.model,
-        count,
-        runToken,
-        pinned.credentialId
-      );
-      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, pinnedContext);
+      // The exact route (including decrypted server-side credentials) was
+      // resolved and license-filtered before source text was read. Recheck the
+      // selected provider kind transactionally before claiming the request.
+      const firstCandidate = route.candidates[0];
+      const providerId = firstCandidate.provider.id;
+      const model = firstCandidate.config.model;
+      const usageId = await this.quota.reserveIn(tx, actor, providerId, model, count, runToken, null);
+      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, context);
       const requestRows = resultRows(
         await tx.query(
           `INSERT INTO ai_content_requests
@@ -408,9 +438,9 @@ export class ContentStudioGenerationService {
             pageFrom,
             pageTo,
             fields.extraInstructions,
-            pinned.provider,
-            pinned.model,
-            pinned.credentialId,
+            providerId,
+            model,
+            null,
             runToken
           ]
         )
@@ -444,16 +474,17 @@ export class ContentStudioGenerationService {
         permissionRevisions[sourceId] = revision.permissionRevision;
         contentRevisions[sourceId] = revision.contentRevision;
       }
-      return { request, usageId, permissionRevisions, contentRevisions, pinned, context: pinnedContext };
+      return { request, usageId, permissionRevisions, contentRevisions, route, context };
     });
 
     return this.runGeneration({
       actor,
+      principal,
       request: claimed.request,
       bundles,
       sourceIds,
       provider: claimed.context,
-      pinned: claimed.pinned,
+      route: claimed.route,
       count,
       startIndex: 0,
       usageId: claimed.usageId,
@@ -475,7 +506,8 @@ export class ContentStudioGenerationService {
    * concurrent caller — even in another process — stops before any provider
    * call.
    */
-  async continueRequest(actor: string, requestId: string, meta: GenerationMeta = {}) {
+  async continueRequest(actor: string, requestId: string, principal: Principal, meta: GenerationMeta = {}) {
+    if (!principal || principal.kind !== 'user' || principal.userId !== actor) throw errors.forbidden();
     if (!isUuid(requestId)) throw errors.notFound('درخواست تولید پیدا نشد.');
     const initialRows: any[] = await this.dataSource.query(`SELECT * FROM ai_content_requests WHERE id = $1`, [requestId]);
     if (!initialRows.length) throw errors.notFound('درخواست تولید پیدا نشد.');
@@ -519,7 +551,7 @@ export class ContentStudioGenerationService {
     }
     const sourceIds = specs.map((spec) => spec.sourceId);
 
-    const { context } = await this.resolveProvider();
+    const { route, context } = await this.resolveProvider(sourceIds);
     // Reloads every source and checks active/status/license for each one.
     const { bundles } = await this.sources.forGenerationSources(specs, context);
 
@@ -547,15 +579,12 @@ export class ContentStudioGenerationService {
         throw errors.conflict('این درخواست در وضعیت قابل ادامه نیست.');
       }
 
-      // Pin the active credential inside the claim transaction: the request,
-      // usage row and provider call all use this immutable snapshot.
-      const claimedProvider = await this.resolveProvider(tx);
-      const pinned = claimedProvider.pinned;
-      const pinnedContext = claimedProvider.context;
-      // Re-check every attached source inside the same transaction as the
-      // claim, locking the rows FOR SHARE, so a license change, deactivation
-      // or archive between selection and continuation cannot slip through.
-      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, pinnedContext);
+      // Reuse the preflighted central route and re-check source permissions
+      // inside the claim transaction before any provider call.
+      const firstCandidate = route.candidates[0];
+      const providerId = firstCandidate.provider.id;
+      const model = firstCandidate.config.model;
+      const revisions = await this.sources.assertSourcesUsableInTx(tx, sourceIds, context);
       if (!sourceRows.length) {
         // Backfill provenance for a legacy single-source request that predates
         // the join table, inside the same claim transaction.
@@ -623,9 +652,9 @@ export class ContentStudioGenerationService {
             requestId,
             runToken,
             effectiveGenerated,
-            pinned.provider,
-            pinned.model,
-            pinned.credentialId,
+            providerId,
+            model,
+            null,
             status,
             request.run_token ?? null
           ]
@@ -633,15 +662,7 @@ export class ContentStudioGenerationService {
       );
       if (!updated.length) throw errors.conflict('این درخواست هم‌اکنون در حال اجرا است؛ اجرای هم‌زمان مجاز نیست.');
 
-      const usageId = await this.quota.reserveIn(
-        tx,
-        actor,
-        pinned.provider,
-        pinned.model,
-        remaining,
-        runToken,
-        pinned.credentialId
-      );
+      const usageId = await this.quota.reserveIn(tx, actor, providerId, model, remaining, runToken, null);
       await tx.query(`UPDATE ai_content_usage SET request_id = $2 WHERE id = $1`, [usageId, requestId]);
       const permissionRevisions: Record<string, number> = {};
       const contentRevisions: Record<string, number> = {};
@@ -656,18 +677,19 @@ export class ContentStudioGenerationService {
         usageId,
         permissionRevisions,
         contentRevisions,
-        pinned,
-        context: pinnedContext
+        route,
+        context
       };
     });
 
     return this.runGeneration({
       actor,
+      principal,
       request: claimed.request,
       bundles,
       sourceIds,
       provider: claimed.context,
-      pinned: claimed.pinned,
+      route: claimed.route,
       count: claimed.remaining,
       startIndex: claimed.startIndex,
       usageId: claimed.usageId,
@@ -684,7 +706,8 @@ export class ContentStudioGenerationService {
     bundles: GenerationSourceBundle[];
     sourceIds: string[];
     provider: GenerationProviderContext;
-    pinned: PinnedCredential;
+    principal: Principal;
+    route: AiTaskRouteResolution;
     count: number;
     startIndex: number;
     usageId: string;
@@ -693,7 +716,7 @@ export class ContentStudioGenerationService {
     runToken: string;
     ip?: string;
   }) {
-    const { actor, request, bundles, sourceIds, provider, pinned, count, startIndex, usageId, runToken } = input;
+    const { actor, principal, request, bundles, sourceIds, provider, route, count, startIndex, usageId, runToken } = input;
     const permissionRevisions = input.permissionRevisions || {};
     const contentRevisions = input.contentRevisions || {};
     const leaseSources = sourceIds.map((sourceId) => ({
@@ -757,13 +780,18 @@ export class ContentStudioGenerationService {
         provider,
         sources: leaseSources
       });
-      generation = await this.gateway.generate(
+      generation = await this.aiGateway.generateTask(
+        principal,
+        'cmq.question_generation',
         {
+          feature: 'content_studio.question_generation',
           system: prompt.system,
           prompt: prompt.prompt,
-          maxTokens: Math.min(8192, 600 + count * 700)
+          maxTokens: Math.min(8192, 600 + count * 700),
+          json: true,
+          dataMinimized: true
         },
-        pinned
+        route
       );
     } catch (error) {
       releaseReason = 'failed';
