@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { DataSource, EntityManager } from 'typeorm';
+import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
 import { getAiTaskDefinition, listAiTaskDefinitions } from './ai-task.registry';
