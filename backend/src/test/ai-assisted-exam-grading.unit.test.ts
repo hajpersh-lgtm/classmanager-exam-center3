@@ -112,6 +112,7 @@ test('exam-wide batch eligibility includes only unresolved non-empty text answer
   assert.equal(isReviewable({ questions: [
     { type: 'fill', answer: 'unresolved', needsReview: true },
     { type: 'short', answer: 'manual', requiresManual: true },
+    { type: 'essay', answer: 'already marked', requiresManual: true, teacherScore: 1 },
     { type: 'essay', answer: 'essay answer', requiresManual: true }
   ] }), true);
   assert.equal(isReviewable({ questions: [
@@ -121,7 +122,8 @@ test('exam-wide batch eligibility includes only unresolved non-empty text answer
     { type: 'matching', answer: { a: 'b' }, requiresManual: true },
     { type: 'numeric', answer: '12', requiresManual: true },
     { type: 'fill', answer: '   ', requiresManual: true },
-    { type: 'short', answer: 'exact', requiresManual: false, needsReview: false }
+    { type: 'short', answer: 'exact', requiresManual: false, needsReview: false },
+    { type: 'essay', answer: 'already marked', requiresManual: true, teacherScore: 1 }
   ] }), false);
 });
 
