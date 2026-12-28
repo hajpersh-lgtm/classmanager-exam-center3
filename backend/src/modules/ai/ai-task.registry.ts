@@ -84,13 +84,49 @@ const DEFINITIONS: AiTaskDefinition[] = [
     requiresHumanApproval: true
   },
   {
-    key: 'teaching.recommendation.synthesis',
-    label: 'ترکیب پیشنهاد آموزشی',
-    description: 'تبدیل تحلیل تأییدشده به پیشنهاد جلسه، تمرین و مسیر جبرانی.',
+    key: 'teaching.next_lesson.suggestion',
+    label: 'پیشنهاد موضوع جلسه بعد',
+    description: 'انتخاب موضوع و هدف جلسه بعد فقط بر پایه ادعاهای یادگیری تأییدشده.',
     sensitivity: 'high',
     requiresJson: true,
     defaultTimeoutMs: 45000,
-    defaultMaxOutputTokens: 2200,
+    defaultMaxOutputTokens: 900,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.prerequisite.analysis',
+    label: 'تعیین پیش‌نیازهای آموزشی',
+    description: 'استخراج پیش‌نیازهای موضوع جلسه با قرارداد و مسیریابی مستقل.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 900,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.practice.recommendation',
+    label: 'پیشنهاد تمرین مناسب',
+    description: 'پیشنهاد تمرین کلاسی متناسب با موضوع و شکاف یادگیری تأییدشده.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 1400,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.remedial_path.recommendation',
+    label: 'پیشنهاد مسیر جبرانی',
+    description: 'طراحی گام‌های جبرانی کلاسی بر اساس شکاف‌های یادگیری تأییدشده.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 1400,
     allowFallback: true,
     requiresDataMinimization: true,
     requiresHumanApproval: true
