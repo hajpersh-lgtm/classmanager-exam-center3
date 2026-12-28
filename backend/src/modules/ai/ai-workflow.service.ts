@@ -113,6 +113,40 @@ function validateStageContract(stageId: string, output: Record<string, unknown>)
   return output;
 }
 
+function assertGroundedInVerifiedClaims(
+  synthesis: Record<string, unknown>,
+  review: Record<string, unknown>
+): void {
+  const claims = [
+    ...(Array.isArray(review.verifiedStrengths) ? review.verifiedStrengths : []),
+    ...(Array.isArray(review.verifiedGaps) ? review.verifiedGaps : [])
+  ].map((row: any) => String(row?.topic || '').trim().toLocaleLowerCase()).filter(Boolean);
+  const isGrounded = (value: unknown) => {
+    const text = String(value || '').trim().toLocaleLowerCase();
+    return !!text && claims.some((topic) => text.includes(topic) || topic.includes(text));
+  };
+  const lesson = safeObject(synthesis.nextLesson, 'nextLesson');
+  if (!isGrounded(lesson.topic)) {
+    throw errors.validation('موضوع جلسه بعد با هیچ ادعای تأییدشده‌ای تطبیق ندارد.');
+  }
+  for (const [label, rows, field] of [
+    ['practiceRecommendations', synthesis.practiceRecommendations, 'skill'],
+    ['remedialPath', synthesis.remedialPath, 'step']
+  ] as const) {
+    for (const row of boundedArray(rows, 6, label)) {
+      const item = safeObject(row, label);
+      if (!isGrounded(item[field])) {
+        throw errors.validation('بخش ' + label + ' شامل موضوعی خارج از ادعاهای تأییدشده است.');
+      }
+    }
+  }
+  for (const prerequisite of boundedArray(lesson.prerequisites, 5, 'nextLesson.prerequisites')) {
+    if (!isGrounded(prerequisite)) {
+      throw errors.validation('پیش‌نیاز جلسه با ادعاهای تأییدشده تطبیق ندارد.');
+    }
+  }
+}
+
 function parseStageOutput(generated: AiGenerateResult, stageId: string): Record<string, unknown> {
   let output = generated.json;
   if (output == null) {
@@ -193,6 +227,9 @@ export class AiWorkflowService {
       });
       const output = parseStageOutput(generated, stage.id);
       outputs.push(output);
+      if (stage.id === 'teaching_synthesis') {
+        assertGroundedInVerifiedClaims(output, outputs[1]);
+      }
       if (stage.id === 'independent_review') {
         const hasVerifiedClaims =
           (Array.isArray(output.verifiedStrengths) && output.verifiedStrengths.length > 0) ||
