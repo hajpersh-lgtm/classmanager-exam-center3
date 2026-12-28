@@ -122,13 +122,13 @@ function assertGroundedInVerifiedClaims(
       .normalize('NFKC')
       .replace(/[يى]/g, 'ی')
       .replace(/ك/g, 'ک')
-      .replace(/[\\u200c\\u200e\\u200f]/g, ' ')
+      .replace(/[\u200c\u200e\u200f]/g, ' ')
       .toLocaleLowerCase();
     const ignored = new Set([
       'و', 'در', 'از', 'به', 'با', 'برای', 'the', 'and', 'of', 'to', 'in',
       'understanding', 'practice', 'basic', 'basics', 'مهارت', 'تمرین', 'مفهوم'
     ]);
-    return Array.from(new Set(normalized.match(/[\\p{L}\\p{N}]+/gu) || []))
+    return Array.from(new Set(normalized.match(/[\p{L}\p{N}]+/gu) || []))
       .filter((token) => token.length >= 2 && !ignored.has(token));
   };
   const claims = [
