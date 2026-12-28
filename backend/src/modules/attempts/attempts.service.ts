@@ -794,7 +794,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
             SET status = 'processing', attempts = attempts + 1,
                 lease_until = now() + interval '5 minutes', updated_at = now()
            FROM candidate WHERE item.id = candidate.id
-         RETURNING item.id, item.batch_id, item.attempt_id`
+         RETURNING item.id, item.batch_id, item.attempt_id, item.attempts`
       );
       if (!claimed.length) return;
       const item = claimed[0];
@@ -820,6 +820,19 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
         kind: 'user', userId: jobs[0].requested_by,
         workspaceId: jobs[0].workspace_id, sessionId: 'ai-exam-grading-batch-worker'
       };
+      const claimAttempt = Math.max(1, Number(item.attempts) || 1);
+      // Renew the lease while a provider call is in flight. The attempts
+      // counter is also a fencing generation: an expired worker cannot commit
+      // after another process has reclaimed this item.
+      const leaseHeartbeat = setInterval(() => {
+        void this.dataSource.query(
+          `UPDATE ai_exam_grading_batch_items
+              SET lease_until = now() + interval '5 minutes', updated_at = now()
+            WHERE id = $1 AND status = 'processing' AND attempts = $2 AND lease_until > now()`,
+          [item.id, claimAttempt]
+        ).catch(() => undefined);
+      }, 60_000);
+      leaseHeartbeat.unref?.();
       try {
         const result = await this.suggestAiGrading(principal, item.attempt_id);
         const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
@@ -833,8 +846,8 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
               SET status = $2, suggestions = $3::jsonb, provider = $4, model = $5,
                   latency_ms = $6, error_code = NULL, lease_until = NULL,
                   processed_at = now(), updated_at = now()
-            WHERE id = $1`,
-          [item.id, status, JSON.stringify(suggestions), result.provider || null, result.model || null, result.latencyMs || null]
+            WHERE id = $1 AND status = 'processing' AND attempts = $7 AND lease_until > now()`,
+          [item.id, status, JSON.stringify(suggestions), result.provider || null, result.model || null, result.latencyMs || null, claimAttempt]
         );
       } catch (error: any) {
         const code = String(error?.code || error?.response?.code || 'AI_GRADING_FAILED').slice(0, 100);
@@ -842,9 +855,11 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
           `UPDATE ai_exam_grading_batch_items
               SET status = 'failed', error_code = $2, lease_until = NULL,
                   processed_at = now(), updated_at = now()
-            WHERE id = $1`,
-          [item.id, code]
+            WHERE id = $1 AND status = 'processing' AND attempts = $3 AND lease_until > now()`,
+          [item.id, code, claimAttempt]
         );
+      } finally {
+        clearInterval(leaseHeartbeat);
       }
     } catch {
       // A transient database failure leaves the lease to expire for safe reclaim.
