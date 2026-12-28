@@ -105,3 +105,22 @@ test('AI grading sends only non-empty fill, short and essay answers', async () =
   for (const type of supported) assert.ok(harness.lastPrompt().includes(type === 'fill' ? 'student response 0' : type === 'short' ? 'student response 1' : 'student response 2'));
   assert.ok(!harness.lastPrompt().includes('empty-essay'));
 });
+
+test('exam-wide batch eligibility includes only unresolved non-empty text answers', () => {
+  const harness = makeService();
+  const isReviewable = (harness.service as any).hasAiReviewableRows.bind(harness.service);
+  assert.equal(isReviewable({ questions: [
+    { type: 'fill', answer: 'unresolved', needsReview: true },
+    { type: 'short', answer: 'manual', requiresManual: true },
+    { type: 'essay', answer: 'essay answer', requiresManual: true }
+  ] }), true);
+  assert.equal(isReviewable({ questions: [
+    { type: 'mcq', answer: '1', requiresManual: true },
+    { type: 'multi', answer: ['a'], needsReview: true },
+    { type: 'tf', answer: true, requiresManual: true },
+    { type: 'matching', answer: { a: 'b' }, requiresManual: true },
+    { type: 'numeric', answer: '12', requiresManual: true },
+    { type: 'fill', answer: '   ', requiresManual: true },
+    { type: 'short', answer: 'exact', requiresManual: false, needsReview: false }
+  ] }), false);
+});
