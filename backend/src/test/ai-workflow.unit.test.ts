@@ -10,7 +10,7 @@ test('learning workflow runs extraction, independent review and synthesis throug
   const outputs = [
     { summary: 'Evidence summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42% accuracy', priority: 'high' }], evidenceLimitations: [] },
     { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42% accuracy', priority: 'high' }], rejectedClaims: [], limitations: [] },
-    { summary: 'Teacher draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: ['fractions'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
+    { summary: 'Fractions teacher draft', nextLesson: { topic: 'fractions', objective: 'practice fractions equivalence', prerequisites: ['fractions'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
   ];
   const gateway: any = {
     generateTask: async (_principal: any, taskKey: string, input: any) => {
@@ -129,7 +129,7 @@ test('workflow accepts grounded prerequisite phrasing without requiring exact to
   const outputs = [
     { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
     { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], rejectedClaims: [], limitations: [] },
-    { summary: 'draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: ['basic fractions concepts'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
+    { summary: 'Fractions draft', nextLesson: { topic: 'fractions', objective: 'practice fractions equivalence', prerequisites: ['basic fractions concepts'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
   ];
   const service = new AiWorkflowService({
     generateTask: async () => {
@@ -147,7 +147,7 @@ test('workflow rejects practice skills unrelated to verified claims', async () =
   const outputs = [
     { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
     { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], rejectedClaims: [], limitations: [] },
-    { summary: 'draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: [] }, practiceRecommendations: [{ skill: 'geometry constructions', exerciseType: 'worksheet', difficulty: 'easy', quantity: 3, rationale: 'practice' }], remedialPath: [], limitations: [] }
+    { summary: 'Fractions draft', nextLesson: { topic: 'fractions', objective: 'practice fractions equivalence', prerequisites: [] }, practiceRecommendations: [{ skill: 'geometry constructions', exerciseType: 'worksheet', difficulty: 'easy', quantity: 3, rationale: 'practice' }], remedialPath: [], limitations: [] }
   ];
   const service = new AiWorkflowService({
     generateTask: async () => {
@@ -157,4 +157,43 @@ test('workflow rejects practice skills unrelated to verified claims', async () =
   } as any);
   await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
   assert.equal(calls, 3);
+});
+
+
+test('workflow rejects reviewer topics that do not occur in source question evidence', async () => {
+  let calls = 0;
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      calls += 1;
+      if (calls === 1) return {
+        json: { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
+        text: '', provider: 'p1', model: 'm1', latencyMs: 1, quota: {}
+      };
+      return {
+        json: { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'geometry', evidence: '42%', priority: 'high' }], rejectedClaims: [], limitations: [] },
+        text: '', provider: 'p2', model: 'm2', latencyMs: 1, quota: {}
+      };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 2);
+});
+
+test('workflow rejects numeric evidence that is not present in the source aggregates', async () => {
+  let calls = 0;
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      calls += 1;
+      if (calls === 1) return {
+        json: { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
+        text: '', provider: 'p1', model: 'm1', latencyMs: 1, quota: {}
+      };
+      return {
+        json: { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '99% accuracy', priority: 'high' }], rejectedClaims: [], limitations: [] },
+        text: '', provider: 'p2', model: 'm2', latencyMs: 1, quota: {}
+      };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 2);
 });
