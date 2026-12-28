@@ -65,7 +65,7 @@ test('the provider tab directs operators to central AI task routing', () => {
   ]) {
     assert.ok(module.includes(phrase), 'missing central routing notice: ' + phrase);
   }
-  assert.doesNotMatch(module, /providers\\/credentials/);
+  assert.equal(module.includes('providers/credentials'), false);
   assert.doesNotMatch(module, /مدیریت APIها/);
 });
 
