@@ -146,7 +146,25 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 4z. Roll back the newest circuit-breaker migration first.
+    // 4z. Roll back task-spend budgets first; circuit breakers are the
+    // preceding migration and must remain intact until the next rollback.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const spendBudgetArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name IN (
+           'ai_provider_price_cards', 'ai_task_spend_budgets',
+           'ai_task_spend_daily', 'ai_task_spend_reservations')
+       UNION ALL
+       SELECT indexname AS name FROM pg_indexes
+         WHERE schemaname = 'public' AND indexname = 'ai_task_spend_reservations_expiry_idx'`
+    );
+    assert.deepEqual(
+      spendBudgetArtifacts.map((row: any) => row.name),
+      [],
+      'task-spend-budget rollback removes its four tables and expiry index'
+    );
+
+    // The circuit-breaker migration is now the latest migration.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const circuitBreakerArtifacts = await dataSource.query(
       `SELECT table_name AS name FROM information_schema.tables
