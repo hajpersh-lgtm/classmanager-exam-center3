@@ -118,13 +118,13 @@ function normalizeTopicTokens(value: unknown): string[] {
     .normalize('NFKC')
     .replace(/[يى]/g, 'ی')
     .replace(/ك/g, 'ک')
-    .replace(/[\\u200c\\u200e\\u200f]/g, ' ')
+    .replace(/[\u200c\u200e\u200f]/g, ' ')
     .toLocaleLowerCase();
   const ignored = new Set([
     'و', 'در', 'از', 'به', 'با', 'برای', 'the', 'and', 'of', 'to', 'in',
     'understanding', 'practice', 'basic', 'basics', 'مهارت', 'تمرین', 'مفهوم'
   ]);
-  return Array.from(new Set(normalized.match(/[\\p{L}\\p{N}]+/gu) || []))
+  return Array.from(new Set(normalized.match(/[\p{L}\p{N}]+/gu) || []))
     .filter((token) => token.length >= 2 && !ignored.has(token));
 }
 
@@ -144,7 +144,7 @@ function numericTokens(value: unknown): string[] {
   const normalized = String(value || '')
     .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
     .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
-  return (normalized.match(/\\d+(?:[.,]\\d+)?/g) || [])
+  return (normalized.match(/\d+(?:[.,]\d+)?/g) || [])
     .map((item) => String(Number(item.replace(',', '.'))))
     .filter((item) => item !== 'NaN');
 }
