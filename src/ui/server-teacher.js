@@ -42,7 +42,8 @@
       items: [
         ['assignments', 'تخصیص‌ها', 'assignment'],
         ['grading', 'نتایج و تصحیح', 'reports'],
-        ['analytics', 'تحلیل آزمون', 'chart']
+        ['analytics', 'تحلیل آزمون', 'chart'],
+        ['ai-assistant', 'دستیار هوشمند', 'sparkles']
       ]
     },
     {
@@ -524,6 +525,7 @@
     if (view === 'assignments') return renderAssignments(body);
     if (view === 'grading') return renderGrading(body);
     if (view === 'analytics') return CM.analyticsPage.render(body);
+    if (view === 'ai-assistant') return CM.teacherAiAssistant.render(body);
     if (view === 'games') return CM.gameBank.render(body);
     if (view === 'game-assignments') return CM.gameAssignments.render(body);
     if (view === 'game-reports') return CM.gameAssignments.renderReports(body);
