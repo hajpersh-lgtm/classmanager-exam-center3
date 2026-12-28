@@ -3337,3 +3337,48 @@ input.runner-answer { min-height: 48px; }
   .ai-admin-page .card { border-radius:16px; padding:15px; }
   .ai-admin-page .grid-2 { grid-template-columns:minmax(0,1fr); }
 }
+
+
+/* Provider connection cards and form hierarchy */
+.ai-provider-intro { display:flex; justify-content:space-between; align-items:center; gap:14px; padding:4px 2px; }
+.ai-provider-intro h2 { margin:2px 0 5px; font-size:1.15rem; font-weight:900; color:var(--ai-ink); }
+.ai-provider-intro p { margin:0; max-width:680px; }
+.ai-provider-form-card { border-top:3px solid transparent !important; border-image:linear-gradient(90deg,#7650c8,#e879ad) 1 !important; }
+.ai-provider-form-card .card-head { align-items:flex-start; }
+.ai-provider-form-card .card-head p { margin:4px 0 0; font-weight:400; }
+.ai-section-icon {
+  display:grid; place-items:center; width:42px; height:42px; flex:0 0 42px;
+  border-radius:14px; color:#7650c8; background:#f1ebfc; font-size:1.6rem; font-weight:500;
+}
+.ai-form-footer { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-top:17px; padding-top:15px; border-top:1px solid var(--ai-border); }
+.ai-credentials-section { display:grid; gap:12px; }
+.ai-section-heading h3 { margin:0 0 4px; font-size:1.05rem; font-weight:900; color:var(--ai-ink); }
+.ai-section-heading p { margin:0; }
+.ai-credential-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.ai-credential-card {
+  min-width:0; display:flex; flex-direction:column; justify-content:space-between; gap:16px;
+  padding:17px; border:1px solid var(--ai-border); border-radius:17px;
+  background:linear-gradient(145deg,#fff,#fcfaff);
+  box-shadow:0 5px 18px rgba(55,35,89,.035);
+}
+.ai-credential-main { display:flex; align-items:flex-start; gap:12px; min-width:0; }
+.ai-credential-avatar {
+  display:grid; place-items:center; flex:0 0 44px; width:44px; height:44px;
+  border-radius:14px; background:linear-gradient(145deg,#7650c8,#bd70c4);
+  color:#fff; font-size:.78rem; font-weight:900; direction:ltr;
+}
+.ai-credential-info { display:grid; gap:6px; min-width:0; }
+.ai-credential-title { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.ai-credential-title strong { font-size:.98rem; color:var(--ai-ink); }
+.ai-credential-side { display:flex; flex-direction:column; align-items:flex-start; gap:12px; }
+.ai-credential-actions { display:flex; flex-wrap:wrap; gap:7px; }
+.ai-credential-actions .btn { border-radius:10px; }
+@media(max-width:850px) { .ai-credential-list { grid-template-columns:minmax(0,1fr); } }
+@media(max-width:600px) {
+  .ai-provider-intro { align-items:flex-start; flex-direction:column; }
+  .ai-form-footer { align-items:stretch; flex-direction:column; }
+  .ai-form-footer .btn { width:100%; justify-content:center; }
+  .ai-credential-card { padding:14px; }
+  .ai-credential-actions { width:100%; }
+  .ai-credential-actions .btn { flex:1 1 auto; }
+}
