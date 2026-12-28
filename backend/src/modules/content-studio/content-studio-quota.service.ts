@@ -27,6 +27,8 @@ export interface UsageFinishInput {
   currency?: string;
   latencyMs?: number;
   errorCode?: string | null;
+  provider?: string | null;
+  model?: string | null;
 }
 
 export interface QuotaSummary {
@@ -63,11 +65,10 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 }
 
 /**
- * Separate quota and usage ledger for the Content Studio.
- *
- * It deliberately reads and writes only the `ai_content_*` tables: the teacher
- * AI quota (`ai_usage_counters`, `ai_teacher_limits`) is never touched, so the
- * studio can never starve or be starved by the existing teacher tool.
+ * Product-level request/question/concurrency limits and usage ledger for the
+ * Content Studio. Provider selection, per-teacher AI quota, task spend budgets,
+ * routing and circuit breaking are enforced by the shared AI Gateway; this
+ * ledger remains responsible only for Content Studio's own product limits.
  */
 @Injectable()
 export class ContentStudioQuotaService {
@@ -412,7 +413,9 @@ export class ContentStudioQuotaService {
         input.estimatedCost ?? null,
         cleanText(input.currency, 10),
         Math.max(0, Math.round(input.latencyMs ?? 0)),
-        input.errorCode ?? null
+        input.errorCode ?? null,
+        input.provider ?? null,
+        input.model ?? null
       ]
     );
   }
