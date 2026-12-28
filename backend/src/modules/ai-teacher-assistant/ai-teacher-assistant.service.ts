@@ -9,12 +9,12 @@ import { WorkspaceAccess } from '../workspaces/access.service';
 export function sanitizeTeacherAssistantText(value: unknown): string {
   return String(value == null ? '' : value)
     .replace(/<[^>]*>/g, ' ')
-    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}/gi, '[حذف‌شده]')
-    .replace(/https?:\\/\\/\\S+/gi, '[حذف‌شده]')
-    .replace(/(?:\\+?98|0)?9[0-9۰-۹]{9}/g, '[حذف‌شده]')
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[حذف‌شده]')
+    .replace(/https?:\/\/\S+/gi, '[حذف‌شده]')
+    .replace(/(?:\+?98|0)?9[0-9۰-۹]{9}/g, '[حذف‌شده]')
     .replace(/[0-9۰-۹٠-٩]{10}/g, '[حذف‌شده]')
-    .replace(/[\\u0000-\\u001f\\u007f]/g, ' ')
-    .replace(/\\s+/g, ' ')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 4000);
 }
@@ -43,7 +43,7 @@ export class AiTeacherAssistantService {
         'Do not request or reveal student names, national codes, phone numbers, account identifiers or other direct personal data.',
         'Do not claim to have changed grades, exams, student records or settings. You can only advise.'
       ].join(' '),
-      prompt: 'درخواست معلم:\\n' + prompt,
+      prompt: 'درخواست معلم:\n' + prompt,
       maxTokens: 1600,
       dataMinimized: true
     });
