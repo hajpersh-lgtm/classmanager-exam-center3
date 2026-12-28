@@ -54,6 +54,36 @@ test('routing policy normalization enforces safe bounds and keeps manager order'
 });
 
 
+test('preflight route resolution defers circuit-breaker probe acquisition', async () => {
+  const mock: any = { id: 'mock', requiresApiKey: false };
+  const registry = new AiProviderRegistry([mock]);
+  let breakerCalls = 0;
+  const breaker = {
+    filterAvailable: async (_taskKey: string, candidates: any[]) => {
+      breakerCalls += 1;
+      return candidates;
+    }
+  };
+  const router = new AiTaskRouterService(
+    { query: async () => [] } as any,
+    registry,
+    { active: async () => null } as any,
+    { record: async () => undefined } as any,
+    breaker as any
+  );
+  const legacy: any = {
+    provider: 'mock',
+    model: 'mock-model',
+    apiKey: '',
+    timeoutMs: 20_000,
+    providerSettings: {}
+  };
+  const route = await router.resolve('teacher.assistant', legacy, { deferCircuitBreaker: true });
+  assert.equal(route?.circuitBreakerDeferred, true);
+  assert.deepEqual(route?.candidates.map((candidate) => candidate.provider.id), ['mock']);
+  assert.equal(breakerCalls, 0, 'preflight must not acquire a half-open lease');
+});
+
 test('legacy task routing still requires server opt-in for paid or unknown-cost providers', async () => {
   const openai: any = { id: 'openai', requiresApiKey: true };
   const registry = new AiProviderRegistry([openai]);
