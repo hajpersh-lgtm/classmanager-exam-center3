@@ -823,8 +823,10 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       try {
         const result = await this.suggestAiGrading(principal, item.attempt_id);
         const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
+        const complete = suggestions.length === Number(result.expectedCount || 0);
         const status = !suggestions.length ? 'skipped' :
-          suggestions.some((entry: any) => entry.confidence !== 'high') ? 'needs_teacher_review' : 'ready_for_review';
+          !complete || suggestions.some((entry: any) => entry.confidence !== 'high')
+            ? 'needs_teacher_review' : 'ready_for_review';
         await this.dataSource.query(
           `UPDATE ai_exam_grading_batch_items
               SET status = $2, suggestions = $3::jsonb, provider = $4, model = $5,
@@ -985,6 +987,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     return {
       taskKey: 'exam.grading',
       suggestions,
+      expectedCount: questions.length,
       requiresTeacherApproval: true,
       provider: generated.provider,
       model: generated.model,
