@@ -648,12 +648,19 @@ export class AttemptsService {
 
     const questions = reviewRows.map(({ row, index }: any) => {
       const question = findSnapshotQuestion(snapshot, row.questionId);
+      const referenceAnswer = String(correctAnswerText(question as any) || '').trim();
+      const hasReferenceAnswer = referenceAnswer.length > 0 && referenceAnswer !== '—';
       return {
         questionId: String(row.questionId),
         order: index + 1,
         question: String(row.text || question?.text || '').slice(0, 1200),
         answer: String(studentAnswerText(question as any, row.answer) || '').slice(0, 1200),
-        referenceAnswer: String(correctAnswerText(question as any) || '').slice(0, 1200),
+        referenceAnswer: hasReferenceAnswer ? referenceAnswer.slice(0, 1200) : null,
+        evaluationMode: hasReferenceAnswer ? 'answer_key' : 'curriculum_knowledge',
+        subject: String(question?.subject || '').slice(0, 120),
+        difficulty: String(question?.difficulty || '').slice(0, 40),
+        topicTags: Array.isArray(question?.tags) ? question.tags.slice(0, 8).map((tag: any) => String(tag).slice(0, 80)) : [],
+        textbookContext: String(question?.explanation || '').slice(0, 800),
         maxScore: Number(row.points) || 0,
         currentAutomaticSuggestion: Number(row.suggestedScore ?? row.earned ?? 0),
         reviewReason: String(row.reviewReason || '').slice(0, 240)
@@ -662,9 +669,12 @@ export class AttemptsService {
 
     const prompt = [
       'وظیفه: پیشنهاد تصحیح آموزشی برای پاسخ‌های نیازمند بازبینی معلم.',
-      'فقط بر اساس صورت سؤال، پاسخ دانش‌آموز، پاسخ مرجع و بارم تصمیم بگیر.',
-      'برای هر مورد یک نمره پیشنهادی بین صفر و maxScore با گام‌های ۰٫۲۵ بده.',
-      'اگر پاسخ مرجع ناقص یا سؤال مبهم است، confidence را low قرار بده و دلیل را توضیح بده.',
+      'قاعدهٔ مرجع: اگر referenceAnswer موجود است، پاسخ دانش‌آموز را در درجهٔ اول فقط با پاسخ‌نامهٔ همان نسخهٔ منتشرشده مقایسه کن؛ پاسخ هم‌معنی و درست را بپذیر و برای اجزای درستِ پاسخ ناقص نمرهٔ جزئی بده.',
+      'اگر referenceAnswer تهی است، از دانش علمی معتبر خود و دانش کتاب درسی متناسب با subject و topicTags استفاده کن؛ پاسخ درستِ جایگزین را صرفاً به دلیل تفاوت با پاسخ‌نامه رد نکن.',
+      'در حالت بدون پاسخ‌نامه، اگر پایه یا متن کتاب در داده‌ها موجود نیست، ادعا نکن که کتاب مشخصی را بررسی کرده‌ای و نقل‌قول یا منبع ساختگی نساز. مبنای علمی ارزیابی را کوتاه توضیح بده.',
+      'در هر دو حالت فقط به محتوای سؤال و دانش مرتبط با درس تکیه کن؛ اطلاعات نامرتبط یا حدس را وارد نکن. اگر سؤال ناکافی، مبهم یا خارج از دانش قابل اتکاست، confidence را low قرار بده و بررسی معلم را توصیه کن.',
+      'برای هر مورد یک نمره پیشنهادی بین صفر و maxScore با گام‌های ۰٫۲۵ بده؛ پاسخ ناقص باید متناسب با بخش‌های درست نمره بگیرد.',
+      'در rationale مشخص کن ارزیابی بر اساس پاسخ‌نامه بوده یا دانش علمی/کتاب درسی و چرا این نمره داده شده است.',
       'نمره قطعی صادر نکن؛ این‌ها صرفاً پیشنهاد برای معلم هستند.',
       'خروجی فقط JSON با شکل {"suggestions":[{"questionId":"...","suggestedScore":0,"maxScore":1,"confidence":"low|medium|high","rationale":"...","feedback":"..."}]} باشد.',
       'داده‌ها:',
