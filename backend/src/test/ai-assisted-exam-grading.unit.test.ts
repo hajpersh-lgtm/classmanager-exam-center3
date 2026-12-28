@@ -130,7 +130,7 @@ async function runBatchWorkerSuggestion(result: any) {
   const dataSource = {
     query: async (sql: string, params: any[] = []) => {
       if (sql.includes('WITH candidate AS')) {
-        return [{ id: 9, batch_id: '66666666-6666-6666-6666-666666666666', attempt_id: '33333333-3333-3333-3333-333333333333' }];
+        return [{ id: 9, batch_id: '66666666-6666-6666-6666-666666666666', attempt_id: '33333333-3333-3333-3333-333333333333', attempts: 7 }];
       }
       if (sql.includes('SELECT requested_by, workspace_id')) {
         return [{ requested_by: '11111111-1111-1111-1111-111111111111', workspace_id: '44444444-4444-4444-4444-444444444444' }];
@@ -146,7 +146,7 @@ async function runBatchWorkerSuggestion(result: any) {
   (service as any).suggestAiGrading = async () => result;
   await (service as any).processAiGradingBatchQueue();
   const itemWrite = writes.find((entry) => entry.sql.includes('UPDATE ai_exam_grading_batch_items') && entry.sql.includes('suggestions ='));
-  return itemWrite?.params?.[1];
+  return { status: itemWrite?.params?.[1], sql: itemWrite?.sql, params: itemWrite?.params };
 }
 
 test('batch worker marks complete high-confidence suggestions ready for teacher approval', async () => {
@@ -158,7 +158,7 @@ test('batch worker marks complete high-confidence suggestions ready for teacher 
     ],
     provider: 'mock', model: 'mock', latencyMs: 1
   });
-  assert.equal(status, 'ready_for_review');
+  assert.equal(status.status, 'ready_for_review');
 });
 
 test('batch worker routes incomplete or uncertain suggestions to separate teacher review', async () => {
@@ -166,10 +166,20 @@ test('batch worker routes incomplete or uncertain suggestions to separate teache
     expectedCount: 2,
     suggestions: [{ questionId: 'q1', suggestedScore: 1, confidence: 'high' }]
   });
-  assert.equal(incomplete, 'needs_teacher_review');
+  assert.equal(incomplete.status, 'needs_teacher_review');
   const uncertain = await runBatchWorkerSuggestion({
     expectedCount: 1,
     suggestions: [{ questionId: 'q1', suggestedScore: 0.5, confidence: 'medium' }]
   });
-  assert.equal(uncertain, 'needs_teacher_review');
+  assert.equal(uncertain.status, 'needs_teacher_review');
+});
+
+
+test('batch worker fences result writes to the current lease generation', async () => {
+  const result = await runBatchWorkerSuggestion({
+    expectedCount: 1,
+    suggestions: [{ questionId: 'q1', suggestedScore: 1, confidence: 'high' }]
+  });
+  assert.match(result.sql, /attempts = \$7 AND lease_until > now\(\)/);
+  assert.equal(result.params[6], 7, 'the result write must carry the generation returned by the claim');
 });
