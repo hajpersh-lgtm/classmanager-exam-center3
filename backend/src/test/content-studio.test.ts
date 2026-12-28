@@ -141,7 +141,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     // test requests; breaker thresholds and cooldowns have dedicated coverage.
     if (method === 'POST' && (
       path === '/admin/content-studio/generate' ||
-      /^\\/admin\\/content-studio\\/requests\\/[^/]+\\/continue$/.test(path)
+      (path.startsWith('/admin/content-studio/requests/') && path.endsWith('/continue'))
     )) {
       await ctx.dataSource.query(
         'DELETE FROM ai_provider_circuit_breakers WHERE task_key = $1',
