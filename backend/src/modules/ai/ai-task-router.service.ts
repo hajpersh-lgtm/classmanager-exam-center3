@@ -39,6 +39,8 @@ export interface AiTaskRouteResolution {
   allowFallback: boolean;
   maxAttempts: number;
   candidates: AiRoutedProvider[];
+  /** Circuit-breaker probe acquisition is deferred until the provider is dispatched. */
+  circuitBreakerDeferred?: boolean;
 }
 
 const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
@@ -193,7 +195,11 @@ export class AiTaskRouterService {
     return { taskKey, policy };
   }
 
-  async resolve(taskKeyValue: string | undefined, legacyConfig: AiConfig): Promise<AiTaskRouteResolution | null> {
+  async resolve(
+    taskKeyValue: string | undefined,
+    legacyConfig: AiConfig,
+    options: { deferCircuitBreaker?: boolean } = {}
+  ): Promise<AiTaskRouteResolution | null> {
     const taskKey = clean(taskKeyValue, 80).toLowerCase();
     const definition = getAiTaskDefinition(taskKey);
     if (!definition) return null;
@@ -217,7 +223,8 @@ export class AiTaskRouterService {
         requiresJson: definition.requiresJson,
         allowFallback: false,
         maxAttempts: 1,
-        candidates
+        candidates,
+        ...(options.deferCircuitBreaker ? { circuitBreakerDeferred: true } : {})
       };
     }
 
@@ -236,7 +243,7 @@ export class AiTaskRouterService {
     if (policy.mode === 'automatic') {
       candidates = await this.rankAutomatically(taskKey, candidates, targets);
     }
-    if (this.circuitBreaker) {
+    if (this.circuitBreaker && !options.deferCircuitBreaker) {
       candidates = await this.circuitBreaker.filterAvailable(taskKey, candidates);
     }
     const limit = policy.allowFallback ? policy.maxAttempts : 1;
@@ -246,7 +253,8 @@ export class AiTaskRouterService {
       requiresJson: definition.requiresJson,
       allowFallback: policy.allowFallback,
       maxAttempts: Math.min(limit, candidates.length),
-      candidates: candidates.slice(0, limit)
+      candidates: candidates.slice(0, limit),
+      ...(options.deferCircuitBreaker ? { circuitBreakerDeferred: true } : {})
     };
   }
 
