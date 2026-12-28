@@ -736,8 +736,11 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     const batchAttempts = items.length
       ? await this.attempts.find({ where: { id: In(items.map((item: any) => item.attempt_id)) } })
       : [];
-    const submissionViews = await this.submissionViews(batchAttempts);
-    const submissionById = new Map(submissionViews.map((view: any) => [view.attemptId, view]));
+    const batchStudents = batchAttempts.length
+      ? await this.students.find({ where: { id: In(Array.from(new Set(batchAttempts.map((attempt) => attempt.studentId)))) } })
+      : [];
+    const attemptById = new Map(batchAttempts.map((attempt) => [attempt.id, attempt]));
+    const studentById = new Map(batchStudents.map((student) => [student.id, student]));
     return {
       batchId: batch.id,
       examId: batch.exam_id,
@@ -751,8 +754,8 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       requiresTeacherApproval: true,
       items: items.map((item: any) => ({
         attemptId: item.attempt_id,
-        studentName: (submissionById.get(item.attempt_id) as any)?.studentName || '',
-        studentCode: (submissionById.get(item.attempt_id) as any)?.studentCode || '',
+        studentName: studentById.get(attemptById.get(item.attempt_id)?.studentId)?.fullName || '',
+        studentCode: studentById.get(attemptById.get(item.attempt_id)?.studentId)?.code || '',
         status: item.status,
         suggestions: item.suggestions || [],
         provider: item.provider || null,
