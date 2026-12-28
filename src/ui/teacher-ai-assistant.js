@@ -56,9 +56,13 @@
             D.notice('این پاسخ راهنمایی پیشنهادی است؛ تصمیم نهایی با معلم است و هیچ نمره، آزمون یا سابقه‌ای تغییر نکرده است.', 'info'),
             D.button('کپی پاسخ', { variant: 'secondary', small: true, icon: 'copy', onclick: () => {
               const text = String(response.answer || '');
-              if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
-                root.navigator.clipboard.writeText(text).catch(() => {});
+              if (!root.navigator || !root.navigator.clipboard || !root.navigator.clipboard.writeText) {
+                D.toast('مرورگر امکان کپی خودکار را فراهم نکرد؛ پاسخ را دستی انتخاب کنید.', 'warn');
+                return;
               }
+              root.navigator.clipboard.writeText(text)
+                .then(() => D.toast('پاسخ کپی شد.', 'success'))
+                .catch(() => D.toast('کپی پاسخ انجام نشد؛ پاسخ را دستی انتخاب کنید.', 'warn'));
             } })
           ]);
         } catch (error) {
