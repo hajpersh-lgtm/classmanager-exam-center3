@@ -23,7 +23,6 @@ export type AiWorkflowResult = {
 type StageDefinition = {
   id: string;
   taskKey: string;
-  purpose: string;
   maxTokens: number;
   buildPrompt: (input: Record<string, unknown>, previous: Record<string, unknown>[]) => string;
 };
@@ -43,13 +42,84 @@ function safeObject(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+function boundedArray(value: unknown, max: number, label: string): unknown[] {
+  if (!Array.isArray(value) || value.length > max) throw errors.validation('ساختار ' + label + ' معتبر نیست.');
+  return value;
+}
+
+function boundedString(value: unknown, max: number, label: string): string {
+  if (typeof value !== 'string' || !value.trim() || value.length > max) {
+    throw errors.validation('فیلد ' + label + ' در خروجی مرحله معتبر نیست.');
+  }
+  return value.trim();
+}
+
+function validateStageContract(stageId: string, output: Record<string, unknown>): Record<string, unknown> {
+  if (stageId === 'extract_evidence') {
+    boundedString(output.summary, 800, 'summary');
+    for (const [key, rows] of [['strengths', output.strengths], ['learningGaps', output.learningGaps]] as const) {
+      for (const row of boundedArray(rows, 6, key)) {
+        const item = safeObject(row, key);
+        boundedString(item.topic, 160, key + '.topic');
+        boundedString(item.evidence, 300, key + '.evidence');
+        if (key === 'learningGaps' && !['high', 'medium', 'low'].includes(String(item.priority))) {
+          throw errors.validation('اولویت شکاف یادگیری معتبر نیست.');
+        }
+      }
+    }
+    boundedArray(output.evidenceLimitations, 5, 'evidenceLimitations')
+      .forEach((item) => boundedString(item, 240, 'evidenceLimitations'));
+  } else if (stageId === 'independent_review') {
+    if (typeof output.accepted !== 'boolean') throw errors.validation('نتیجه بازبینی مستقل باید boolean باشد.');
+    for (const [key, rows] of [['verifiedStrengths', output.verifiedStrengths], ['verifiedGaps', output.verifiedGaps]] as const) {
+      for (const row of boundedArray(rows, 6, key)) {
+        const item = safeObject(row, key);
+        boundedString(item.topic, 160, key + '.topic');
+        boundedString(item.evidence, 300, key + '.evidence');
+        if (key === 'verifiedGaps' && !['high', 'medium', 'low'].includes(String(item.priority))) {
+          throw errors.validation('اولویت شکاف تأییدشده معتبر نیست.');
+        }
+      }
+    }
+    for (const key of ['rejectedClaims', 'limitations']) {
+      boundedArray(output[key], 5, key).forEach((item) => boundedString(item, 240, key));
+    }
+  } else if (stageId === 'teaching_synthesis') {
+    boundedString(output.summary, 800, 'summary');
+    const lesson = safeObject(output.nextLesson, 'nextLesson');
+    boundedString(lesson.topic, 180, 'nextLesson.topic');
+    boundedString(lesson.objective, 400, 'nextLesson.objective');
+    boundedArray(lesson.prerequisites, 5, 'nextLesson.prerequisites')
+      .forEach((item) => boundedString(item, 160, 'nextLesson.prerequisites'));
+    for (const row of boundedArray(output.practiceRecommendations, 6, 'practiceRecommendations')) {
+      const item = safeObject(row, 'practiceRecommendation');
+      boundedString(item.skill, 160, 'practice.skill');
+      boundedString(item.exerciseType, 160, 'practice.exerciseType');
+      boundedString(item.rationale, 300, 'practice.rationale');
+      if (!['easy', 'medium', 'hard'].includes(String(item.difficulty)) ||
+          !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1 || Number(item.quantity) > 20) {
+        throw errors.validation('ساختار پیشنهاد تمرین معتبر نیست.');
+      }
+    }
+    for (const row of boundedArray(output.remedialPath, 6, 'remedialPath')) {
+      const item = safeObject(row, 'remedialPath');
+      boundedString(item.step, 160, 'remedial.step');
+      boundedString(item.activity, 300, 'remedial.activity');
+      boundedString(item.successCriterion, 240, 'remedial.successCriterion');
+    }
+    boundedArray(output.limitations, 5, 'limitations')
+      .forEach((item) => boundedString(item, 240, 'limitations'));
+  }
+  return output;
+}
+
 function parseStageOutput(generated: AiGenerateResult, stageId: string): Record<string, unknown> {
   let output = generated.json;
   if (output == null) {
     try { output = JSON.parse(generated.text); }
     catch { throw errors.validation('خروجی مرحله ' + stageId + ' JSON معتبر نیست.'); }
   }
-  return safeObject(output, 'خروجی مرحله ' + stageId);
+  return validateStageContract(stageId, safeObject(output, 'خروجی مرحله ' + stageId));
 }
 
 /**
@@ -75,7 +145,6 @@ export class AiWorkflowService {
       {
         id: 'extract_evidence',
         taskKey: 'learning.analysis.extract',
-        purpose: 'Extract a concise, evidence-grounded learning analysis from the aggregated class evidence.',
         maxTokens: 2200,
         buildPrompt: (data) => [
           'Return JSON only. Analyze only the supplied aggregated class evidence.',
@@ -87,7 +156,6 @@ export class AiWorkflowService {
       {
         id: 'independent_review',
         taskKey: 'learning.analysis.review',
-        purpose: 'Independently verify evidence and flag unsupported claims or contradictions.',
         maxTokens: 1800,
         buildPrompt: (data, previous) => [
           'Act as an independent quality reviewer. Do not merely agree with the prior analysis.',
@@ -100,7 +168,6 @@ export class AiWorkflowService {
       {
         id: 'teaching_synthesis',
         taskKey: 'teaching.recommendation.synthesis',
-        purpose: 'Create teacher-reviewable next-lesson, prerequisites, practice and remedial recommendations from reviewed evidence.',
         maxTokens: 2200,
         buildPrompt: (data, previous) => [
           'Create conservative class-level teaching recommendations. Use only claims accepted by the independent review.',
@@ -128,6 +195,9 @@ export class AiWorkflowService {
       });
       const output = parseStageOutput(generated, stage.id);
       outputs.push(output);
+      if (stage.id === 'independent_review' && output.accepted !== true) {
+        throw errors.conflict('بازبینی مستقل تحلیل اولیه را تأیید نکرد؛ برای جلوگیری از پیشنهاد آموزشی بدون پشتوانه، گردش‌کار متوقف شد.');
+      }
       results.push({
         stage: stage.id,
         taskKey: stage.taskKey,
