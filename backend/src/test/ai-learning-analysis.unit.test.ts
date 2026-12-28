@@ -87,7 +87,7 @@ function makeAnalysisService(recordRows: any[]) {
   const access = { requireManager: async () => undefined };
   const workflow = {
     runLearningClassAnalysis: async (_principal: any, input: any) => {
-      gatewayCalls += 3;
+      gatewayCalls += 6;
       sentPrompt = JSON.stringify(input);
       minimized = true;
       return {
@@ -99,15 +99,21 @@ function makeAnalysisService(recordRows: any[]) {
           { stage: 'independent_review', taskKey: 'learning.analysis.review', provider: 'review-provider', model: 'review-model', latencyMs: 14, output: {
             accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'معادله', evidence: 'دقت ۳۳ درصد.', priority: 'high' }], rejectedClaims: [], limitations: []
           } },
-          { stage: 'teaching_synthesis', taskKey: 'teaching.recommendation.synthesis', provider: 'synthesis-provider', model: 'synthesis-model', latencyMs: 16, output: {
-            summary: 'مرور معادله لازم است.',
-            nextLesson: { topic: 'معادله یک‌مرحله‌ای', objective: 'حل معادله ساده', prerequisites: ['عملیات معکوس'] },
-            practiceRecommendations: [{ skill: 'معادله', exerciseType: 'تمرین مرحله‌ای', difficulty: 'easy', quantity: 5, rationale: 'تقویت مهارت پایه.' }],
-            remedialPath: [{ step: 'پیش‌نیاز', activity: 'مرور عملیات معکوس', successCriterion: '۴ پاسخ درست از ۵ تمرین.' }],
-            limitations: []
+          { stage: 'next_lesson', taskKey: 'teaching.next_lesson.suggestion', provider: 'lesson-provider', model: 'lesson-model', latencyMs: 16, output: {
+            topic: 'معادله', objective: 'مرور معادله یک‌مرحله‌ای', limitations: []
+          } },
+          { stage: 'prerequisites', taskKey: 'teaching.prerequisite.analysis', provider: 'prerequisite-provider', model: 'prerequisite-model', latencyMs: 18, output: {
+            prerequisites: ['عملیات معکوس'], limitations: []
+          } },
+          { stage: 'practice_recommendations', taskKey: 'teaching.practice.recommendation', provider: 'practice-provider', model: 'practice-model', latencyMs: 20, output: {
+            practiceRecommendations: [{ skill: 'معادله', exerciseType: 'تمرین مرحله‌ای', difficulty: 'easy', quantity: 5, rationale: 'تقویت مهارت پایه.' }], limitations: []
+          } },
+          { stage: 'remedial_path', taskKey: 'teaching.remedial_path.recommendation', provider: 'remedial-provider', model: 'remedial-model', latencyMs: 22, output: {
+            remedialPath: [{ step: 'معادله یک‌مرحله‌ای', activity: 'مرور عملیات معکوس', successCriterion: '۴ پاسخ درست از ۵ تمرین.' }], limitations: []
           } }
         ],
-        result: {}, requiresTeacherApproval: true, applied: false
+        result: { summary: 'مرور معادله لازم است.', limitations: [] },
+        requiresTeacherApproval: true, applied: false
       };
     }
   };
@@ -130,7 +136,7 @@ test('learning analysis sends only aggregated class evidence through the task-sp
   ];
   const harness = makeAnalysisService(records);
   const result = await harness.service.analyzeExam(teacher, '33333333-3333-4333-8333-333333333333');
-  assert.equal(harness.gatewayCalls(), 3);
+  assert.equal(harness.gatewayCalls(), 6);
   assert.equal(harness.minimized(), true);
   assert.ok(!harness.sentPrompt().includes('student-secret'));
   assert.ok(harness.sentPrompt().includes('questionEvidence'));
