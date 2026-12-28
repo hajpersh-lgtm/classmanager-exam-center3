@@ -29,6 +29,7 @@ import { HealthModule } from './modules/health/health.module';
 import { BackupModule } from './modules/backup/backup.module';
 import { ContentStudioModule } from './modules/content-studio/content-studio.module';
 import { AiLearningAnalysisModule } from './modules/ai-learning-analysis/ai-learning-analysis.module';
+import { AiTeacherAssistantModule } from './modules/ai-teacher-assistant/ai-teacher-assistant.module';
 
 @Module({
   imports: [
@@ -75,7 +76,9 @@ import { AiLearningAnalysisModule } from './modules/ai-learning-analysis/ai-lear
     // Super-admin-only Xdars AI Content Studio.
     ContentStudioModule,
     // Teacher-facing, class-level learning analysis via the shared task router.
-    AiLearningAnalysisModule
+    AiLearningAnalysisModule,
+    // Teacher-facing assistant through the shared, task-scoped AI gateway.
+    AiTeacherAssistantModule
   ]
 })
 export class AppModule {}
