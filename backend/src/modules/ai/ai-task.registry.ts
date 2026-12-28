@@ -60,6 +60,78 @@ const DEFINITIONS: AiTaskDefinition[] = [
     requiresHumanApproval: true
   },
   {
+    key: 'learning.analysis.extract',
+    label: 'استخراج شواهد یادگیری',
+    description: 'استخراج ساختاریافته الگوهای یادگیری از شواهد تجمیعی کلاس؛ مرحله اول گردش‌کار.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 2200,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'learning.analysis.review',
+    label: 'بازبینی تحلیل یادگیری',
+    description: 'بازبینی مستقل شواهد و تحلیل مرحله قبل؛ مرحله کنترل کیفیت گردش‌کار.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 1800,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.next_lesson.suggestion',
+    label: 'پیشنهاد موضوع جلسه بعد',
+    description: 'انتخاب موضوع و هدف جلسه بعد فقط بر پایه ادعاهای یادگیری تأییدشده.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 900,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.prerequisite.analysis',
+    label: 'تعیین پیش‌نیازهای آموزشی',
+    description: 'استخراج پیش‌نیازهای موضوع جلسه با قرارداد و مسیریابی مستقل.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 900,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.practice.recommendation',
+    label: 'پیشنهاد تمرین مناسب',
+    description: 'پیشنهاد تمرین کلاسی متناسب با موضوع و شکاف یادگیری تأییدشده.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 1400,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.remedial_path.recommendation',
+    label: 'پیشنهاد مسیر جبرانی',
+    description: 'طراحی گام‌های جبرانی کلاسی بر اساس شکاف‌های یادگیری تأییدشده.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 1400,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
     key: 'teacher.assistant',
     label: 'دستیار معلم',
     description: 'پاسخ‌گویی و کمک عمومی به معلم در چارچوب امکانات Xdars.',
