@@ -224,6 +224,9 @@ jobs:
           path: |
             ${{ runner.temp }}/migration
             ${{ runner.temp }}/migration-metadata.json
+          # The manifest hashes dotfiles too; omitting hidden package files makes
+          # the downloaded archive fail the host runner's exact-tree verification.
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
           overwrite: true
