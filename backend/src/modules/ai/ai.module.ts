@@ -17,6 +17,7 @@ import { AiTaskSpendBudgetService } from './ai-task-spend-budget.service';
 import { AiObservabilityService } from './ai-observability.service';
 import { AiProviderCredentialsService } from './ai-provider-credentials.service';
 import { AiUsageService } from './ai-usage.service';
+import { AiWorkflowService } from './ai-workflow.service';
 import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/registry';
 
 @Module({
@@ -39,8 +40,9 @@ import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/r
     AiObservabilityService,
     AiProviderCredentialsService,
     AiGatewayService,
+    AiWorkflowService,
     { provide: AiProviderRegistry, useFactory: createDefaultProviderRegistry }
   ],
-  exports: [AiGatewayService, AiProviderRegistry]
+  exports: [AiGatewayService, AiProviderRegistry, AiWorkflowService]
 })
 export class AiModule {}
