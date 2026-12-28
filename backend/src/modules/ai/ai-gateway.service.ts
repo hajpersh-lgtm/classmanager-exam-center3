@@ -154,6 +154,7 @@ export class AiGatewayService {
       const available = this.circuitBreaker
         ? await this.circuitBreaker.filterAvailable(taskKey!, route.candidates)
         : route.candidates;
+      if (!available.length) throw aiErrors.unavailable();
       route = {
         ...route,
         candidates: available,
