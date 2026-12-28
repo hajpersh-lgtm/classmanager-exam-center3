@@ -216,10 +216,10 @@ async function makeApprovalHarness(confidence = 'high') {
     if (sql.includes('SELECT * FROM ai_exam_grading_batches')) {
       return [{ id: 'batch-1', workspace_id: 'workspace-1', status: 'completed' }];
     }
-    if (sql.includes("status = 'ready_for_review'")) return [{ id: 9 }];
-    if (sql.includes('SELECT id, attempt_id, suggestions, status')) {
+    if (sql.includes('SELECT id, attempt_id, suggestions')) {
       return [{ id: 9, attempt_id: 'attempt-1', suggestions: [suggestion], status: 'ready_for_review' }];
     }
+    if (sql.includes("status = 'ready_for_review'")) return [{ id: 9 }];
     if (sql.includes("SET status = 'approved'")) writes.push(sql);
     return [];
   };
