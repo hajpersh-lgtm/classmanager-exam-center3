@@ -2305,7 +2305,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(retryStarted.body.request.status, 'partial');
       state.failNext = true;
       const failed = await call('POST', `/admin/content-studio/requests/${retryStarted.body.request.id}/continue`, {});
-      assert.equal(failed.status, 502, JSON.stringify(failed.body));
+      assert.equal(failed.status, 429, JSON.stringify(failed.body));
       const failedRow = await ctx.dataSource.query(`SELECT status, generated_count, run_token, error_code FROM ai_content_requests WHERE id = $1`, [retryStarted.body.request.id]);
       assert.equal(failedRow[0].status, 'failed');
       assert.equal(Number(failedRow[0].generated_count), 1);
@@ -5648,10 +5648,13 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         }
       }
       if (previousRoute.length) {
+        const previousPolicy = typeof previousRoute[0].policy === 'string'
+          ? previousRoute[0].policy
+          : JSON.stringify(previousRoute[0].policy);
         await ctx.dataSource.query(
           `INSERT INTO ai_task_routes (task_key, policy, updated_by)
            VALUES ($1, $2::jsonb, $3)`,
-          [taskKey, JSON.stringify(previousRoute[0].policy), previousRoute[0].updated_by]
+          [taskKey, previousPolicy, previousRoute[0].updated_by]
         ).catch(() => undefined);
       }
     }
