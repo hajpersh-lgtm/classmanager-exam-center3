@@ -96,25 +96,34 @@ export class AiTaskSpendBudgetService {
   async setBudget(actor: string, taskKeyValue: string, body: any, ip = '') {
     const taskKey = String(taskKeyValue || '').trim().toLowerCase();
     if (!getAiTaskDefinition(taskKey)) throw errors.notFound('وظیفه هوش مصنوعی معتبر نیست.');
-    const amount = Number(body?.dailyBudgetUsd);
-    if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) {
-      throw errors.validation('سقف روزانه باید عددی بین صفر تا یک میلیون دلار باشد.');
+    const clear = body?.dailyBudgetUsd === null;
+    const amount = clear ? null : Number(body?.dailyBudgetUsd);
+    if (!clear && (!Number.isFinite(amount) || amount! < 0 || amount! > 1_000_000)) {
+      throw errors.validation('سقف روزانه باید عددی بین صفر تا یک میلیون دلار یا null برای حذف سقف باشد.');
     }
     const reason = reasonOf(body?.reason);
     return this.dataSource.transaction(async (tx) => {
-      const rows = await tx.query(`
-        INSERT INTO ai_task_spend_budgets (task_key, daily_budget_usd, updated_by, reason)
-        VALUES ($1, $2, $3, $4)
-        ON CONFLICT (task_key) DO UPDATE SET daily_budget_usd = EXCLUDED.daily_budget_usd,
-          updated_by = EXCLUDED.updated_by, reason = EXCLUDED.reason, updated_at = now()
-        RETURNING task_key AS "taskKey", daily_budget_usd AS "dailyBudgetUsd"`,
-        [taskKey, amount, actor, reason]
-      );
+      let result: any;
+      if (clear) {
+        await tx.query('DELETE FROM ai_task_spend_budgets WHERE task_key = $1', [taskKey]);
+        result = { taskKey, dailyBudgetUsd: null };
+      } else {
+        const rows = await tx.query(`
+          INSERT INTO ai_task_spend_budgets (task_key, daily_budget_usd, updated_by, reason)
+          VALUES ($1, $2, $3, $4)
+          ON CONFLICT (task_key) DO UPDATE SET daily_budget_usd = EXCLUDED.daily_budget_usd,
+            updated_by = EXCLUDED.updated_by, reason = EXCLUDED.reason, updated_at = now()
+          RETURNING task_key AS "taskKey", daily_budget_usd AS "dailyBudgetUsd"`,
+          [taskKey, amount, actor, reason]
+        );
+        result = rows[0];
+      }
       await this.audit.record({
-        actorUserId: actor, action: 'ai.task_spend_budget.updated', entity: 'ai_task_spend_budget',
-        entityId: taskKey, metadata: { taskKey, dailyBudgetUsd: amount, reason }, ip
+        actorUserId: actor, action: clear ? 'ai.task_spend_budget.cleared' : 'ai.task_spend_budget.updated',
+        entity: 'ai_task_spend_budget', entityId: taskKey,
+        metadata: { taskKey, dailyBudgetUsd: amount, cleared: clear, reason }, ip
       }, tx);
-      return rows[0];
+      return result;
     });
   }
 
@@ -198,7 +207,8 @@ export class AiTaskSpendBudgetService {
       const row = rows[0];
       if (!row || row.state !== 'reserved') return;
       let actual = Number(row.reserved_usd);
-      if (succeeded && usage?.cost !== undefined && (usage.currency || 'USD').toUpperCase() === 'USD') {
+      if (succeeded && usage?.cost !== undefined && Number.isFinite(Number(usage.cost)) &&
+          (usage.currency || 'USD').toUpperCase() === 'USD') {
         actual = Math.max(0, Number(usage.cost));
       } else if (succeeded && Number.isFinite(Number(usage?.promptTokens)) &&
           Number.isFinite(Number(usage?.completionTokens)) &&
