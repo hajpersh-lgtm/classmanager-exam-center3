@@ -32,7 +32,10 @@ test('learning workflow runs extraction, independent review and synthesis throug
   assert.equal(result.requiresTeacherApproval, true);
   assert.equal(result.applied, false);
   assert.ok(calls[1].input.prompt.includes('Original evidence'));
-  assert.ok(calls[2].input.prompt.includes('Independent review'));
+  assert.ok(calls[2].input.prompt.includes('Independently verified claims'));
+  assert.ok(calls[2].input.prompt.includes('fractions'));
+  assert.ok(!calls[2].input.prompt.includes('Original evidence'));
+  assert.ok(!calls[2].input.prompt.includes('Extracted analysis'));
 });
 
 test('workflow rejects oversized input before contacting any provider', async () => {
@@ -82,4 +85,23 @@ test('workflow validates extraction contract before invoking the reviewer', asyn
   } as any);
   await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
   assert.equal(calls, 1);
+});
+
+test('workflow fails closed when reviewer accepts but verifies no claims', async () => {
+  let calls = 0;
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      calls += 1;
+      if (calls === 1) return {
+        json: { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
+        text: '', provider: 'p1', model: 'm1', latencyMs: 1, quota: {}
+      };
+      return {
+        json: { accepted: true, verifiedStrengths: [], verifiedGaps: [], rejectedClaims: [], limitations: [] },
+        text: '', provider: 'p2', model: 'm2', latencyMs: 1, quota: {}
+      };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 2);
 });
