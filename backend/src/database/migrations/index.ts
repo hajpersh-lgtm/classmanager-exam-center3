@@ -52,6 +52,7 @@ import { PerProviderActiveCredentials1700000005000 } from './1700000005000-PerPr
 import { AiTaskRouting1700000005100 } from './1700000005100-AiTaskRouting';
 import { AiProviderCircuitBreakers1700000005200 } from './1700000005200-AiProviderCircuitBreakers';
 import { AiTaskSpendBudgets1700000005300 } from './1700000005300-AiTaskSpendBudgets';
+import { AiExamGradingBatches1700000005400 } from './1700000005400-AiExamGradingBatches';
 
 /**
  * The one migration registry.
@@ -115,5 +116,6 @@ export const MIGRATIONS = [
   PerProviderActiveCredentials1700000005000,
   AiTaskRouting1700000005100,
   AiProviderCircuitBreakers1700000005200,
-  AiTaskSpendBudgets1700000005300
+  AiTaskSpendBudgets1700000005300,
+  AiExamGradingBatches1700000005400
 ];

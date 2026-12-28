@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
 import { Principal } from '../../common/principal';
 import { AiGatewayService } from '../ai/ai-gateway.service';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -48,7 +49,23 @@ const FEEDBACK_MAX_LENGTH = 2000;
 const PROCTORING_TYPES = ['focus_lost', 'clipboard'];
 
 @Injectable()
-export class AttemptsService {
+export class AttemptsService implements OnModuleInit, OnModuleDestroy {
+  private aiBatchWorkerTimer: ReturnType<typeof setInterval> | null = null;
+  private aiBatchWorkerRunning = false;
+  private aiBatchWorkerStopping = false;
+
+  onModuleInit() {
+    this.aiBatchWorkerStopping = false;
+    // PostgreSQL SKIP LOCKED makes this safe across Passenger workers.
+    this.aiBatchWorkerTimer = setInterval(() => { void this.processAiGradingBatchQueue(); }, 5000);
+    this.aiBatchWorkerTimer.unref?.();
+  }
+
+  onModuleDestroy() {
+    this.aiBatchWorkerStopping = true;
+    if (this.aiBatchWorkerTimer) clearInterval(this.aiBatchWorkerTimer);
+    this.aiBatchWorkerTimer = null;
+  }
   constructor(
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
@@ -608,6 +625,283 @@ export class AttemptsService {
   }
 
   /**
+   * Creates a durable batch from the server-owned exam roster. The browser
+   * supplies only examId; attempt ids and student identities are derived here.
+   */
+  async createAiGradingBatch(userId: string, examId: string) {
+    const exam = await this.exams.findOne({ where: { id: examId } });
+    if (!exam) throw errors.notFound('آزمون پیدا نشد.');
+    await this.access.requireManager(userId, exam.workspaceId);
+    if (exam.status !== 'published') throw errors.conflict('تصحیح هوشمند فقط برای آزمون منتشرشده امکان‌پذیر است.');
+
+    const candidates: any[] = await this.dataSource.query(
+      `SELECT attempt.id AS attempt_id, grading.details
+         FROM exam_attempts attempt
+         INNER JOIN grading_records grading ON grading.attempt_id = attempt.id
+        WHERE attempt.exam_id = $1
+          AND attempt.status IN ('submitted', 'expired')
+          AND grading.status <> 'finalized'
+        ORDER BY attempt.submitted_at ASC NULLS LAST, attempt.id ASC`,
+      [exam.id]
+    );
+    const eligible = candidates
+      .filter((entry) => this.hasAiReviewableRows(entry.details))
+      .map((entry) => String(entry.attempt_id));
+
+    const batchId = randomUUID();
+    let selectedId = batchId;
+    try {
+      await this.dataSource.transaction(async (tx) => {
+        await tx.query('SELECT id FROM exams WHERE id = $1 FOR UPDATE', [exam.id]);
+        const active = await tx.query(
+          `SELECT id FROM ai_exam_grading_batches
+            WHERE exam_id = $1 AND status IN ('queued', 'processing')
+            ORDER BY created_at DESC LIMIT 1`,
+          [exam.id]
+        );
+        if (active.length) {
+          selectedId = active[0].id;
+          return;
+        }
+        await tx.query(
+          `INSERT INTO ai_exam_grading_batches
+             (id, workspace_id, exam_id, requested_by, status, total_items)
+           VALUES ($1, $2, $3, $4, $5, $6)`,
+          [batchId, exam.workspaceId, exam.id, userId, eligible.length ? 'queued' : 'completed', eligible.length]
+        );
+        if (eligible.length) {
+          await tx.query(
+            `INSERT INTO ai_exam_grading_batch_items (batch_id, attempt_id)
+             SELECT $1, ids.attempt_id FROM unnest($2::uuid[]) AS ids(attempt_id)`,
+            [batchId, eligible]
+          );
+        }
+      });
+    } catch (error: any) {
+      if (error?.code !== '23505') throw error;
+      const active = await this.dataSource.query(
+        `SELECT id FROM ai_exam_grading_batches
+          WHERE exam_id = $1 AND status IN ('queued', 'processing')
+          ORDER BY created_at DESC LIMIT 1`,
+        [exam.id]
+      );
+      if (!active.length) throw error;
+      selectedId = active[0].id;
+    }
+    if (selectedId === batchId) {
+      await this.audit.record({
+        workspaceId: exam.workspaceId,
+        actorUserId: userId,
+        action: 'grading.ai_batch_created',
+        entity: 'exam',
+        entityId: exam.id,
+        metadata: { batchId: selectedId, eligibleAttempts: eligible.length }
+      });
+    }
+    return this.getAiGradingBatch(userId, selectedId);
+  }
+
+  private hasAiReviewableRows(details: any): boolean {
+    const rows = Array.isArray(details?.questions) ? details.questions : [];
+    return rows.some((row: any) =>
+      ['fill', 'short', 'essay'].includes(String(row?.type || '')) &&
+      (row?.requiresManual === true || row?.needsReview === true) &&
+      String(row?.answer == null ? '' : row.answer).trim().length > 0
+    );
+  }
+
+  async getAiGradingBatch(userId: string, batchId: string) {
+    const rows = await this.dataSource.query('SELECT * FROM ai_exam_grading_batches WHERE id = $1', [batchId]);
+    const batch = rows[0];
+    if (!batch) throw errors.notFound('دستهٔ تصحیح پیدا نشد.');
+    await this.access.requireManager(userId, batch.workspace_id);
+    const items = await this.dataSource.query(
+      `SELECT attempt_id, status, suggestions, provider, model, latency_ms, error_code, attempts, processed_at
+         FROM ai_exam_grading_batch_items WHERE batch_id = $1 ORDER BY id ASC`,
+      [batchId]
+    );
+    return {
+      batchId: batch.id,
+      examId: batch.exam_id,
+      status: batch.status,
+      total: Number(batch.total_items) || 0,
+      processed: Number(batch.processed_items) || 0,
+      reviewRequired: Number(batch.review_required_items) || 0,
+      failed: Number(batch.failed_items) || 0,
+      createdAt: batch.created_at,
+      updatedAt: batch.updated_at,
+      requiresTeacherApproval: true,
+      items: items.map((item: any) => ({
+        attemptId: item.attempt_id,
+        status: item.status,
+        suggestions: item.suggestions || [],
+        provider: item.provider || null,
+        model: item.model || null,
+        latencyMs: item.latency_ms == null ? null : Number(item.latency_ms),
+        errorCode: item.error_code || null,
+        attempts: Number(item.attempts) || 0,
+        processedAt: item.processed_at || null
+      }))
+    };
+  }
+
+  async retryFailedAiGradingBatch(userId: string, batchId: string) {
+    const rows = await this.dataSource.query('SELECT * FROM ai_exam_grading_batches WHERE id = $1', [batchId]);
+    const batch = rows[0];
+    if (!batch) throw errors.notFound('دستهٔ تصحیح پیدا نشد.');
+    await this.access.requireManager(userId, batch.workspace_id);
+    if (batch.status === 'queued' || batch.status === 'processing') {
+      throw errors.conflict('این دسته هنوز در حال پردازش است.');
+    }
+    await this.dataSource.transaction(async (tx) => {
+      // Serialize retries with new batch creation for this exam.
+      await tx.query('SELECT id FROM exams WHERE id = $1 FOR UPDATE', [batch.exam_id]);
+      const active = await tx.query(
+        `SELECT id FROM ai_exam_grading_batches
+          WHERE exam_id = $1 AND id <> $2 AND status IN ('queued', 'processing')
+          LIMIT 1`,
+        [batch.exam_id, batchId]
+      );
+      if (active.length) throw errors.conflict('برای این آزمون یک دستهٔ تصحیح دیگر در حال اجراست.');
+      await tx.query(
+        `UPDATE ai_exam_grading_batch_items
+            SET status = 'queued', error_code = NULL, lease_until = NULL, processed_at = NULL, updated_at = now()
+          WHERE batch_id = $1 AND status = 'failed'`,
+        [batchId]
+      );
+      await tx.query(
+        `UPDATE ai_exam_grading_batches SET status = 'queued', updated_at = now() WHERE id = $1`,
+        [batchId]
+      );
+    });
+    await this.refreshAiGradingBatch(batchId);
+    return this.getAiGradingBatch(userId, batchId);
+  }
+
+  /** One leased attempt per tick; leases recover work after process restarts. */
+  private async processAiGradingBatchQueue(): Promise<void> {
+    if (this.aiBatchWorkerStopping || this.aiBatchWorkerRunning) return;
+    this.aiBatchWorkerRunning = true;
+    let batchId: string | null = null;
+    try {
+      const claimed = await this.dataSource.query(
+        `WITH candidate AS (
+           SELECT id FROM ai_exam_grading_batch_items
+            WHERE status = 'queued' OR (status = 'processing' AND lease_until < now())
+            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE ai_exam_grading_batch_items item
+            SET status = 'processing', attempts = attempts + 1,
+                lease_until = now() + interval '5 minutes', updated_at = now()
+           FROM candidate WHERE item.id = candidate.id
+         RETURNING item.id, item.batch_id, item.attempt_id, item.attempts`
+      );
+      if (!claimed.length) return;
+      const item = claimed[0];
+      batchId = item.batch_id;
+      await this.dataSource.query(
+        `UPDATE ai_exam_grading_batches SET status = 'processing', updated_at = now() WHERE id = $1`,
+        [batchId]
+      );
+      const jobs = await this.dataSource.query(
+        'SELECT requested_by, workspace_id FROM ai_exam_grading_batches WHERE id = $1',
+        [batchId]
+      );
+      if (!jobs.length) {
+        await this.dataSource.query(
+          `UPDATE ai_exam_grading_batch_items
+              SET status = 'failed', error_code = 'BATCH_NOT_FOUND', lease_until = NULL, processed_at = now()
+            WHERE id = $1`,
+          [item.id]
+        );
+        return;
+      }
+      const principal: Principal = {
+        kind: 'user', userId: jobs[0].requested_by,
+        workspaceId: jobs[0].workspace_id, sessionId: 'ai-exam-grading-batch-worker'
+      };
+      const claimAttempt = Math.max(1, Number(item.attempts) || 1);
+      // Renew the lease while a provider call is in flight. The attempts
+      // counter is also a fencing generation: an expired worker cannot commit
+      // after another process has reclaimed this item.
+      const leaseHeartbeat = setInterval(() => {
+        void this.dataSource.query(
+          `UPDATE ai_exam_grading_batch_items
+              SET lease_until = now() + interval '5 minutes', updated_at = now()
+            WHERE id = $1 AND status = 'processing' AND attempts = $2 AND lease_until > now()`,
+          [item.id, claimAttempt]
+        ).catch(() => undefined);
+      }, 60_000);
+      leaseHeartbeat.unref?.();
+      try {
+        const result = await this.suggestAiGrading(principal, item.attempt_id);
+        const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
+        const expectedCount = Number(result.expectedCount || 0);
+        const complete = suggestions.length === expectedCount;
+        const status = expectedCount === 0 ? 'skipped' :
+          !suggestions.length || !complete || suggestions.some((entry: any) => entry.confidence !== 'high')
+            ? 'needs_teacher_review' : 'ready_for_review';
+        await this.dataSource.query(
+          `UPDATE ai_exam_grading_batch_items
+              SET status = $2, suggestions = $3::jsonb, provider = $4, model = $5,
+                  latency_ms = $6, error_code = NULL, lease_until = NULL,
+                  processed_at = now(), updated_at = now()
+            WHERE id = $1 AND status = 'processing' AND attempts = $7 AND lease_until > now()`,
+          [item.id, status, JSON.stringify(suggestions), result.provider || null, result.model || null, result.latencyMs || null, claimAttempt]
+        );
+      } catch (error: any) {
+        const code = String(error?.code || error?.response?.code || 'AI_GRADING_FAILED').slice(0, 100);
+        await this.dataSource.query(
+          `UPDATE ai_exam_grading_batch_items
+              SET status = 'failed', error_code = $2, lease_until = NULL,
+                  processed_at = now(), updated_at = now()
+            WHERE id = $1 AND status = 'processing' AND attempts = $3 AND lease_until > now()`,
+          [item.id, code, claimAttempt]
+        );
+      } finally {
+        clearInterval(leaseHeartbeat);
+      }
+    } catch {
+      // A transient database failure leaves the lease to expire for safe reclaim.
+    } finally {
+      if (batchId) {
+        try { await this.refreshAiGradingBatch(batchId); } catch { /* next tick repairs counters */ }
+      }
+      this.aiBatchWorkerRunning = false;
+      // Drain queued sheets promptly while work exists; the periodic timer is
+      // only the idle poll. A short delay avoids a tight loop on DB failures.
+      if (batchId && !this.aiBatchWorkerStopping) {
+        const nextTick = setTimeout(() => { void this.processAiGradingBatchQueue(); }, 1000);
+        nextTick.unref?.();
+      }
+    }
+  }
+
+  private async refreshAiGradingBatch(batchId: string): Promise<void> {
+    await this.dataSource.query(
+      `WITH counts AS (
+         SELECT COUNT(*)::int AS total,
+                COUNT(*) FILTER (WHERE status IN ('ready_for_review', 'needs_teacher_review', 'skipped', 'failed'))::int AS processed,
+                COUNT(*) FILTER (WHERE status = 'needs_teacher_review')::int AS review_required,
+                COUNT(*) FILTER (WHERE status = 'failed')::int AS failed
+           FROM ai_exam_grading_batch_items WHERE batch_id = $1
+       )
+       UPDATE ai_exam_grading_batches batch
+          SET total_items = counts.total, processed_items = counts.processed,
+              review_required_items = counts.review_required, failed_items = counts.failed,
+              status = CASE
+                WHEN counts.processed = counts.total AND counts.failed > 0 THEN 'completed_with_issues'
+                WHEN counts.processed = counts.total THEN 'completed'
+                WHEN EXISTS (SELECT 1 FROM ai_exam_grading_batch_items WHERE batch_id = $1 AND status = 'processing') THEN 'processing'
+                ELSE 'queued'
+              END,
+              updated_at = now()
+         FROM counts WHERE batch.id = $1`,
+      [batchId]
+    );
+  }
+
+  /**
    * Produces a non-persistent AI marking suggestion for a teacher to review.
    * The deterministic grade remains authoritative; this method never writes
    * marks, feedback, grading status or published results.
@@ -643,7 +937,7 @@ export class AttemptsService {
       );
 
     if (!reviewRows.length) {
-      return { taskKey: 'exam.grading', suggestions: [], message: 'سؤالی برای بازبینی هوشمند وجود ندارد.' };
+      return { taskKey: 'exam.grading', suggestions: [], expectedCount: 0, message: 'سؤالی برای بازبینی هوشمند وجود ندارد.' };
     }
 
     const questions = reviewRows.map(({ row, index }: any) => {
@@ -719,6 +1013,7 @@ export class AttemptsService {
     return {
       taskKey: 'exam.grading',
       suggestions,
+      expectedCount: questions.length,
       requiresTeacherApproval: true,
       provider: generated.provider,
       model: generated.model,

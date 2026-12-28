@@ -15,6 +15,21 @@ function teacherId(principal: Principal): string {
 export class GradingController {
   constructor(private readonly service: AttemptsService) {}
 
+  @Post('exams/:examId/ai-grading-batches')
+  createAiGradingBatch(@CurrentPrincipal() principal: Principal, @Param('examId') examId: string) {
+    return this.service.createAiGradingBatch(teacherId(principal), examId);
+  }
+
+  @Get('ai-grading-batches/:batchId')
+  aiGradingBatch(@CurrentPrincipal() principal: Principal, @Param('batchId') batchId: string) {
+    return this.service.getAiGradingBatch(teacherId(principal), batchId);
+  }
+
+  @Post('ai-grading-batches/:batchId/retry-failed')
+  retryFailedAiGradingBatch(@CurrentPrincipal() principal: Principal, @Param('batchId') batchId: string) {
+    return this.service.retryFailedAiGradingBatch(teacherId(principal), batchId);
+  }
+
   /**
    * `?page`/`?pageSize` opt into the paginated envelope; without them the route
    * answers with the bare array it always did, so no existing caller breaks.
