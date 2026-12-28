@@ -50,8 +50,9 @@ test('learning workflow routes each teaching capability through its own task and
   assert.ok(harness.calls.every((call) => call.input.dataMinimized === true && call.input.json === true));
   assert.equal(result.stages.length, 6);
   assert.deepEqual(result.stages.map((stage) => stage.provider), taskKeys.map((_key, index) => 'provider-' + (index + 1)));
-  assert.equal(result.result.nextLesson.topic, 'fractions');
-  assert.deepEqual(result.result.nextLesson.prerequisites, ['basic fractions concepts']);
+  const nextLesson = result.result.nextLesson as Record<string, unknown>;
+  assert.equal(nextLesson.topic, 'fractions');
+  assert.deepEqual(nextLesson.prerequisites, ['basic fractions concepts']);
   assert.equal((result.result.practiceRecommendations as any[]).length, 1);
   assert.equal((result.result.remedialPath as any[]).length, 1);
   assert.equal(result.requiresTeacherApproval, true);
