@@ -292,7 +292,7 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
    */
   async function undoThroughIntegrityConstraints(): Promise<string[]> {
     const undone: string[] = [];
-    for (let attempt = 0; attempt < 10; attempt += 1) {
+    for (let attempt = 0; attempt < MIGRATION_NAMES.length; attempt += 1) {
       const last = await dataSource.query('SELECT name FROM migrations ORDER BY id DESC LIMIT 1');
       const name = String(last[0]?.name || '');
       if (!name || name === 'CmqSourceDocuments1700000004300') return undone;
@@ -360,6 +360,7 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     // rolled back — the constraints, the registry that builds on them, the
     // answer confirmations that follow it, and every migration registered after
     // those (the exam controls), in registry order.
+    const archivedRowsBeforeRepair = await count('SELECT count(*)::int AS n FROM cmq_orphan_archive');
     const applied = await dataSource.runMigrations({ transaction: 'each' });
     assert.deepEqual(
       applied.map((migration: any) => migration.name),
@@ -403,8 +404,8 @@ test('CMQ grounding tables enforce their relationships, quarantine their orphans
     assert.equal(archive.length, 4, 'every orphan was archived');
     assert.equal(
       await count('SELECT count(*)::int AS n FROM cmq_orphan_archive'),
-      4,
-      'and nothing else was'
+      archivedRowsBeforeRepair + 4,
+      'the repair adds exactly four archive rows and preserves any earlier quarantine history'
     );
     const byRow: Map<string, any> = new Map(archive.map((row: any) => [row.row_id, row]));
 
