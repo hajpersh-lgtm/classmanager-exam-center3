@@ -784,7 +784,7 @@ export class ContentStudioGenerationService {
         principal,
         'cmq.question_generation',
         {
-          feature: 'content_studio.question_generation',
+          feature: 'cmq.question_generation',
           system: prompt.system,
           prompt: prompt.prompt,
           maxTokens: Math.min(8192, 600 + count * 700),
