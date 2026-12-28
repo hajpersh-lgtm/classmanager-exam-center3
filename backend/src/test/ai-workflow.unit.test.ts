@@ -60,8 +60,7 @@ test('learning workflow routes each teaching capability through its own task and
   assert.ok(harness.calls.slice(2).every((call) =>
     !call.input.prompt.includes('Original evidence') &&
     !call.input.prompt.includes('questionEvidence') &&
-    call.input.prompt.includes('Independently verified claims') ||
-    call.input.prompt.includes('Verified claims')
+    /verified claims/i.test(call.input.prompt)
   ));
 });
 
