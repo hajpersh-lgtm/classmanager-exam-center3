@@ -1,4 +1,6 @@
 import { Injectable } from '@nestjs/common';
+import { Principal } from '../../common/principal';
+import { AiGatewayService } from '../ai/ai-gateway.service';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, IsNull, Repository } from 'typeorm';
 import {
@@ -59,7 +61,8 @@ export class AttemptsService {
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
     @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>,
-    @InjectRepository(ExamProctoringEvent) private readonly proctoring: Repository<ExamProctoringEvent>
+    @InjectRepository(ExamProctoringEvent) private readonly proctoring: Repository<ExamProctoringEvent>,
+    private readonly aiGateway: AiGatewayService
   ) {}
 
   // ------------------------------------------------------------- student side
@@ -601,6 +604,125 @@ export class AttemptsService {
           correctAnswer: correctAnswerText(question as any)
         };
       })
+    };
+  }
+
+  /**
+   * Produces a non-persistent AI marking suggestion for a teacher to review.
+   * The deterministic grade remains authoritative; this method never writes
+   * marks, feedback, grading status or published results.
+   */
+  async suggestAiGrading(principal: Principal, attemptId: string) {
+    if (!principal || principal.kind !== 'user' || !principal.userId) {
+      throw errors.forbidden('این بخش فقط برای معلمان در دسترس است.');
+    }
+    const attempt = await this.attempts.findOne({ where: { id: attemptId } });
+    if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
+    await this.access.requireManager(principal.userId, attempt.workspaceId);
+    if (attempt.status === 'in_progress') throw errors.conflict('تا ارسال پاسخ‌برگ، امکان پیشنهاد تصحیح وجود ندارد.');
+
+    const record = await this.grading.findOne({ where: { attemptId } });
+    if (!record) throw errors.conflict('ابتدا تصحیح پایهٔ پاسخ‌برگ باید ایجاد شود.');
+    if (record.status === 'finalized') throw errors.conflict('پاسخ‌برگ نهایی شده است؛ برای دریافت پیشنهاد، ابتدا آن را بازگشایی کنید.');
+
+    const details: any = record.details || {};
+    const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    // AI is deliberately limited to the three text-answer types the
+    // deterministic grader cannot reliably resolve. Objective formats
+    // (MCQ, multi-select, true/false, matching and numeric) must never be
+    // sent to a provider, even if a legacy/corrupt grading row is flagged.
+    // Unanswered text responses are also not sent: an empty response earns
+    // zero and does not need semantic interpretation.
+    const AI_REVIEW_TYPES = new Set(['fill', 'short', 'essay']);
+    const reviewRows = (details.questions || [])
+      .map((row: any, index: number) => ({ row, index }))
+      .filter(({ row }: any) =>
+        AI_REVIEW_TYPES.has(String(row.type || '')) &&
+        (row.requiresManual === true || row.needsReview === true) &&
+        String(row.answer == null ? '' : row.answer).trim().length > 0
+      );
+
+    if (!reviewRows.length) {
+      return { taskKey: 'exam.grading', suggestions: [], message: 'سؤالی برای بازبینی هوشمند وجود ندارد.' };
+    }
+
+    const questions = reviewRows.map(({ row, index }: any) => {
+      const question = findSnapshotQuestion(snapshot, row.questionId);
+      const referenceAnswer = String(correctAnswerText(question as any) || '').trim();
+      const hasReferenceAnswer = referenceAnswer.length > 0 && referenceAnswer !== '—';
+      return {
+        questionId: String(row.questionId),
+        order: index + 1,
+        question: String(row.text || question?.text || '').slice(0, 1200),
+        answer: String(studentAnswerText(question as any, row.answer) || '').slice(0, 1200),
+        referenceAnswer: hasReferenceAnswer ? referenceAnswer.slice(0, 1200) : null,
+        evaluationMode: hasReferenceAnswer ? 'answer_key' : 'curriculum_knowledge',
+        subject: String(question?.subject || '').slice(0, 120),
+        difficulty: String(question?.difficulty || '').slice(0, 40),
+        topicTags: Array.isArray(question?.tags) ? question.tags.slice(0, 8).map((tag: any) => String(tag).slice(0, 80)) : [],
+        textbookContext: String(question?.explanation || '').slice(0, 800),
+        maxScore: Number(row.points) || 0,
+        currentAutomaticSuggestion: Number(row.suggestedScore ?? row.earned ?? 0),
+        reviewReason: String(row.reviewReason || '').slice(0, 240)
+      };
+    });
+
+    const prompt = [
+      'وظیفه: پیشنهاد تصحیح آموزشی برای پاسخ‌های نیازمند بازبینی معلم.',
+      'قاعدهٔ مرجع: اگر referenceAnswer موجود است، پاسخ دانش‌آموز را در درجهٔ اول فقط با پاسخ‌نامهٔ همان نسخهٔ منتشرشده مقایسه کن؛ پاسخ هم‌معنی و درست را بپذیر و برای اجزای درستِ پاسخ ناقص نمرهٔ جزئی بده.',
+      'اگر referenceAnswer تهی است، از دانش علمی معتبر خود و دانش کتاب درسی متناسب با subject و topicTags استفاده کن؛ پاسخ درستِ جایگزین را صرفاً به دلیل تفاوت با پاسخ‌نامه رد نکن.',
+      'در حالت بدون پاسخ‌نامه، اگر پایه یا متن کتاب در داده‌ها موجود نیست، ادعا نکن که کتاب مشخصی را بررسی کرده‌ای و نقل‌قول یا منبع ساختگی نساز. مبنای علمی ارزیابی را کوتاه توضیح بده.',
+      'در هر دو حالت فقط به محتوای سؤال و دانش مرتبط با درس تکیه کن؛ اطلاعات نامرتبط یا حدس را وارد نکن. اگر سؤال ناکافی، مبهم یا خارج از دانش قابل اتکاست، confidence را low قرار بده و بررسی معلم را توصیه کن.',
+      'برای هر مورد یک نمره پیشنهادی بین صفر و maxScore با گام‌های ۰٫۲۵ بده؛ پاسخ ناقص باید متناسب با بخش‌های درست نمره بگیرد.',
+      'در rationale مشخص کن ارزیابی بر اساس پاسخ‌نامه بوده یا دانش علمی/کتاب درسی و چرا این نمره داده شده است.',
+      'نمره قطعی صادر نکن؛ این‌ها صرفاً پیشنهاد برای معلم هستند.',
+      'خروجی فقط JSON با شکل {"suggestions":[{"questionId":"...","suggestedScore":0,"maxScore":1,"confidence":"low|medium|high","rationale":"...","feedback":"..."}]} باشد.',
+      'داده‌ها:',
+      JSON.stringify(questions)
+    ].join('\n');
+    if (prompt.length > 7800) throw errors.validation('حجم پاسخ‌های نیازمند بازبینی برای یک درخواست هوش مصنوعی بیش از حد است.');
+
+    const generated = await this.aiGateway.generateTask(principal, 'exam.grading', {
+      feature: 'exam.grading',
+      system: 'تو دستیار تصحیح آزمون Xdars هستی. داده‌ها را محرمانه نگه دار، شناسه‌ها را بازگو نکن و فقط JSON معتبر برگردان.',
+      prompt,
+      json: true,
+      maxTokens: 1800,
+      dataMinimized: true
+    });
+
+    const payload: any = generated.json;
+    if (!payload || !Array.isArray(payload.suggestions)) {
+      throw errors.conflict('خروجی هوش مصنوعی ساختار معتبر پیشنهاد تصحیح ندارد.');
+    }
+    const allowed = new Map(questions.map((item) => [item.questionId, item]));
+    const seen = new Set<string>();
+    const suggestions = payload.suggestions.flatMap((item: any) => {
+      const questionId = String(item?.questionId || '');
+      const source: any = allowed.get(questionId);
+      if (!source || seen.has(questionId)) return [];
+      const score = Number(item.suggestedScore);
+      if (!Number.isFinite(score) || score < 0 || score > source.maxScore ||
+          Math.abs(score * 4 - Math.round(score * 4)) > 0.000001) return [];
+      const confidence = ['low', 'medium', 'high'].includes(item.confidence) ? item.confidence : 'low';
+      seen.add(questionId);
+      return [{
+        questionId,
+        suggestedScore: score,
+        maxScore: source.maxScore,
+        confidence,
+        rationale: String(item.rationale || '').slice(0, 600),
+        feedback: String(item.feedback || '').slice(0, 600)
+      }];
+    });
+
+    return {
+      taskKey: 'exam.grading',
+      suggestions,
+      requiresTeacherApproval: true,
+      provider: generated.provider,
+      model: generated.model,
+      latencyMs: generated.latencyMs
     };
   }
 

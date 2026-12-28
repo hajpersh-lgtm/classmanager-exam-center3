@@ -71,7 +71,7 @@ function answerMap(values: Record<string, any>) {
 // adjustAnswerRow reads no repository, so the dependencies stay empty: the
 // comparison is between the two adjustment implementations, not the database.
 const empty = {} as any;
-const service = new AttemptsService(empty, empty, empty, empty, empty, empty, empty, empty, empty, empty, empty, empty);
+const service = new AttemptsService(empty, empty, empty, empty, empty, empty, empty, empty, empty, empty, empty, empty, empty);
 
 /** The offline row shape an adjustment works on (grading.gradeAttemptQuestions). */
 function offlineRow(question: any, answer: any) {
