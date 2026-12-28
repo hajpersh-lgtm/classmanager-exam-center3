@@ -169,7 +169,7 @@ export class AiGatewayService {
         if (taskKey && this.spendBudget) {
           const configuredMax = Number(current.config.providerSettings?.maxOutputTokens);
           const maxOutputTokens = Number.isFinite(configuredMax) && configuredMax > 0
-            ? configuredMax : Math.max(1, input.maxTokens || route?.maxOutputTokens || 2000);
+            ? configuredMax : Math.max(1, input.maxTokens || 2000);
           spendReservation = await this.spendBudget.reserve(
             taskKey, current.provider.id, current.config.model, input.prompt, input.system, maxOutputTokens
           );
