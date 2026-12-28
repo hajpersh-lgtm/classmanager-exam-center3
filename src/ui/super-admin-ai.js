@@ -269,6 +269,7 @@
   // ----------------------------------------------------------- provider keys
 
   async function renderProviders(host) {
+    host.classList.add('ai-provider-workspace');
     host.textContent = '';
     host.appendChild(h('div', { class: 'loading', text: 'در حال خواندن ارائه‌دهندگان…' }));
     let data;
