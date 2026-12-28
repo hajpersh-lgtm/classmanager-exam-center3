@@ -104,7 +104,7 @@ export class AiGatewayService {
   async resolveTaskRoute(taskKey: string): Promise<AiTaskRouteResolution> {
     const definition = getAiTaskDefinition(taskKey);
     if (!definition || !isAiTaskKey(taskKey)) throw errors.validation('وظیفهٔ هوش مصنوعی معتبر نیست.');
-    const route = await this.taskRouter.resolve(taskKey, getAiConfig());
+    const route = await this.taskRouter.resolve(taskKey, getAiConfig(), { deferCircuitBreaker: true });
     if (!route || !route.candidates.length) throw aiErrors.unavailable();
     return route;
   }
@@ -147,7 +147,21 @@ export class AiGatewayService {
     }
 
     const baseConfig = getAiConfig();
-    const route = taskKey ? (resolvedRoute || await this.taskRouter.resolve(taskKey, baseConfig)) : null;
+    let route = taskKey ? (resolvedRoute || await this.taskRouter.resolve(taskKey, baseConfig)) : null;
+    if (route?.circuitBreakerDeferred) {
+      // Content preparation may take longer than the half-open probe lease.
+      // Acquire the single probe only now, immediately before quota/provider dispatch.
+      const available = this.circuitBreaker
+        ? await this.circuitBreaker.filterAvailable(taskKey!, route.candidates)
+        : route.candidates;
+      route = {
+        ...route,
+        candidates: available,
+        maxAttempts: Math.min(route.maxAttempts, available.length),
+        allowFallback: route.allowFallback && available.length > 1,
+        circuitBreakerDeferred: false
+      };
+    }
     const legacy = route ? null : this.resolveActiveProvider();
     const candidates = route ? route.candidates : legacy ? [legacy] : [];
     if (!candidates.length) {
