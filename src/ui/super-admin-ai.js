@@ -976,8 +976,9 @@
   // ------------------------------------------------------------------- page
 
   async function render(body) {
-    const host = h('div');
-    const statusHost = h('div');
+    body.classList.add('ai-admin-page');
+    const host = h('div', { class: 'ai-admin-content' });
+    const statusHost = h('div', { class: 'ai-admin-status' });
     const usageButton = D.button('مصرف و هزینه', { variant: 'secondary', icon: 'chart', onclick: () => show('usage') });
     const quotaButton = D.button('سهمیه‌ها', { variant: 'ghost', icon: 'users', onclick: () => show('quotas') });
     const routingButton = D.button('مسیریابی وظایف', { variant: 'ghost', icon: 'git-branch', onclick: () => show('routing') });
@@ -1001,15 +1002,19 @@
       else renderProviders(host);
     }
 
+    const nav = h('nav', { class: 'ai-admin-nav', 'aria-label': 'بخش‌های مرکز هوش مصنوعی' },
+      usageButton, routingButton, providersButton, costButton, observabilityButton, quotaButton
+    );
     ctx().setView(body, [
-      ctx().pageHead('مرکز هوش مصنوعی Xdars', 'مدیریت ارائه‌دهندگان، مسیریابی وظایف، مصرف، هزینه و سهمیه‌های سامانه.', [
-        usageButton,
-        routingButton,
-        providersButton,
-        costButton,
-        observabilityButton,
-        quotaButton
-      ]),
+      h('section', { class: 'ai-admin-hero' },
+        h('div', { class: 'ai-admin-hero-copy' },
+          h('span', { class: 'ai-admin-eyebrow', text: 'XDARS · AI CONTROL CENTER' }),
+          h('h1', { text: 'مرکز هوش مصنوعی' }),
+          h('p', { text: 'همهٔ ارائه‌دهندگان، مدل‌ها، مسیریابی و هزینه‌ها در یک فضای مدیریتی.' })
+        ),
+        h('div', { class: 'ai-admin-hero-mark', 'aria-hidden': 'true' }, h('span', { text: 'AI' }))
+      ),
+      nav,
       statusHost,
       host
     ]);
