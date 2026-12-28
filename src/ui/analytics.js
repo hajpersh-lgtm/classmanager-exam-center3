@@ -670,6 +670,7 @@
           D.badge(U.faNum(report.validity.validAttempts) + ' پاسخ‌برگ معتبر', report.validity.lowSample ? 'orange' : 'green')
         ),
         notes.length ? D.notice(notes.join(' '), 'info') : null,
+        aiLearningCard,
         scoreKpi(report),
         tabHost,
         panelHost
