@@ -177,27 +177,24 @@ export class AiLearningAnalysisService {
       classContext: { examTitle: boundedText(exam.title, 160), subject, grade, sampleSize: evidence.sampleSize },
       questionEvidence: evidence.questions
     });
-    const extracted = workflow.stages[0]?.output || {};
     const review = workflow.stages[1]?.output || {};
-    const synthesis = workflow.stages[2]?.output || {};
+    const nextLesson = workflow.stages[2]?.output || {};
+    const prerequisites = workflow.stages[3]?.output || {};
+    const practice = workflow.stages[4]?.output || {};
+    const remedial = workflow.stages[5]?.output || {};
     const mergedAnalysis = {
-      summary: synthesis.summary || extracted.summary,
+      summary: workflow.result.summary,
       strengths: review.verifiedStrengths,
       learningGaps: review.verifiedGaps,
-      nextLesson: synthesis.nextLesson,
-      practiceRecommendations: synthesis.practiceRecommendations,
-      remedialPath: synthesis.remedialPath,
-      limitations: [
-        ...(Array.isArray(extracted.evidenceLimitations) ? extracted.evidenceLimitations : []),
-        ...(Array.isArray(review.limitations) ? review.limitations : []),
-        ...(Array.isArray(synthesis.limitations) ? synthesis.limitations : []),
-        ...(Array.isArray(review.rejectedClaims) && review.rejectedClaims.length
-          ? ['برخی ادعاها در بازبینی مستقل تأیید نشدند.'] : [])
-      ]
+      nextLesson: {
+        topic: nextLesson.topic,
+        objective: nextLesson.objective,
+        prerequisites: prerequisites.prerequisites
+      },
+      practiceRecommendations: practice.practiceRecommendations,
+      remedialPath: remedial.remedialPath,
+      limitations: Array.isArray(workflow.result.limitations) ? workflow.result.limitations : []
     };
-    if (review.accepted !== true) {
-      mergedAnalysis.limitations.push('بازبینی مستقل، تحلیل اولیه را به‌طور کامل تأیید نکرد؛ پیشنهادها باید با احتیاط بررسی شوند.');
-    }
     const analysis = validateLearningAnalysisOutput(mergedAnalysis);
     const provider = workflow.stages.map((stage) => stage.provider).join(' → ');
     const model = workflow.stages.map((stage) => stage.model).join(' → ');
