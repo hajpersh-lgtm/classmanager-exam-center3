@@ -144,13 +144,19 @@ not as a fabricated healthy state.
 The shared gateway, registry, encrypted credential vault, task routing, bounded fallback,
 PostgreSQL circuit breakers, versioned server-managed price cards, per-task daily USD
 budgets and their super-admin controls are implemented across the staged follow-up PRs.
+The exam-grading batch/review flow, class learning-analysis pipeline, independent teaching
+recommendation stages and teacher assistant are connected to the shared gateway. The
+server-side Content Studio question generator uses `cmq.question_generation`, preserves
+source-license checks, and leaves generated questions in the existing human-review queue.
 The positive-budget guard reserves an estimated amount before each provider attempt and
 settles against provider-reported cost or token usage; it is a pre-dispatch guardrail,
 not a guarantee that a provider's final bill can never exceed the reservation estimate.
 
-The system does **not** yet connect actual exam grading, learning analytics or
-teaching-recommendation workflows to these task IDs; those feature modules must be
-integrated individually with their own authorization, privacy transformations, schemas,
-idempotency and human approval. Live model catalogs, provider-specific capability
-discovery, a multi-model pipeline designer and semantic evaluation datasets are also
-future stages, not claims of current functionality.
+The separate teacher-facing CMQ prompt/package builder remains provider-independent and
+manual: it builds a standardized prompt for the teacher to use externally and does not
+call the AI gateway. The Content Studio integration must not be mistaken for an in-app
+teacher CMQ generation flow. The `cmq.question_review` task is registered but does not
+yet have a server-side AI review workflow; existing Content Studio question review remains
+a human approval process. Report summarization, live model catalogs, provider-specific
+capability discovery, a multi-model pipeline designer and semantic evaluation datasets
+are also future stages, not claims of current functionality.

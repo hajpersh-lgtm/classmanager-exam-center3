@@ -9,7 +9,7 @@ import { FeatureFlagsService } from '../features/feature-flags.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { AiProvider, AiProviderError, AiProviderResponse, AiProviderUsage } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
-import { AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
+import { AiTaskRouteResolution, AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
 import { getAiTaskDefinition, isAiTaskKey } from './ai-task.registry';
 import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
 import { AiTaskSpendBudgetService, AiSpendReservation } from './ai-task-spend-budget.service';
@@ -97,23 +97,46 @@ export class AiGatewayService {
   }
 
   /**
+   * Resolve a task route before a feature reads or prepares protected content.
+   * The returned provider credentials remain server-side and are only passed
+   * back to this gateway by trusted feature services for the same operation.
+   */
+  async resolveTaskRoute(taskKey: string): Promise<AiTaskRouteResolution> {
+    const definition = getAiTaskDefinition(taskKey);
+    if (!definition || !isAiTaskKey(taskKey)) throw errors.validation('وظیفهٔ هوش مصنوعی معتبر نیست.');
+    const route = await this.taskRouter.resolve(taskKey, getAiConfig(), { deferCircuitBreaker: true });
+    if (!route || !route.candidates.length) throw aiErrors.unavailable();
+    return route;
+  }
+
+  /**
    * Internal entry point for feature modules after their own authorization,
    * data-minimization and consent checks have passed. Task keys are not accepted
    * from the generic teacher-facing HTTP endpoint.
    */
-  generateTask(principal: Principal, taskKey: string, input: AiGenerateInput): Promise<AiGenerateResult> {
+  generateTask(
+    principal: Principal,
+    taskKey: string,
+    input: AiGenerateInput,
+    resolvedRoute?: AiTaskRouteResolution
+  ): Promise<AiGenerateResult> {
     const definition = getAiTaskDefinition(taskKey);
     if (!definition || !isAiTaskKey(taskKey)) throw errors.validation('وظیفهٔ هوش مصنوعی معتبر نیست.');
+    if (resolvedRoute && resolvedRoute.taskKey !== taskKey) {
+      throw errors.validation('مسیر مسیریابی با وظیفهٔ هوش مصنوعی سازگار نیست.');
+    }
+    if (resolvedRoute && !resolvedRoute.candidates.length) throw aiErrors.unavailable();
     if (definition.requiresDataMinimization && input.dataMinimized !== true) {
       throw errors.forbidden('پیش از ارسال داده به هوش مصنوعی، شناسه‌ها و اطلاعات مستقیم دانش‌آموزان باید حذف یا مستعارسازی شوند.');
     }
-    return this.execute(principal, input, taskKey);
+    return this.execute(principal, input, taskKey, resolvedRoute);
   }
 
   private async execute(
     principal: Principal,
     input: AiGenerateInput,
-    taskKey?: string
+    taskKey?: string,
+    resolvedRoute?: AiTaskRouteResolution
   ): Promise<AiGenerateResult> {
     const user = this.requireUser(principal);
     if (!(await this.settings.get<boolean>('ai.enabled'))) {
@@ -124,7 +147,22 @@ export class AiGatewayService {
     }
 
     const baseConfig = getAiConfig();
-    const route = taskKey ? await this.taskRouter.resolve(taskKey, baseConfig) : null;
+    let route = taskKey ? (resolvedRoute || await this.taskRouter.resolve(taskKey, baseConfig)) : null;
+    if (route?.circuitBreakerDeferred) {
+      // Content preparation may take longer than the half-open probe lease.
+      // Acquire the single probe only now, immediately before quota/provider dispatch.
+      const available = this.circuitBreaker
+        ? await this.circuitBreaker.filterAvailable(taskKey!, route.candidates)
+        : route.candidates;
+      if (!available.length) throw aiErrors.unavailable();
+      route = {
+        ...route,
+        candidates: available,
+        maxAttempts: Math.min(route.maxAttempts, available.length),
+        allowFallback: route.allowFallback && available.length > 1,
+        circuitBreakerDeferred: false
+      };
+    }
     const legacy = route ? null : this.resolveActiveProvider();
     const candidates = route ? route.candidates : legacy ? [legacy] : [];
     if (!candidates.length) {

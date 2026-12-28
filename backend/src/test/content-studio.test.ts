@@ -136,6 +136,18 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
   let studentToken = '';
   const capturedResponses: any[] = [];
   async function call(method: string, path: string, body?: unknown, token = admin.token) {
+    // This suite tests Content Studio request/source/quota behavior, not the
+    // shared AI circuit-breaker policy. Keep its task circuit isolated between
+    // test requests; breaker thresholds and cooldowns have dedicated coverage.
+    if (method === 'POST' && (
+      path === '/admin/content-studio/generate' ||
+      (path.startsWith('/admin/content-studio/requests/') && path.endsWith('/continue'))
+    )) {
+      await ctx.dataSource.query(
+        'DELETE FROM ai_provider_circuit_breakers WHERE task_key = $1',
+        ['cmq.question_generation']
+      );
+    }
     const result = await api(ctx, method, path, body, token);
     capturedResponses.push(result.body);
     return result;
@@ -423,7 +435,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
   let sourceId = '';
   let firstRequestId = '';
 
-  await t.test('generation produces CMQ-compatible questions with traceable source and separate quota', async () => {
+  await t.test('generation routes through the shared CMQ task gateway and preserves source licensing and product quota', async () => {
     sourceId = (ctx as any).__sourceId;
     const beforeCounters = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_usage_counters`);
     const generated = await call('POST', '/admin/content-studio/generate', {
@@ -472,9 +484,10 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const normalized = shared.schema.normalizeQuestionDraft(q.payload);
     assert.deepEqual(shared.schema.validateQuestionDraft(normalized), []);
 
-    // Studio quota is completely separate from the teacher AI quota tables.
+    // Content Studio retains its own request/question limits while the shared
+    // gateway also accounts for the routed AI task against the verified user.
     const afterCounters = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_usage_counters`);
-    assert.equal(Number(afterCounters[0].n), Number(beforeCounters[0].n));
+    assert.equal(Number(afterCounters[0].n), Number(beforeCounters[0].n) + 1);
     const teacherLimits = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_teacher_limits`);
     assert.equal(Number(teacherLimits[0].n), 0);
 
@@ -928,7 +941,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageTo: 1
       });
       assert.equal(failed.status, 503, JSON.stringify(failed.body));
-      assert.equal(failed.body.error.code, 'CONTENT_STUDIO_PROVIDER_NOT_CONFIGURED');
+      assert.equal(failed.body.error.code, 'AI_UNAVAILABLE');
       const dashboard = await call('GET', '/admin/content-studio/dashboard');
       assert.equal(dashboard.status, 200);
       const teacherMe = await api(ctx, 'GET', '/auth/me', undefined, teacher.token);
@@ -2166,9 +2179,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      assert.equal(httpDenied.status, 403, JSON.stringify(httpDenied.body));
-      assert.equal(httpDenied.body.error.code, 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED');
-      assert.equal(httpDenied.body.error.details.reason, 'cost_not_confirmed');
+      assert.equal(httpDenied.status, 503, JSON.stringify(httpDenied.body));
+      assert.equal(httpDenied.body.error.code, 'AI_UNAVAILABLE');
       assert.equal(geminiCalls, 0);
 
       process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
@@ -2304,7 +2316,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(retryStarted.body.request.status, 'partial');
       state.failNext = true;
       const failed = await call('POST', `/admin/content-studio/requests/${retryStarted.body.request.id}/continue`, {});
-      assert.equal(failed.status, 502, JSON.stringify(failed.body));
+      assert.equal(failed.status, 503, JSON.stringify(failed.body));
       const failedRow = await ctx.dataSource.query(`SELECT status, generated_count, run_token, error_code FROM ai_content_requests WHERE id = $1`, [retryStarted.body.request.id]);
       assert.equal(failedRow[0].status, 'failed');
       assert.equal(Number(failedRow[0].generated_count), 1);
@@ -5477,19 +5489,24 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     }
   });
 
-  await t.test('in-flight generation pins the active credential and never switches mid-run', async () => {
+  await t.test('in-flight CMQ generation pins the shared AI Gateway credential and never switches mid-run', async () => {
     const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
     const { AiProviderError } = await import('../modules/ai/providers/ai-provider');
+    const { encryptCredentialSecret, secretHint } = await import('../modules/content-studio/content-studio-credential-crypto');
     const registry = ctx.app.get(AiProviderRegistry);
     const originalStudio = registry.resolve('studio-test')!;
     const createdIds: string[] = [];
-    const previousTestLimit = process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
-    const preExistingProviders = await ctx.dataSource.query(
-      `SELECT provider FROM ai_content_providers WHERE provider IN ('studio-test', 'mock')`
+    const taskKey = 'cmq.question_generation';
+    const previousCredentials = await ctx.dataSource.query(
+      `SELECT id, is_active FROM ai_content_provider_credentials
+        WHERE scope = 'ai_gateway' AND provider_key = 'studio-test'`
     );
-    const preExisting = new Set(preExistingProviders.map((row: any) => row.provider));
-    const secretP1 = 'cred-secret-pin-one-7d2c-1212';
-    const secretP2 = 'cred-secret-pin-two-9a4e-3434';
+    const previousRoute = await ctx.dataSource.query(
+      `SELECT policy, updated_by FROM ai_task_routes WHERE task_key = $1`,
+      [taskKey]
+    );
+    const secretP1 = 'gateway-secret-pin-one-7d2c-1212';
+    const secretP2 = 'gateway-secret-pin-two-9a4e-3434';
     let pauseEnabled = false;
     let releasePause: (() => void) | null = null;
     let startedResolve: (() => void) | null = null;
@@ -5511,30 +5528,49 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       }
     });
     try {
-      process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = '1000';
+      // The central credential vault is the only credential source used by the
+      // CMQ task. Preserve and restore any pre-existing test fixture rows.
+      await ctx.dataSource.query(
+        `UPDATE ai_content_provider_credentials SET is_active = false
+          WHERE scope = 'ai_gateway' AND provider_key = 'studio-test'`
+      );
+      await ctx.dataSource.query('DELETE FROM ai_task_routes WHERE task_key = $1', [taskKey]);
+      const insertCredential = async (displayName: string, secret: string, active: boolean) => {
+        const encrypted = encryptCredentialSecret(secret);
+        const rows = await ctx.dataSource.query(
+          `INSERT INTO ai_content_provider_credentials
+             (scope, display_name, provider_key, default_model, encrypted_secret,
+              secret_key_version, secret_hint, status, is_active, activated_at, created_by)
+           VALUES ('ai_gateway', $1, 'studio-test', 'studio-test-model', $2, $3, $4,
+                   'verified', $5, CASE WHEN $5 THEN now() ELSE NULL END, $6)
+           RETURNING id`,
+          [displayName, encrypted.ciphertext, encrypted.keyVersion, secretHint(secret), active, admin.id]
+        );
+        const id = String(rows[0].id);
+        createdIds.push(id);
+        return id;
+      };
+      const credP1 = await insertCredential('Gateway key pin one', secretP1, true);
+      const credP2 = await insertCredential('Gateway key pin two', secretP2, false);
+      await ctx.dataSource.query(
+        `INSERT INTO ai_task_routes (task_key, policy, updated_by)
+         VALUES ($1, $2::jsonb, $3)`,
+        [taskKey, JSON.stringify({
+          mode: 'manual',
+          targets: [{ provider: 'studio-test', model: 'studio-test-model' }],
+          timeoutMs: 45000,
+          maxOutputTokens: 3000,
+          maxAttempts: 1,
+          allowFallback: false
+        }), admin.id]
+      );
+
       const uploaded = await uploadSource(
         {},
         textPdf(['Chapter 1: Pinned credential'], 'سلام تست تثبیت کلید فعال')
       );
       assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body));
       const ready = await waitSource(uploaded.body.id, ['ready']);
-
-      const credP1 = await call('POST', '/admin/content-studio/providers/credentials', {
-        displayName: 'کلید تثبیت اول',
-        providerKey: 'studio-test',
-        apiKey: secretP1
-      });
-      assert.equal(credP1.status, 201, JSON.stringify(credP1.body));
-      createdIds.push(credP1.body.id);
-      const credP2 = await call('POST', '/admin/content-studio/providers/credentials', {
-        displayName: 'کلید تثبیت دوم',
-        providerKey: 'studio-test',
-        apiKey: secretP2
-      });
-      assert.equal(credP2.status, 201, JSON.stringify(credP2.body));
-      createdIds.push(credP2.body.id);
-      const activateP1 = await call('POST', `/admin/content-studio/providers/credentials/${credP1.body.id}/activate`, {});
-      assert.ok(activateP1.status === 201 || activateP1.status === 200, JSON.stringify(activateP1.body));
 
       const started = new Promise<void>((resolve) => {
         startedResolve = resolve;
@@ -5551,36 +5587,43 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageTo: 1
       });
       await started;
-      // Switch the active credential while the provider call is in flight.
-      const activateP2 = await call('POST', `/admin/content-studio/providers/credentials/${credP2.body.id}/activate`, {});
-      assert.ok(activateP2.status === 201 || activateP2.status === 200, JSON.stringify(activateP2.body));
+      // Change the active shared credential while the pinned provider call is in flight.
+      await ctx.dataSource.query(
+        `UPDATE ai_content_provider_credentials SET is_active = false
+          WHERE scope = 'ai_gateway' AND provider_key = 'studio-test'`
+      );
+      await ctx.dataSource.query(
+        `UPDATE ai_content_provider_credentials SET is_active = true, activated_at = now()
+          WHERE id = $1 AND scope = 'ai_gateway'`,
+        [credP2]
+      );
       pauseEnabled = false;
       if (releasePause) releasePause();
       const generated = await generationPromise;
       assert.equal(generated.status, 201, JSON.stringify(generated.body));
-      assert.equal(capturedKey, secretP1, 'the in-flight run must keep using the credential pinned at claim time');
+      assert.equal(capturedKey, secretP1, 'the in-flight run must keep using the central credential snapshot it resolved before dispatch');
       assert.equal(generated.body.request.provider, 'studio-test');
-      assert.equal(generated.body.request.credentialId, credP1.body.id);
+      assert.equal(generated.body.request.credentialId, null, 'central credential IDs must not be written into the legacy Content Studio credential FK');
       const usageRow = await ctx.dataSource.query(
         `SELECT credential_id, status FROM ai_content_usage WHERE request_id = $1`,
         [generated.body.request.id]
       );
       assert.equal(usageRow.length, 1);
-      assert.equal(usageRow[0].credential_id, credP1.body.id);
+      assert.equal(usageRow[0].credential_id, null);
       const p1After = (await ctx.dataSource.query(
-        `SELECT last_used_at, status, quota_status FROM ai_content_provider_credentials WHERE id = $1`,
-        [credP1.body.id]
+        `SELECT is_active, status FROM ai_content_provider_credentials WHERE id = $1 AND scope = 'ai_gateway'`,
+        [credP1]
       ))[0];
-      assert.ok(p1After.last_used_at);
-      assert.equal(p1After.status, 'ready');
-      assert.equal(p1After.quota_status, 'unknown');
       const p2After = (await ctx.dataSource.query(
-        `SELECT is_active FROM ai_content_provider_credentials WHERE id = $1`,
-        [credP2.body.id]
+        `SELECT is_active, status FROM ai_content_provider_credentials WHERE id = $1 AND scope = 'ai_gateway'`,
+        [credP2]
       ))[0];
-      assert.equal(p2After.is_active, true, 'the newly activated credential remains active after the run');
+      assert.equal(p1After.is_active, false);
+      assert.equal(p1After.status, 'verified');
+      assert.equal(p2After.is_active, true, 'the newly activated central credential remains active after the in-flight call');
 
-      // Provider failure during generation records quota exhaustion on the pinned credential.
+      // A retryable provider failure is handled by the shared gateway; the
+      // Content Studio legacy credential status table is not mutated.
       failCode = 'AI_PROVIDER_QUOTA_EXHAUSTED';
       const failed = await call('POST', '/admin/content-studio/generate', {
         sourceId: ready.id,
@@ -5591,28 +5634,39 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      assert.equal(failed.status, 502, JSON.stringify(failed.body));
+      assert.equal(failed.status, 429, JSON.stringify(failed.body));
+      assert.equal(capturedKey, secretP2, 'the next request must resolve the newly active shared credential');
       const p2Failed = (await ctx.dataSource.query(
-        `SELECT status, quota_status, last_error_code FROM ai_content_provider_credentials WHERE id = $1`,
-        [credP2.body.id]
+        `SELECT status, is_active FROM ai_content_provider_credentials WHERE id = $1 AND scope = 'ai_gateway'`,
+        [credP2]
       ))[0];
-      assert.equal(p2Failed.status, 'quota_exhausted');
-      assert.equal(p2Failed.quota_status, 'exhausted');
-      assert.equal(p2Failed.last_error_code, 'AI_PROVIDER_QUOTA_EXHAUSTED');
+      assert.equal(p2Failed.status, 'verified');
+      assert.equal(p2Failed.is_active, true);
     } finally {
       registry.register(originalStudio);
-      if (previousTestLimit === undefined) delete process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
-      else process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = previousTestLimit;
       if (createdIds.length) {
         await ctx.dataSource
-          .query(`DELETE FROM ai_content_provider_credentials WHERE id = ANY($1::uuid[])`, [createdIds])
+          .query(`DELETE FROM ai_content_provider_credentials WHERE scope = 'ai_gateway' AND id = ANY($1::uuid[])`, [createdIds])
           .catch(() => undefined);
       }
-      if (!preExisting.has('studio-test')) {
-        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'studio-test'`).catch(() => undefined);
+      await ctx.dataSource.query('DELETE FROM ai_task_routes WHERE task_key = $1', [taskKey]).catch(() => undefined);
+      if (previousCredentials.length) {
+        for (const row of previousCredentials) {
+          await ctx.dataSource.query(
+            `UPDATE ai_content_provider_credentials SET is_active = $2 WHERE id = $1 AND scope = 'ai_gateway'`,
+            [row.id, row.is_active]
+          ).catch(() => undefined);
+        }
       }
-      if (!preExisting.has('mock')) {
-        await ctx.dataSource.query(`DELETE FROM ai_content_providers WHERE provider = 'mock'`).catch(() => undefined);
+      if (previousRoute.length) {
+        const previousPolicy = typeof previousRoute[0].policy === 'string'
+          ? previousRoute[0].policy
+          : JSON.stringify(previousRoute[0].policy);
+        await ctx.dataSource.query(
+          `INSERT INTO ai_task_routes (task_key, policy, updated_by)
+           VALUES ($1, $2::jsonb, $3)`,
+          [taskKey, previousPolicy, previousRoute[0].updated_by]
+        ).catch(() => undefined);
       }
     }
   });
