@@ -133,7 +133,7 @@ async function runBatchWorkerSuggestion(result: any) {
         return [{ id: 9, batch_id: '66666666-6666-6666-6666-666666666666', attempt_id: '33333333-3333-3333-3333-333333333333' }];
       }
       if (sql.includes('SELECT requested_by, workspace_id')) {
-        return [{ requested_by: teacher.userId, workspace_id: '44444444-4444-4444-4444-444444444444' }];
+        return [{ requested_by: '11111111-1111-1111-1111-111111111111', workspace_id: '44444444-4444-4444-4444-444444444444' }];
       }
       writes.push({ sql, params });
       return [];
