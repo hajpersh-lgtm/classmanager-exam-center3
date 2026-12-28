@@ -11,6 +11,7 @@ import { AiProvider, AiProviderError, AiProviderResponse, AiProviderUsage } from
 import { AiProviderRegistry } from './providers/registry';
 import { AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
 import { getAiTaskDefinition, isAiTaskKey } from './ai-task.registry';
+import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
 
 export interface AiGenerateInput {
   feature: string;
@@ -73,7 +74,8 @@ export class AiGatewayService {
     private readonly usage: AiUsageService,
     private readonly flags: FeatureFlagsService,
     private readonly settings: PlatformSettingsService,
-    private readonly taskRouter: AiTaskRouterService
+    private readonly taskRouter: AiTaskRouterService,
+    private readonly circuitBreaker?: AiProviderCircuitBreakerService
   ) {}
 
   /** Safe public description: no credential, no provider settings. */
@@ -123,7 +125,10 @@ export class AiGatewayService {
     const route = taskKey ? await this.taskRouter.resolve(taskKey, baseConfig) : null;
     const legacy = route ? null : this.resolveActiveProvider();
     const candidates = route ? route.candidates : legacy ? [legacy] : [];
-    if (!candidates.length) throw aiErrors.notConfigured();
+    if (!candidates.length) {
+      if (route?.mode === 'manual' || route?.mode === 'automatic') throw aiErrors.unavailable();
+      throw aiErrors.notConfigured();
+    }
     const first = candidates[0];
     const effectiveJson = input.json === true || route?.requiresJson === true;
     const maxAttempts = route ? Math.min(route.maxAttempts, candidates.length) : 1;
@@ -170,6 +175,13 @@ export class AiGatewayService {
           }
         }
 
+        if (taskKey) {
+          try {
+            await this.circuitBreaker?.recordSuccess(taskKey, current.provider.id, current.config.model);
+          } catch {
+            this.logger.warn('AI circuit success state could not be stored');
+          }
+        }
         const latencyMs = Date.now() - overallStarted;
         const attemptLog = attempts.concat([{ provider: current.provider.id, model: current.config.model }]);
         const metadata: Record<string, unknown> = {
@@ -220,6 +232,13 @@ export class AiGatewayService {
         };
       } catch (error) {
         const mapped = this.normalize(error, current.provider.id);
+        if (taskKey && isRetryableAiProviderFailure(mapped.code)) {
+          try {
+            await this.circuitBreaker?.recordRetryableFailure(taskKey, current.provider.id, current.config.model, mapped.code);
+          } catch {
+            this.logger.warn('AI circuit failure state could not be stored');
+          }
+        }
         const attemptDuration = Date.now() - attemptStarted;
         attempts.push({ provider: current.provider.id, model: current.config.model, errorCode: mapped.code });
         lastFailure = mapped;

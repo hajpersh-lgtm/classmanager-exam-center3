@@ -50,6 +50,7 @@ import { ExamProctoringEvents1700000004800 } from './1700000004800-ExamProctorin
 import { ExamAssignmentWindows1700000004900 } from './1700000004900-ExamAssignmentWindows';
 import { PerProviderActiveCredentials1700000005000 } from './1700000005000-PerProviderActiveCredentials';
 import { AiTaskRouting1700000005100 } from './1700000005100-AiTaskRouting';
+import { AiProviderCircuitBreakers1700000005200 } from './1700000005200-AiProviderCircuitBreakers';
 
 /**
  * The one migration registry.
@@ -111,5 +112,6 @@ export const MIGRATIONS = [
   ExamProctoringEvents1700000004800,
   ExamAssignmentWindows1700000004900,
   PerProviderActiveCredentials1700000005000,
-  AiTaskRouting1700000005100
+  AiTaskRouting1700000005100,
+  AiProviderCircuitBreakers1700000005200
 ];

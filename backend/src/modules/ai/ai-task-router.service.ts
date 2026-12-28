@@ -7,6 +7,7 @@ import { AiConfig } from './ai.config';
 import { AiProvider } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
 import { AiProviderCredentialsService } from './ai-provider-credentials.service';
+import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
 import { getAiTaskDefinition, listAiTaskDefinitions } from './ai-task.registry';
 
 export type AiTaskRouteMode = 'manual' | 'automatic';
@@ -96,7 +97,8 @@ export class AiTaskRouterService {
     private readonly dataSource: DataSource,
     private readonly registry: AiProviderRegistry,
     private readonly credentials: AiProviderCredentialsService,
-    private readonly audit: AuditService
+    private readonly audit: AuditService,
+    private readonly circuitBreaker?: AiProviderCircuitBreakerService
   ) {}
 
   async adminView() {
@@ -233,6 +235,9 @@ export class AiTaskRouterService {
 
     if (policy.mode === 'automatic') {
       candidates = await this.rankAutomatically(taskKey, candidates, targets);
+    }
+    if (this.circuitBreaker) {
+      candidates = await this.circuitBreaker.filterAvailable(taskKey, candidates);
     }
     const limit = policy.allowFallback ? policy.maxAttempts : 1;
     return {
