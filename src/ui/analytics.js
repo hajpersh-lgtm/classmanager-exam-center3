@@ -571,6 +571,95 @@
         return;
       }
       const notes = report.validity.notes || [];
+      const aiLearningHost = h('div');
+      let aiLearningRequest = 0;
+      function renderAiLearningResult(result) {
+        const analysis = result.analysis || {};
+        const priorityLabel = (value) => value === 'high' ? 'زیاد' : value === 'medium' ? 'متوسط' : 'کم';
+        const sections = [
+          h('div', { class: 'card-head' },
+            h('h3', { text: 'نتیجهٔ تحلیل هوشمند کلاس' }),
+            D.badge('نیازمند تأیید معلم', 'orange')
+          ),
+          h('p', { class: 'small muted', text: 'نمونه: ' + U.faNum(result.sampleSize) + ' پاسخ‌برگ · ' + U.faNum(result.questionCount) + ' سؤال · مدل: ' + (result.model || '—') }),
+          h('p', { text: analysis.summary || '—' })
+        ];
+        if (analysis.strengths && analysis.strengths.length) {
+          sections.push(h('div', { class: 'card' },
+            h('h4', { text: 'نقاط قوت کلاس' }),
+            analysis.strengths.map((row) => h('div', { class: 'analytics-suggestion' },
+              h('strong', { text: row.topic }),
+              h('p', { class: 'small muted', text: row.evidence })
+            ))
+          ));
+        }
+        if (analysis.learningGaps && analysis.learningGaps.length) {
+          sections.push(h('div', { class: 'card' },
+            h('h4', { text: 'شکاف‌های یادگیری' }),
+            analysis.learningGaps.map((row) => h('div', { class: 'analytics-suggestion' },
+              h('div', { class: 'inline' }, h('strong', { text: row.topic }), D.badge('اولویت ' + priorityLabel(row.priority), row.priority === 'high' ? 'red' : 'orange')),
+              h('p', { class: 'small muted', text: row.evidence })
+            ))
+          ));
+        }
+        if (analysis.nextLesson) {
+          sections.push(h('div', { class: 'card' },
+            h('h4', { text: 'پیشنهاد موضوع جلسهٔ بعد' }),
+            h('strong', { text: analysis.nextLesson.topic }),
+            h('p', { text: analysis.nextLesson.objective }),
+            h('p', { class: 'small muted', text: 'پیش‌نیازها: ' + ((analysis.nextLesson.prerequisites || []).join('، ') || 'ثبت نشده') })
+          ));
+        }
+        if (analysis.practiceRecommendations && analysis.practiceRecommendations.length) {
+          sections.push(h('div', { class: 'card' },
+            h('h4', { text: 'تمرین‌های پیشنهادی' }),
+            analysis.practiceRecommendations.map((row) => h('div', { class: 'analytics-suggestion' },
+              h('strong', { text: row.skill + ' · ' + row.exerciseType }),
+              h('p', { class: 'small muted', text: 'تعداد: ' + U.faNum(row.quantity) + ' · سطح: ' + row.difficulty }),
+              h('p', { class: 'small', text: row.rationale })
+            ))
+          ));
+        }
+        if (analysis.remedialPath && analysis.remedialPath.length) {
+          sections.push(h('div', { class: 'card' },
+            h('h4', { text: 'مسیر جبرانی پیشنهادی کلاس' }),
+            D.dataTable(['گام', 'فعالیت', 'معیار موفقیت'], analysis.remedialPath.map((row) => [row.step, row.activity, row.successCriterion]))
+          ));
+        }
+        if (analysis.limitations && analysis.limitations.length) {
+          sections.push(D.notice('محدودیت‌ها: ' + analysis.limitations.join(' '), 'warn'));
+        }
+        sections.push(D.notice('این موارد صرفاً پیشنهاد هوش مصنوعی هستند؛ هیچ برنامهٔ تدریس، تمرین، نمره یا نتیجه‌ای خودکار تغییر نکرده است.', 'info'));
+        ctx().setView(aiLearningHost, sections);
+      }
+      const runAiLearning = D.button('اجرای تحلیل هوشمند کلاس', {
+        variant: 'secondary',
+        icon: 'sparkles',
+        onclick: async () => {
+          const requestId = ++aiLearningRequest;
+          ctx().setView(aiLearningHost, [h('div', { class: 'loading', text: 'در حال تحلیل داده‌های تجمیعی کلاس…' })]);
+          D.setBusy(runAiLearning, true);
+          try {
+            const result = await client().post('/exams/' + filters.examId + '/ai-learning-analysis', {});
+            if (requestId === aiLearningRequest) renderAiLearningResult(result);
+          } catch (error) {
+            if (requestId === aiLearningRequest) {
+              ctx().setView(aiLearningHost, [ctx().errorBox(error.message || 'تحلیل هوشمند کلاس انجام نشد.')]);
+            }
+          } finally {
+            D.setBusy(runAiLearning, false);
+          }
+        }
+      });
+      const aiLearningCard = h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: 'تحلیل هوشمند یادگیری کلاس' }),
+          D.badge('پیشنهادی؛ با بازبینی معلم', 'violet')
+        ),
+        h('p', { class: 'small muted', text: 'با استفاده از داده‌های تجمیعی پاسخ‌برگ‌های تصحیح‌شده، نقاط قوت و ضعف، موضوع جلسهٔ بعد، تمرین و مسیر جبرانی پیشنهاد می‌شود. پاسخ‌های خام و مشخصات دانش‌آموزان برای این تحلیل ارسال نمی‌شوند.' }),
+        runAiLearning,
+        aiLearningHost
+      );
       panelHost = h('div');
       ctx().setView(reportHost, [
         h('div', { class: 'analytics-head' },
