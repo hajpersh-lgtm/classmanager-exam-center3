@@ -706,8 +706,21 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     return rows.some((row: any) =>
       ['fill', 'short', 'essay'].includes(String(row?.type || '')) &&
       (row?.requiresManual === true || row?.needsReview === true) &&
+      row?.teacherScore == null &&
       String(row?.answer == null ? '' : row.answer).trim().length > 0
     );
+  }
+
+  async getLatestAiGradingBatch(userId: string, examId: string) {
+    const exams = await this.exams.findOne({ where: { id: examId } });
+    if (!exams) throw errors.notFound('آزمون پیدا نشد.');
+    await this.access.requireManager(userId, exams.workspaceId);
+    const rows = await this.dataSource.query(
+      `SELECT id FROM ai_exam_grading_batches
+        WHERE exam_id = $1 ORDER BY created_at DESC LIMIT 1`,
+      [examId]
+    );
+    return rows.length ? this.getAiGradingBatch(userId, rows[0].id) : null;
   }
 
   async getAiGradingBatch(userId: string, batchId: string) {
@@ -720,6 +733,14 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
          FROM ai_exam_grading_batch_items WHERE batch_id = $1 ORDER BY id ASC`,
       [batchId]
     );
+    const batchAttempts = items.length
+      ? await this.attempts.find({ where: { id: In(items.map((item: any) => item.attempt_id)) } })
+      : [];
+    const batchStudents = batchAttempts.length
+      ? await this.students.find({ where: { id: In(Array.from(new Set(batchAttempts.map((attempt) => attempt.studentId)))) } })
+      : [];
+    const attemptById = new Map(batchAttempts.map((attempt) => [attempt.id, attempt]));
+    const studentById = new Map(batchStudents.map((student) => [student.id, student]));
     return {
       batchId: batch.id,
       examId: batch.exam_id,
@@ -733,6 +754,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       requiresTeacherApproval: true,
       items: items.map((item: any) => ({
         attemptId: item.attempt_id,
+        studentName: studentById.get(attemptById.get(item.attempt_id)?.studentId || '')?.fullName || '',
         status: item.status,
         suggestions: item.suggestions || [],
         provider: item.provider || null,
@@ -742,6 +764,93 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
         attempts: Number(item.attempts) || 0,
         processedAt: item.processed_at || null
       }))
+    };
+  }
+
+  /**
+   * Applies only complete, high-confidence AI suggestions after an explicit
+   * teacher action. The existing grading transaction also marks the batch item
+   * approved, so the score and approval state commit together.
+   */
+  async approveReadyAiGradingBatch(userId: string, batchId: string) {
+    const batches = await this.dataSource.query(
+      'SELECT * FROM ai_exam_grading_batches WHERE id = $1',
+      [batchId]
+    );
+    const batch = batches[0];
+    if (!batch) throw errors.notFound('دستهٔ تصحیح پیدا نشد.');
+    await this.access.requireManager(userId, batch.workspace_id);
+    if (batch.status === 'queued' || batch.status === 'processing') {
+      throw errors.conflict('تا پایان پردازش دسته، امکان تأیید پیشنهادها وجود ندارد.');
+    }
+
+    const ready = await this.dataSource.query(
+      `SELECT id, attempt_id, suggestions
+         FROM ai_exam_grading_batch_items
+        WHERE batch_id = $1 AND status = 'ready_for_review'
+        ORDER BY id ASC`,
+      [batchId]
+    );
+    let approved = 0;
+    const failures: Array<{ itemId: number; code: string }> = [];
+
+    for (const item of ready) {
+      try {
+        const records = await this.grading.find({ where: { attemptId: item.attempt_id } });
+        const record = records[0];
+        if (!record || record.status === 'finalized') {
+          throw errors.conflict('پاسخ‌برگ برای تأیید پیشنهادها در دسترس نیست یا نهایی شده است.');
+        }
+        const questions: any[] = Array.isArray(record.details?.questions) ? record.details.questions : [];
+        const suggestions = Array.isArray(item.suggestions) ? item.suggestions : [];
+        if (!suggestions.length) throw errors.validation('پیشنهاد معتبری برای تأیید وجود ندارد.');
+
+        const scores: Record<string, unknown> = {};
+        const seen = new Set<string>();
+        for (const suggestion of suggestions) {
+          const questionId = String(suggestion?.questionId || '');
+          const index = questions.findIndex((row) => String(row?.questionId || '') === questionId);
+          const row = index >= 0 ? questions[index] : null;
+          const score = Number(suggestion?.suggestedScore);
+          if (!row || seen.has(questionId) ||
+              !['fill', 'short', 'essay'].includes(String(row.type || '')) ||
+              (row.requiresManual !== true && row.needsReview !== true) ||
+              row.teacherScore != null ||
+              !String(row.answer == null ? '' : row.answer).trim() ||
+              suggestion.confidence !== 'high' ||
+              !Number.isFinite(score) || score < 0 || score > Number(row.points) ||
+              Math.abs(score * 4 - Math.round(score * 4)) > 0.000001) {
+            throw errors.validation('یکی از پیشنهادها دیگر شرایط تأیید امن را ندارد؛ پاسخ‌برگ را دستی بررسی کنید.');
+          }
+          seen.add(questionId);
+          scores[String(index)] = score;
+        }
+
+        await this.grade(userId, item.attempt_id, scores, undefined, {
+          requireUnscored: true,
+          aiBatchItemId: Number(item.id)
+        });
+        approved += 1;
+      } catch (error: any) {
+        const current = await this.dataSource.query(
+          'SELECT status FROM ai_exam_grading_batch_items WHERE id = $1',
+          [item.id]
+        );
+        if (current[0]?.status === 'approved') {
+          approved += 1;
+          continue;
+        }
+        failures.push({
+          itemId: Number(item.id),
+          code: String(error?.code || 'AI_GRADING_APPROVAL_FAILED').slice(0, 100)
+        });
+      }
+    }
+
+    await this.refreshAiGradingBatch(batchId);
+    return {
+      ...(await this.getAiGradingBatch(userId, batchId)),
+      approval: { approved, failed: failures.length, failures }
     };
   }
 
@@ -881,7 +990,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     await this.dataSource.query(
       `WITH counts AS (
          SELECT COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status IN ('ready_for_review', 'needs_teacher_review', 'skipped', 'failed'))::int AS processed,
+                COUNT(*) FILTER (WHERE status IN ('ready_for_review', 'needs_teacher_review', 'skipped', 'failed', 'approved'))::int AS processed,
                 COUNT(*) FILTER (WHERE status = 'needs_teacher_review')::int AS review_required,
                 COUNT(*) FILTER (WHERE status = 'failed')::int AS failed
            FROM ai_exam_grading_batch_items WHERE batch_id = $1
@@ -933,6 +1042,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       .filter(({ row }: any) =>
         AI_REVIEW_TYPES.has(String(row.type || '')) &&
         (row.requiresManual === true || row.needsReview === true) &&
+        row.teacherScore == null &&
         String(row.answer == null ? '' : row.answer).trim().length > 0
       );
 
@@ -1021,7 +1131,13 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async grade(userId: string, attemptId: string, scores: Record<string, unknown>, feedback?: string) {
+  async grade(
+    userId: string,
+    attemptId: string,
+    scores: Record<string, unknown>,
+    feedback?: string,
+    options?: { requireUnscored?: boolean; aiBatchItemId?: number }
+  ) {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
@@ -1055,6 +1171,9 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
         const row = questions[index];
         if (!row) throw errors.validation('شماره سؤال نامعتبر است.');
         const label = String(row.text || '').slice(0, 40);
+        if (options?.requireUnscored && row.teacherScore != null) {
+          throw errors.conflict('این پاسخ پیش‌تر توسط معلم نمره‌گذاری شده است؛ پیشنهاد هوش مصنوعی اعمال نشد.');
+        }
         if (this.adjustAnswerRow(row, map[key], label)) {
           row.adjustedAt = new Date().toISOString();
           row.adjustedBy = userId;
@@ -1086,6 +1205,18 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
           updatedAt: new Date()
         }
       );
+      if (options?.aiBatchItemId != null) {
+        const approvedItem = await tx.query(
+          `UPDATE ai_exam_grading_batch_items
+              SET status = 'approved', updated_at = now()
+            WHERE id = $1 AND status = 'ready_for_review'
+          RETURNING id`,
+          [options.aiBatchItemId]
+        );
+        if (!approvedItem.length) {
+          throw errors.conflict('پیشنهاد این پاسخ‌برگ قبلاً بررسی شده یا دیگر آمادهٔ تأیید نیست.');
+        }
+      }
       await this.audit.record({
         workspaceId: attempt.workspaceId,
         actorUserId: userId,

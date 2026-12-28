@@ -4665,6 +4665,9 @@
     const select = D.select(ordered.map((exam) => ({ value: exam.id, label: exam.title })), ordered[0] ? ordered[0].id : '');
     const tableHost = h('div');
     const reportHost = h('div');
+    const batchHost = h('div');
+    let activeBatch = null;
+    let batchPollTimer = null;
     // The error slot for a failed exam switch, kept apart from the sheets and
     // the stats so a stale selection never survives under a new exam.
     const errorHost = h('div');
@@ -4677,7 +4680,7 @@
       fetch: (query) => client().get('/exams/' + select.value + '/submissions?' + queryString(query))
     });
 
-    async function openSubmission(attemptId) {
+    async function openSubmission(attemptId, aiSuggestions) {
       const submission = await client().get('/submissions/' + attemptId);
       // Every question is adjustable — an automatically graded one included —
       // and a grouped true/false question is adjusted statement by statement.
@@ -4715,6 +4718,7 @@
               : JSON.stringify(question.answer == null ? '' : question.answer);
         const statements = Array.isArray(question.statements) ? question.statements : [];
         const autoMark = question.autoEarned != null ? question.autoEarned : question.earned;
+        const aiSuggestion = (Array.isArray(aiSuggestions) ? aiSuggestions : []).find((item) => item.questionId === question.questionId) || null;
         // The three marks stay apart: the question's own mark, the machine's
         // mark and the mark this answer will actually carry.
         const finalBadge = D.badge('نمرهٔ نهایی: —', 'green');
@@ -4780,6 +4784,30 @@
             input
           );
         });
+        if (aiSuggestion) {
+          const confidenceLabel = aiSuggestion.confidence === 'high' ? 'اطمینان بالا' : aiSuggestion.confidence === 'medium' ? 'اطمینان متوسط' : 'اطمینان پایین';
+          const suggestionActions = [];
+          if (score) {
+            suggestionActions.push(D.button('قرار دادن پیشنهاد در کادر نمره', {
+              variant: 'secondary',
+              small: true,
+              onclick: () => {
+                score.value = String(aiSuggestion.suggestedScore);
+                score.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+            }));
+          }
+          m.body.appendChild(h('div', { class: 'card' },
+            h('div', { class: 'card-head' },
+              h('strong', { text: 'پیشنهاد هوش مصنوعی' }),
+              D.badge(confidenceLabel, aiSuggestion.confidence === 'high' ? 'green' : 'orange')
+            ),
+            h('p', { text: 'نمرهٔ پیشنهادی: ' + U.faNum(aiSuggestion.suggestedScore) + ' از ' + U.faNum(aiSuggestion.maxScore) }),
+            aiSuggestion.rationale ? h('p', { class: 'small muted', text: 'دلیل: ' + aiSuggestion.rationale }) : null,
+            aiSuggestion.feedback ? h('p', { class: 'small muted', text: 'بازخورد پیشنهادی: ' + aiSuggestion.feedback }) : null,
+            suggestionActions
+          ));
+        }
         m.body.appendChild(
           h(
             'div',
@@ -5109,16 +5137,173 @@
       })();
     }
 
+    function batchStatusLabel(status) {
+      return ({
+        queued: 'در صف پردازش',
+        processing: 'در حال تصحیح',
+        completed: 'آماده بازبینی معلم',
+        completed_with_issues: 'پایان با موارد ناموفق',
+        ready_for_review: 'پیشنهاد مطمئن',
+        needs_teacher_review: 'نیازمند بررسی معلم',
+        approved: 'تأییدشده توسط معلم',
+        failed: 'ناموفق',
+        skipped: 'نیازی به تصحیح هوشمند ندارد'
+      })[status] || status || '—';
+    }
+
+    function renderBatch(batch) {
+      activeBatch = batch || null;
+      batchHost.textContent = '';
+      const exam = ordered.find((item) => item.id === select.value);
+      const start = D.button(batch && ['queued', 'processing'].includes(batch.status)
+        ? 'دسته در حال اجراست' : 'شروع تصحیح هوشمند گروهی', {
+        variant: 'primary',
+        small: true,
+        disabled: !exam || exam.status !== 'published' || !!(batch && ['queued', 'processing'].includes(batch.status)),
+        onclick: () => startBatch()
+      });
+      const intro = h('p', { class: 'muted small', text: 'فقط پاسخ‌های متنیِ حل‌نشده (جای خالی، پاسخ کوتاه و تشریحی) بررسی می‌شوند؛ سؤال‌های عینی همچنان با تصحیح خودکار سامانه نمره می‌گیرند.' });
+      if (!batch) {
+        batchHost.appendChild(h('div', { class: 'card' },
+          h('div', { class: 'card-head' }, h('h3', { text: 'تصحیح هوشمند گروهی' }), start),
+          intro,
+          h('p', { class: 'small muted', text: 'برای آزمون انتخاب‌شده هنوز دسته‌ای ساخته نشده است.' })
+        ));
+        return;
+      }
+
+      const percent = batch.total ? Math.min(100, Math.round((batch.processed / batch.total) * 100)) : 100;
+      const ready = (batch.items || []).filter((item) => item.status === 'ready_for_review');
+      const needsReview = (batch.items || []).filter((item) => item.status === 'needs_teacher_review');
+      const failed = (batch.items || []).filter((item) => item.status === 'failed');
+      const approved = (batch.items || []).filter((item) => item.status === 'approved');
+      const actions = h('div', { class: 'btn-row' }, start);
+      if (ready.length) {
+        actions.appendChild(D.button('تأیید همه پیشنهادهای مطمئن (' + U.faNum(ready.length) + ')', {
+          variant: 'success',
+          small: true,
+          onclick: () => approveReadyBatch(batch)
+        }));
+      }
+      if (failed.length && !['queued', 'processing'].includes(batch.status)) {
+        actions.appendChild(D.button('تلاش دوباره برای موارد ناموفق', {
+          variant: 'secondary',
+          small: true,
+          onclick: () => retryBatch(batch)
+        }));
+      }
+      const itemLine = (item, index) => h('div', { class: 'list-row' },
+        h('div', null,
+          h('strong', { text: item.studentName || ('پاسخ‌برگ ' + U.faNum(index + 1)) }),
+          h('div', { class: 'small muted', text: U.faNum((item.suggestions || []).length) + ' پیشنهاد · ' + (item.model || item.provider || 'مدل ثبت نشده') })
+        ),
+        D.badge(batchStatusLabel(item.status), item.status === 'approved' ? 'green' : item.status === 'ready_for_review' ? 'green' : item.status === 'needs_teacher_review' || item.status === 'failed' ? 'orange' : 'gray'),
+        D.button('مشاهده پاسخ‌برگ', { variant: 'ghost', small: true, onclick: () => ctx().withBusy(null, () => openSubmission(item.attemptId, item.suggestions))() })
+      );
+      const rows = [];
+      (batch.items || []).forEach((item, index) => {
+        if (item.status === 'ready_for_review' || item.status === 'needs_teacher_review' || item.status === 'failed') rows.push(itemLine(item, index));
+      });
+      batchHost.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: 'تصحیح هوشمند گروهی' }),
+          D.badge(batchStatusLabel(batch.status), batch.status === 'completed' ? 'green' : batch.status === 'completed_with_issues' ? 'orange' : 'violet')
+        ),
+        intro,
+        h('div', { class: 'stats-grid' },
+          D.statCard('پاسخ‌برگ‌های واجد شرایط', U.faNum(batch.total), '', 'reports', 'blue'),
+          D.statCard('پردازش‌شده', U.faNum(batch.processed), '', 'check', 'green'),
+          D.statCard('نیازمند بررسی', U.faNum(batch.reviewRequired), '', 'warning', 'orange'),
+          D.statCard('ناموفق', U.faNum(batch.failed), '', 'warning', 'red')
+        ),
+        h('div', { class: 'progress' }, h('span', { style: { width: percent + '%' } })),
+        h('p', { class: 'small muted', text: U.faNum(percent) + '٪ تکمیل · ' + U.faNum(ready.length) + ' پیشنهاد مطمئن · ' + U.faNum(approved.length) + ' پاسخ‌برگ تأییدشده توسط معلم' }),
+        actions,
+        needsReview.length ? h('p', { class: 'small muted', text: 'موارد نیازمند بررسی جدا نگه داشته شده‌اند و در تأیید گروهی اعمال نمی‌شوند.' }) : null,
+        rows.length ? h('div', { class: 'stack-list' }, rows.slice(0, 30)) : h('p', { class: 'small muted', text: 'موردی برای بازبینی یا اقدام باقی نمانده است.' }),
+        (batch.items || []).length > 30 ? h('p', { class: 'small muted', text: 'برای جلوگیری از شلوغی، فقط ۳۰ مورد نخست نمایش داده شده‌اند.' }) : null
+      ));
+    }
+
+    async function loadBatch(examId) {
+      if (batchPollTimer) clearTimeout(batchPollTimer);
+      batchPollTimer = null;
+      try {
+        const batch = await client().get('/exams/' + examId + '/ai-grading-batches/latest');
+        if (select.value !== examId) return;
+        renderBatch(batch);
+        if (batch && ['queued', 'processing'].includes(batch.status) && state().view === 'grading') {
+          batchPollTimer = setTimeout(() => { void loadBatch(examId); }, 5000);
+        }
+      } catch (error) {
+        if (select.value === examId) ctx().setView(batchHost, ctx().errorBox(error.message || 'وضعیت تصحیح هوشمند بارگذاری نشد.'));
+      }
+    }
+
+    async function startBatch() {
+      const examId = select.value;
+      if (!examId) return;
+      await ctx().withBusy(null, async () => {
+        const batch = await client().post('/exams/' + examId + '/ai-grading-batches');
+        renderBatch(batch);
+        D.toast('دستهٔ تصحیح هوشمند ثبت شد.', 'success');
+        if (['queued', 'processing'].includes(batch.status)) {
+          if (batchPollTimer) clearTimeout(batchPollTimer);
+          batchPollTimer = setTimeout(() => { void loadBatch(examId); }, 1500);
+        }
+      })();
+    }
+
+    async function approveReadyBatch(batch) {
+      const count = (batch.items || []).filter((item) => item.status === 'ready_for_review').length;
+      if (!count) return;
+      const ok = await D.confirmDialog({
+        title: 'تأیید پیشنهادهای مطمئن هوش مصنوعی',
+        message: 'پیشنهادهای با اطمینان بالا برای ' + U.faNum(count) + ' پاسخ‌برگ در نمرهٔ معلم ثبت شوند؟',
+        detail: 'فقط پیشنهادهای کامل و با اطمینان بالا اعمال می‌شوند. موارد نیازمند بررسی جدا می‌مانند. هیچ پاسخ‌برگی نهایی یا نتیجه‌ای منتشر نمی‌شود.',
+        confirmText: 'تأیید و ثبت نمره‌ها'
+      });
+      if (!ok) return;
+      await ctx().withBusy(null, async () => {
+        const result = await client().post('/ai-grading-batches/' + batch.batchId + '/approve-ready');
+        renderBatch(result);
+        D.toast('پیشنهادهای مطمئن ثبت شدند: ' + U.faNum(result.approval && result.approval.approved || 0) + ' پاسخ‌برگ.', 'success');
+        await load();
+      })();
+    }
+
+    async function retryBatch(batch) {
+      const ok = await D.confirmDialog({
+        title: 'تلاش دوباره',
+        message: 'پردازش پاسخ‌برگ‌های ناموفق دوباره انجام شود؟',
+        detail: 'پیشنهادهای قبلی و نمره‌های ثبت‌شدهٔ معلم تغییر نمی‌کنند.',
+        confirmText: 'شروع دوباره'
+      });
+      if (!ok) return;
+      await ctx().withBusy(null, async () => {
+        const result = await client().post('/ai-grading-batches/' + batch.batchId + '/retry-failed');
+        renderBatch(result);
+        D.toast('موارد ناموفق دوباره در صف قرار گرفتند.', 'success');
+        if (['queued', 'processing'].includes(result.status)) {
+          if (batchPollTimer) clearTimeout(batchPollTimer);
+          batchPollTimer = setTimeout(() => { void loadBatch(select.value); }, 1500);
+        }
+      })();
+    }
+
     async function load() {
       ctx().setView(errorHost, []);
       if (!select.value) {
         current = null;
         setEmpty();
+        renderBatch(null);
         return;
       }
       // The selection changed, so nothing from the previously selected exam may
       // stay on screen — not even while the new one loads.
       current = null;
+      if (batchPollTimer) clearTimeout(batchPollTimer);
+      batchPollTimer = null;
       const examId = select.value;
       ctx().setView(reportHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
       ctx().setView(tableHost, h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
@@ -5188,6 +5373,7 @@
           })
         );
       }
+      await loadBatch(examId);
       ctx().setView(reportHost, [
         h('div', { class: 'stats-grid' },
           D.statCard('شرکت‌کنندگان', U.faNum(report.attempts), '', 'users', 'blue'),
@@ -5202,6 +5388,7 @@
     function setEmpty() {
       ctx().setView(tableHost, D.emptyState('آزمونی برای گزارش نیست.', 'ابتدا آزمون منتشر و تخصیص دهید.'));
       ctx().setView(reportHost, []);
+      renderBatch(null);
     }
 
     toolbar.appendChild(D.button('خروجی CSV', { variant: 'secondary', small: true, icon: 'download', onclick: exportCsv }));
@@ -5211,6 +5398,7 @@
       ctx().pageHead('نتایج و تصحیح', 'نمره‌دهی، نهایی‌سازی، انتشار نتیجه و خروجی گزارش'),
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'انتخاب آزمون' }), select, toolbar)),
       errorHost,
+      batchHost,
       reportHost,
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'پاسخ‌برگ‌ها' })), tableHost)
     ]);
