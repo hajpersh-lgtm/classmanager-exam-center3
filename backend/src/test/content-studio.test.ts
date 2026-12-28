@@ -2586,7 +2586,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       mode = 'empty';
       const usedBeforeFailure = await monthlyUsed();
       const failed = await call('POST', '/admin/content-studio/generate', generateBody('سهمیه شکست خروجی', 2));
-      assert.equal(failed.status, 429, JSON.stringify(failed.body));
+      assert.equal(failed.status, 502, JSON.stringify(failed.body));
       const failedUsage = await ctx.dataSource.query(
         `SELECT id, status, question_count, reserved_questions, prompt_tokens, completion_tokens,
                 total_tokens, estimated_cost, currency
@@ -5634,7 +5634,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      assert.equal(failed.status, 502, JSON.stringify(failed.body));
+      assert.equal(failed.status, 429, JSON.stringify(failed.body));
       assert.equal(capturedKey, secretP2, 'the next request must resolve the newly active shared credential');
       const p2Failed = (await ctx.dataSource.query(
         `SELECT status, is_active FROM ai_content_provider_credentials WHERE id = $1 AND scope = 'ai_gateway'`,
