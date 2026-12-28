@@ -780,7 +780,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
 
   /** One leased attempt per tick; leases recover work after process restarts. */
   private async processAiGradingBatchQueue(): Promise<void> {
-    if (this.aiBatchWorkerRunning) return;
+    if (this.aiBatchWorkerStopping || this.aiBatchWorkerRunning) return;
     this.aiBatchWorkerRunning = true;
     let batchId: string | null = null;
     try {
