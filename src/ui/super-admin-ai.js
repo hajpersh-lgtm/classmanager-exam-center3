@@ -1,11 +1,8 @@
 /*
  * Server mode — super admin: central AI operations.
  *
- * Two views over the same real ledger:
- *  - مصرف: aggregated usage by feature/provider/day, the raw request table and
- *    a refund control for failed requests;
- *  - سهمیه‌ها: each teacher's effective daily limit and today's consumption,
- *    with a limit change and a controlled grant/charge.
+ * Central AI operations: usage, teacher quotas, task routing, provider
+ * credentials and per-task spend controls over the shared AI gateway.
  *
  * Every write asks for the current password and a written reason; the server
  * re-checks the permission, the scoped confirmation and the reason, and writes
@@ -893,18 +890,20 @@
     const quotaButton = D.button('سهمیه‌ها', { variant: 'ghost', icon: 'users', onclick: () => show('quotas') });
     const routingButton = D.button('مسیریابی وظایف', { variant: 'ghost', icon: 'git-branch', onclick: () => show('routing') });
     const providersButton = D.button('ارائه‌دهندگان و کلیدها', { variant: 'ghost', icon: 'key-round', onclick: () => show('providers') });
+    const costButton = D.button('هزینه و بودجه', { variant: 'ghost', icon: 'wallet', onclick: () => show('costs') });
     let view = 'usage';
 
     function show(next) {
       view = next;
-      [usageButton, quotaButton, routingButton, providersButton].forEach((button, index) => {
-        const active = ['usage', 'quotas', 'routing', 'providers'][index] === view;
+      [usageButton, quotaButton, routingButton, providersButton, costButton].forEach((button, index) => {
+        const active = ['usage', 'quotas', 'routing', 'providers', 'costs'][index] === view;
         button.className = 'btn ' + (active ? 'btn-secondary' : 'btn-ghost');
       });
       host.textContent = '';
       if (view === 'usage') renderUsage(host);
       else if (view === 'quotas') renderQuotas(host);
       else if (view === 'routing') renderRouting(host);
+      else if (view === 'costs') renderCostControls(host);
       else renderProviders(host);
     }
 
@@ -913,6 +912,7 @@
         usageButton,
         routingButton,
         providersButton,
+        costButton,
         quotaButton
       ]),
       statusHost,
