@@ -3212,3 +3212,128 @@ input.runner-answer { min-height: 48px; }
   .ai-provider-workspace .card-head { flex-wrap: wrap; }
   .ai-provider-workspace .card-head h3 { width: 100%; }
 }
+
+
+/* Complete AI Control Center visual system */
+.ai-admin-page {
+  --ai-ink: #292044;
+  --ai-muted: #786f8c;
+  --ai-border: #eee8f7;
+  --ai-violet: #7650c8;
+  --ai-violet-soft: #f3effc;
+  --ai-pink: #e879ad;
+  color: var(--ai-ink);
+  display: grid;
+  gap: 18px;
+}
+.ai-admin-hero {
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 154px;
+  padding: clamp(20px, 4vw, 34px);
+  border: 1px solid #eee6fa;
+  border-radius: 25px;
+  background: radial-gradient(circle at 88% 20%, rgba(232,121,173,.16), transparent 30%), linear-gradient(115deg,#fff 0%,#f8f4ff 100%);
+}
+.ai-admin-hero-copy { position: relative; z-index: 1; }
+.ai-admin-eyebrow {
+  display: inline-block;
+  color: var(--ai-violet);
+  font-size: .68rem;
+  font-weight: 900;
+  letter-spacing: .13em;
+  margin-bottom: 9px;
+}
+.ai-admin-hero h1 {
+  margin: 0 0 7px;
+  color: var(--ai-ink);
+  font-size: clamp(1.35rem, 3vw, 1.9rem);
+  font-weight: 900;
+  letter-spacing: -.04em;
+}
+.ai-admin-hero p { margin: 0; color: var(--ai-muted); line-height: 1.9; }
+.ai-admin-hero-mark {
+  width: 86px; height: 86px; flex: 0 0 86px;
+  display: grid; place-items: center;
+  border-radius: 27px;
+  transform: rotate(-8deg);
+  background: linear-gradient(145deg,#7650c8,#bd70c4);
+  box-shadow: 0 13px 28px rgba(118,80,200,.22);
+}
+.ai-admin-hero-mark span { color: white; font-size: 1.65rem; font-weight: 900; transform: rotate(8deg); }
+.ai-admin-nav {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--ai-border);
+  border-radius: 17px;
+  background: #fff;
+  scrollbar-width: thin;
+}
+.ai-admin-nav .btn {
+  flex: 0 0 auto;
+  border-radius: 12px;
+  min-height: 42px;
+  font-weight: 750;
+}
+.ai-admin-nav .btn-secondary {
+  color: #fff;
+  border-color: transparent;
+  background: linear-gradient(110deg,#7650c8,#9860c6);
+  box-shadow: 0 5px 13px rgba(118,80,200,.16);
+}
+.ai-admin-status, .ai-admin-content { min-width: 0; display: grid; gap: 15px; }
+.ai-admin-page .card,
+.ai-admin-content .card {
+  min-width: 0;
+  border: 1px solid var(--ai-border);
+  border-radius: 20px;
+  background: linear-gradient(150deg,#fff 0%,#fdfbff 100%);
+  box-shadow: 0 7px 25px rgba(55,35,89,.045);
+  padding: clamp(15px,2.4vw,23px);
+}
+.ai-admin-page .card-head { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:14px; }
+.ai-admin-page .card-head h3 { margin:0; color:var(--ai-ink); font-size:1.04rem; font-weight:850; }
+.ai-admin-page .small.muted { color:var(--ai-muted); line-height:1.9; }
+.ai-admin-page .grid-2 { gap:14px; align-items:start; }
+.ai-admin-page input:not([type=checkbox]):not([type=radio]),
+.ai-admin-page select,
+.ai-admin-page textarea {
+  border:1px solid #e8e0f2; border-radius:12px; background:#fff;
+  min-height:44px; transition:border-color .15s,box-shadow .15s;
+}
+.ai-admin-page input:focus,
+.ai-admin-page select:focus,
+.ai-admin-page textarea:focus {
+  outline:0; border-color:#9b7cda; box-shadow:0 0 0 3px rgba(118,80,200,.11);
+}
+.ai-admin-page .btn-primary,
+.ai-admin-page button.btn-primary {
+  border-radius:12px; font-weight:800;
+  background:linear-gradient(110deg,#7650c8,#a45fc2);
+  box-shadow:0 5px 14px rgba(118,80,200,.16);
+}
+.ai-admin-page .data-table-wrap,
+.ai-admin-page .table-wrap { max-width:100%; overflow-x:auto; border:1px solid var(--ai-border); border-radius:14px; }
+.ai-admin-page table { min-width:620px; }
+.ai-admin-page .notice { border-radius:14px; line-height:1.9; }
+.ai-admin-page .stats-grid,
+.ai-admin-page .stat-grid { gap:12px; }
+.ai-provider-workspace { display:grid; gap:16px; }
+.ai-provider-workspace > .card:first-of-type {
+  border-top: 3px solid transparent;
+  border-image: linear-gradient(90deg,var(--ai-violet),var(--ai-pink)) 1;
+}
+@media (max-width:700px) {
+  .ai-admin-page { gap:12px; }
+  .ai-admin-hero { min-height:130px; padding:19px; border-radius:19px; }
+  .ai-admin-hero-mark { width:58px; height:58px; flex-basis:58px; border-radius:19px; }
+  .ai-admin-hero-mark span { font-size:1.2rem; }
+  .ai-admin-nav { margin-inline:-2px; border-radius:14px; }
+  .ai-admin-nav .btn { min-height:40px; padding-inline:12px; font-size:.82rem; }
+  .ai-admin-page .card { border-radius:16px; padding:15px; }
+  .ai-admin-page .grid-2 { grid-template-columns:minmax(0,1fr); }
+}
