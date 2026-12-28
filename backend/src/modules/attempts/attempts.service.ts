@@ -760,8 +760,8 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Applies only complete, high-confidence AI suggestions after an explicit
-   * teacher action. Each answer sheet is locked at the batch-item level while
-   * its ordinary grading transaction runs; no sheet is finalized or released.
+   * teacher action. The existing grading transaction also marks the batch item
+   * approved, so the score and approval state commit together.
    */
   async approveReadyAiGradingBatch(userId: string, batchId: string) {
     const batches = await this.dataSource.query(
@@ -776,7 +776,8 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     }
 
     const ready = await this.dataSource.query(
-      `SELECT id FROM ai_exam_grading_batch_items
+      `SELECT id, attempt_id, suggestions
+         FROM ai_exam_grading_batch_items
         WHERE batch_id = $1 AND status = 'ready_for_review'
         ORDER BY id ASC`,
       [batchId]
@@ -784,60 +785,54 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     let approved = 0;
     const failures: Array<{ itemId: number; code: string }> = [];
 
-    for (const candidate of ready) {
+    for (const item of ready) {
       try {
-        const applied = await this.dataSource.transaction(async (tx) => {
-          const locked = await tx.query(
-            `SELECT id, attempt_id, suggestions, status
-               FROM ai_exam_grading_batch_items
-              WHERE id = $1 AND batch_id = $2
-              FOR UPDATE`,
-            [candidate.id, batchId]
-          );
-          const item = locked[0];
-          if (!item || item.status !== 'ready_for_review') return false;
+        const records = await this.grading.find({ where: { attemptId: item.attempt_id } });
+        const record = records[0];
+        if (!record || record.status === 'finalized') {
+          throw errors.conflict('پاسخ‌برگ برای تأیید پیشنهادها در دسترس نیست یا نهایی شده است.');
+        }
+        const questions: any[] = Array.isArray(record.details?.questions) ? record.details.questions : [];
+        const suggestions = Array.isArray(item.suggestions) ? item.suggestions : [];
+        if (!suggestions.length) throw errors.validation('پیشنهاد معتبری برای تأیید وجود ندارد.');
 
-          const records = await this.grading.find({ where: { attemptId: item.attempt_id } });
-          const record = records[0];
-          if (!record || record.status === 'finalized') {
-            throw errors.conflict('پاسخ‌برگ برای تأیید پیشنهادها در دسترس نیست یا نهایی شده است.');
+        const scores: Record<string, unknown> = {};
+        const seen = new Set<string>();
+        for (const suggestion of suggestions) {
+          const questionId = String(suggestion?.questionId || '');
+          const index = questions.findIndex((row) => String(row?.questionId || '') === questionId);
+          const row = index >= 0 ? questions[index] : null;
+          const score = Number(suggestion?.suggestedScore);
+          if (!row || seen.has(questionId) ||
+              !['fill', 'short', 'essay'].includes(String(row.type || '')) ||
+              (row.requiresManual !== true && row.needsReview !== true) ||
+              row.teacherScore != null ||
+              !String(row.answer == null ? '' : row.answer).trim() ||
+              suggestion.confidence !== 'high' ||
+              !Number.isFinite(score) || score < 0 || score > Number(row.points) ||
+              Math.abs(score * 4 - Math.round(score * 4)) > 0.000001) {
+            throw errors.validation('یکی از پیشنهادها دیگر شرایط تأیید امن را ندارد؛ پاسخ‌برگ را دستی بررسی کنید.');
           }
-          const questions: any[] = Array.isArray(record.details?.questions) ? record.details.questions : [];
-          const suggestions = Array.isArray(item.suggestions) ? item.suggestions : [];
-          if (!suggestions.length) throw errors.validation('پیشنهاد معتبری برای تأیید وجود ندارد.');
+          seen.add(questionId);
+          scores[String(index)] = score;
+        }
 
-          const scores: Record<string, unknown> = {};
-          const seen = new Set<string>();
-          for (const suggestion of suggestions) {
-            const questionId = String(suggestion?.questionId || '');
-            const index = questions.findIndex((row) => String(row?.questionId || '') === questionId);
-            const row = index >= 0 ? questions[index] : null;
-            const score = Number(suggestion?.suggestedScore);
-            if (!row || seen.has(questionId) ||
-                !['fill', 'short', 'essay'].includes(String(row.type || '')) ||
-                (row.requiresManual !== true && row.needsReview !== true) ||
-                !String(row.answer == null ? '' : row.answer).trim() ||
-                suggestion.confidence !== 'high' ||
-                !Number.isFinite(score) || score < 0 || score > Number(row.points) ||
-                Math.abs(score * 4 - Math.round(score * 4)) > 0.000001) {
-              throw errors.validation('یکی از پیشنهادها دیگر شرایط تأیید امن را ندارد؛ پاسخ‌برگ را دستی بررسی کنید.');
-            }
-            seen.add(questionId);
-            scores[String(index)] = score;
-          }
-          await this.grade(userId, item.attempt_id, scores);
-          await tx.query(
-            `UPDATE ai_exam_grading_batch_items
-                SET status = 'approved', updated_at = now()
-              WHERE id = $1 AND status = 'ready_for_review'`,
-            [item.id]
-          );
-          return true;
+        await this.grade(userId, item.attempt_id, scores, undefined, {
+          requireUnscored: true,
+          aiBatchItemId: Number(item.id)
         });
-        if (applied) approved += 1;
+        approved += 1;
       } catch (error: any) {
+        const current = await this.dataSource.query(
+          'SELECT status FROM ai_exam_grading_batch_items WHERE id = $1',
+          [item.id]
+        );
+        if (current[0]?.status === 'approved') {
+          approved += 1;
+          continue;
+        }
         failures.push({
-          itemId: Number(candidate.id),
+          itemId: Number(item.id),
           code: String(error?.code || 'AI_GRADING_APPROVAL_FAILED').slice(0, 100)
         });
       }
@@ -1117,7 +1112,13 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async grade(userId: string, attemptId: string, scores: Record<string, unknown>, feedback?: string) {
+  async grade(
+    userId: string,
+    attemptId: string,
+    scores: Record<string, unknown>,
+    feedback?: string,
+    options?: { requireUnscored?: boolean; aiBatchItemId?: number }
+  ) {
     const attempt = await this.attempts.findOne({ where: { id: attemptId } });
     if (!attempt) throw errors.notFound('پاسخ‌برگ پیدا نشد.');
     await this.access.requireManager(userId, attempt.workspaceId);
@@ -1151,6 +1152,9 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
         const row = questions[index];
         if (!row) throw errors.validation('شماره سؤال نامعتبر است.');
         const label = String(row.text || '').slice(0, 40);
+        if (options?.requireUnscored && row.teacherScore != null) {
+          throw errors.conflict('این پاسخ پیش‌تر توسط معلم نمره‌گذاری شده است؛ پیشنهاد هوش مصنوعی اعمال نشد.');
+        }
         if (this.adjustAnswerRow(row, map[key], label)) {
           row.adjustedAt = new Date().toISOString();
           row.adjustedBy = userId;
@@ -1182,6 +1186,18 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
           updatedAt: new Date()
         }
       );
+      if (options?.aiBatchItemId != null) {
+        const approvedItem = await tx.query(
+          `UPDATE ai_exam_grading_batch_items
+              SET status = 'approved', updated_at = now()
+            WHERE id = $1 AND status = 'ready_for_review'
+          RETURNING id`,
+          [options.aiBatchItemId]
+        );
+        if (!approvedItem.length) {
+          throw errors.conflict('پیشنهاد این پاسخ‌برگ قبلاً بررسی شده یا دیگر آمادهٔ تأیید نیست.');
+        }
+      }
       await this.audit.record({
         workspaceId: attempt.workspaceId,
         actorUserId: userId,
