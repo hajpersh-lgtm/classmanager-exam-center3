@@ -97,13 +97,15 @@ test('AI grading sends only non-empty fill, short and essay answers', async () =
         requiresManual: true
       })),
       { type: 'essay', questionId: 'empty-essay', answer: '   ', requiresManual: true },
-      { type: 'fill', questionId: 'auto-fill', answer: 'exact answer', needsReview: false, requiresManual: false }
+      { type: 'fill', questionId: 'auto-fill', answer: 'exact answer', needsReview: false, requiresManual: false },
+      { type: 'essay', questionId: 'already-scored', answer: 'previously reviewed', requiresManual: true, teacherScore: 1 }
     ]
   });
   await harness.service.suggestAiGrading(teacher, '33333333-3333-3333-3333-333333333333');
   assert.equal(harness.gatewayCalls(), 1);
   for (const type of supported) assert.ok(harness.lastPrompt().includes(type === 'fill' ? 'student response 0' : type === 'short' ? 'student response 1' : 'student response 2'));
   assert.ok(!harness.lastPrompt().includes('empty-essay'));
+  assert.ok(!harness.lastPrompt().includes('previously reviewed'));
 });
 
 test('exam-wide batch eligibility includes only unresolved non-empty text answers', () => {
