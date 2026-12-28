@@ -161,7 +161,7 @@ export class ContentStudioController {
   @Post('generate')
   async generate(@CurrentPrincipal() principal: Principal, @Body() body: any, @Req() req: any) {
     const actor = await this.actor(principal);
-    return this.generation.create(actor, body, { ip: ipOf(req) });
+    return this.generation.create(actor, body, principal, { ip: ipOf(req) });
   }
 
   @Get('requests')
@@ -173,7 +173,7 @@ export class ContentStudioController {
   @Post('requests/:id/continue')
   async continueRequest(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Req() req: any) {
     const actor = await this.actor(principal);
-    return this.generation.continueRequest(actor, id, { ip: ipOf(req) });
+    return this.generation.continueRequest(actor, id, principal, { ip: ipOf(req) });
   }
 
   // --------------------------------------------------------------- review
