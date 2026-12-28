@@ -61,7 +61,8 @@ export class AttemptsService {
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(GradingRecord) private readonly grading: Repository<GradingRecord>,
     @InjectRepository(PublishedResult) private readonly results: Repository<PublishedResult>,
-    @InjectRepository(ExamProctoringEvent) private readonly proctoring: Repository<ExamProctoringEvent>
+    @InjectRepository(ExamProctoringEvent) private readonly proctoring: Repository<ExamProctoringEvent>,
+    private readonly aiGateway: AiGatewayService
   ) {}
 
   // ------------------------------------------------------------- student side
@@ -626,9 +627,20 @@ export class AttemptsService {
 
     const details: any = record.details || {};
     const snapshot = attempt.snapshot as unknown as ExamSnapshot;
+    // AI is deliberately limited to the three text-answer types the
+    // deterministic grader cannot reliably resolve. Objective formats
+    // (MCQ, multi-select, true/false, matching and numeric) must never be
+    // sent to a provider, even if a legacy/corrupt grading row is flagged.
+    // Unanswered text responses are also not sent: an empty response earns
+    // zero and does not need semantic interpretation.
+    const AI_REVIEW_TYPES = new Set(['fill', 'short', 'essay']);
     const reviewRows = (details.questions || [])
       .map((row: any, index: number) => ({ row, index }))
-      .filter(({ row }: any) => row.requiresManual === true || row.needsReview === true);
+      .filter(({ row }: any) =>
+        AI_REVIEW_TYPES.has(String(row.type || '')) &&
+        (row.requiresManual === true || row.needsReview === true) &&
+        String(row.answer == null ? '' : row.answer).trim().length > 0
+      );
 
     if (!reviewRows.length) {
       return { taskKey: 'exam.grading', suggestions: [], message: 'سؤالی برای بازبینی هوشمند وجود ندارد.' };
