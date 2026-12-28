@@ -823,9 +823,10 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       try {
         const result = await this.suggestAiGrading(principal, item.attempt_id);
         const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
-        const complete = suggestions.length === Number(result.expectedCount || 0);
-        const status = !suggestions.length ? 'skipped' :
-          !complete || suggestions.some((entry: any) => entry.confidence !== 'high')
+        const expectedCount = Number(result.expectedCount || 0);
+        const complete = suggestions.length === expectedCount;
+        const status = expectedCount === 0 ? 'skipped' :
+          !suggestions.length || !complete || suggestions.some((entry: any) => entry.confidence !== 'high')
             ? 'needs_teacher_review' : 'ready_for_review';
         await this.dataSource.query(
           `UPDATE ai_exam_grading_batch_items
@@ -921,7 +922,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       );
 
     if (!reviewRows.length) {
-      return { taskKey: 'exam.grading', suggestions: [], message: 'سؤالی برای بازبینی هوشمند وجود ندارد.' };
+      return { taskKey: 'exam.grading', suggestions: [], expectedCount: 0, message: 'سؤالی برای بازبینی هوشمند وجود ندارد.' };
     }
 
     const questions = reviewRows.map(({ row, index }: any) => {
