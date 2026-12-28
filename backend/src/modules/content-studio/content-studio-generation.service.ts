@@ -821,6 +821,8 @@ export class ContentStudioGenerationService {
 
     try {
     const usage = {
+      provider: generation.provider,
+      model: generation.model,
       promptTokens: generation.usage?.promptTokens ?? null,
       completionTokens: generation.usage?.completionTokens ?? null,
       totalTokens: generation.usage?.totalTokens ?? null,
