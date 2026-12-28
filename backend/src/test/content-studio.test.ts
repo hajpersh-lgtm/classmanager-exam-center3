@@ -1037,7 +1037,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
-    const previousAllowPaid = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousAllowPaid = process.env.AI_PROVIDER_ALLOW_GEMINI;
     try {
       const prohibited = await uploadSource(
         { title: 'کتاب ممنوع', licenseStatus: 'prohibited' },
@@ -1117,7 +1117,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_API_KEY = 'fake-key-for-policy-check';
       // Allow the unknown-cost provider at the server level so the request
       // reaches the source-license gate instead of stopping at provider policy.
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
       const blockedExternal = await call('POST', '/admin/content-studio/generate', {
         sourceId: internal.body.id,
         count: 1,
@@ -1136,8 +1136,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
-      if (previousAllowPaid === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllowPaid;
+      if (previousAllowPaid === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllowPaid;
 
       const internalOk = await call('POST', '/admin/content-studio/generate', {
         sourceId: internal.body.id,
@@ -1225,8 +1225,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
-      if (previousAllowPaid === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllowPaid;
+      if (previousAllowPaid === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllowPaid;
       registry.register(original);
     }
   });
@@ -1235,7 +1235,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
-    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousAllow = process.env.AI_PROVIDER_ALLOW_GEMINI;
 
     const derivative = await uploadSource(
       { title: 'کتاب مشتق', licenseStatus: 'derivative_allowed' },
@@ -1358,7 +1358,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = 'gemini';
       process.env.AI_MODEL = 'gemini-2.5-flash';
       process.env.AI_API_KEY = 'fake-key-for-policy-check';
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
       const externalBlocked = await call('POST', '/admin/content-studio/generate', {
         sourceId: derivative.body.id,
         count: 1,
@@ -1376,8 +1376,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
-      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (previousAllow === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllow;
     }
   });
 
@@ -1550,7 +1550,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
-    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousAllow = process.env.AI_PROVIDER_ALLOW_GEMINI;
     const settings = await call('PUT', '/admin/content-studio/settings', {
       dailyRequestLimit: 100,
       monthlyQuestionLimit: 1000,
@@ -1616,7 +1616,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = 'gemini';
       process.env.AI_MODEL = 'gemini-2.5-flash';
       process.env.AI_API_KEY = 'fake-key-for-policy-check';
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
 
       const source = await uploadExternal('کتاب رقابت خارجی');
       assert.equal(source.status, 201, JSON.stringify(source.body));
@@ -1839,8 +1839,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
-      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (previousAllow === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllow;
       if (originalGemini) registry.register(originalGemini);
     }
   });
@@ -2024,14 +2024,16 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
   });
 
   await t.test('provider paid/free classification is server-side and cannot be bypassed by request input', async () => {
-    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousGeminiOptIn = process.env.AI_PROVIDER_ALLOW_GEMINI;
+    const previousOpenAiOptIn = process.env.AI_PROVIDER_ALLOW_OPENAI;
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
     const { AiProviderRegistry } = await import('../modules/ai/providers/registry');
     const registry = ctx.app.get(AiProviderRegistry);
     try {
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      delete process.env.AI_PROVIDER_ALLOW_OPENAI;
       // A client-supplied isPaid=false does not make a paid provider free.
       const lieFree = await call('PATCH', '/admin/content-studio/providers/openai', { enabled: true, isPaid: false, model: 'gpt-test' });
       assert.equal(lieFree.status, 403, JSON.stringify(lieFree.body));
@@ -2052,8 +2054,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       const geminiRow = await ctx.dataSource.query(`SELECT is_paid FROM ai_content_providers WHERE provider = 'gemini'`);
       assert.equal(geminiRow[0].is_paid, false);
 
-      // Gemini becomes usable only with the explicit server opt-in.
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      // Gemini becomes usable only with its own explicit server opt-in.
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
       const geminiOptIn = await call('PATCH', '/admin/content-studio/providers/gemini', { enabled: true, isPaid: true, model: 'gemini-test' });
       assert.equal(geminiOptIn.status, 200, JSON.stringify(geminiOptIn.body));
       const geminiAllowed = geminiOptIn.body.items.find((item: any) => item.provider === 'gemini');
@@ -2061,7 +2063,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(geminiAllowed.costStatus, 'unknown');
       assert.equal(geminiAllowed.allowed, true);
       assert.equal(geminiAllowed.enabled, true);
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
 
       // Unknown providers are prohibited and never persisted as enabled.
       const unknown = await call('PATCH', '/admin/content-studio/providers/unknown-xyz', { enabled: true });
@@ -2072,11 +2074,11 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
 
       // Anything other than the exact server opt-in leaves paid disabled.
       for (const bad of ['', 'true', 'YES', '1', 'no', 'yes ']) {
-        process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = bad;
+        process.env.AI_PROVIDER_ALLOW_OPENAI = bad;
         const denied = await call('PATCH', '/admin/content-studio/providers/openai', { enabled: true, model: 'gpt-test' });
         assert.equal(denied.status, 403, `${JSON.stringify(bad)}: ${JSON.stringify(denied.body)}`);
       }
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_OPENAI;
 
       // The direct gateway execution path also enforces the same policy.
       let paidCalls = 0;
@@ -2098,8 +2100,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       );
       assert.equal(paidCalls, 0);
 
-      // Explicit server opt-in is the only way to enable and run it.
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      // OpenAI requires its own separate, explicit server opt-in.
+      process.env.AI_PROVIDER_ALLOW_OPENAI = 'yes';
       const enabled = await call('PATCH', '/admin/content-studio/providers/openai', { enabled: true, model: 'gpt-test' });
       assert.equal(enabled.status, 200, JSON.stringify(enabled.body));
       const openai = enabled.body.items.find((item: any) => item.provider === 'openai');
@@ -2110,7 +2112,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(paidCalls, 1);
 
       // Removing the opt-in disables it again at runtime without trusting the DB row.
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'true';
+      process.env.AI_PROVIDER_ALLOW_OPENAI = 'true';
       const listAfter = await call('GET', '/admin/content-studio/providers');
       const openaiAfter = listAfter.body.items.find((item: any) => item.provider === 'openai');
       assert.equal(openaiAfter.isPaid, true);
@@ -2123,8 +2125,10 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       const stored = await ctx.dataSource.query(`SELECT is_paid, enabled FROM ai_content_providers WHERE provider = 'openai'`);
       assert.equal(stored[0].is_paid, true);
     } finally {
-      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (previousGeminiOptIn === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousGeminiOptIn;
+      if (previousOpenAiOptIn === undefined) delete process.env.AI_PROVIDER_ALLOW_OPENAI;
+      else process.env.AI_PROVIDER_ALLOW_OPENAI = previousOpenAiOptIn;
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
@@ -2141,7 +2145,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
-    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousAllow = process.env.AI_PROVIDER_ALLOW_GEMINI;
     const rowBefore = await ctx.dataSource.query(`SELECT enabled FROM ai_content_providers WHERE provider = 'gemini'`);
     let geminiCalls = 0;
     registry.register({
@@ -2156,7 +2160,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = 'gemini';
       process.env.AI_MODEL = 'gemini-test';
       process.env.AI_API_KEY = 'fake-key-for-policy-check';
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
       await ctx.dataSource.query(`UPDATE ai_content_providers SET enabled = true WHERE provider = 'gemini'`);
 
       const description = await gateway.describe();
@@ -2183,7 +2187,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(httpDenied.body.error.code, 'AI_UNAVAILABLE');
       assert.equal(geminiCalls, 0);
 
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
       const allowed = await gateway.generate({ system: 's', prompt: 'p' });
       assert.equal(allowed.provider, 'gemini');
       assert.equal(geminiCalls, 1);
@@ -2196,8 +2200,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       else process.env.AI_MODEL = previousModel;
       if (previousKey === undefined) delete process.env.AI_API_KEY;
       else process.env.AI_API_KEY = previousKey;
-      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (previousAllow === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllow;
       await ctx.dataSource.query(`UPDATE ai_content_providers SET enabled = $1 WHERE provider = 'gemini'`, [
         rowBefore[0]?.enabled === true
       ]);
@@ -3464,7 +3468,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
-    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousAllow = process.env.AI_PROVIDER_ALLOW_GEMINI;
     const settings = await call('PUT', '/admin/content-studio/settings', {
       dailyRequestLimit: 100,
       monthlyQuestionLimit: 1000,
@@ -3525,7 +3529,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = 'studio-test';
       process.env.AI_MODEL = 'studio-test-model';
       process.env.AI_API_KEY = 'studio-test-key';
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
 
       const marker = 'INTERNAL_USE_SECRET_MARKER';
       const source = await uploadSource(
@@ -3589,7 +3593,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = 'gemini';
       process.env.AI_MODEL = 'gemini-2.5-flash';
       process.env.AI_API_KEY = 'fake-key-for-policy-check';
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
       const externalBlocked = await call('POST', '/admin/content-studio/generate', generateBody(sourceId, 'ارسال خارجی'));
       assert.equal(externalBlocked.status, 409, JSON.stringify(externalBlocked.body));
       assert.equal(externalBlocked.body.error.details.reason, 'external_send_not_allowed');
@@ -3635,7 +3639,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = 'studio-test';
       process.env.AI_MODEL = 'studio-test-model';
       process.env.AI_API_KEY = 'studio-test-key';
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
       const revocable = await uploadSource(
         { title: 'کتاب لغو مجوز داخلی', licenseStatus: 'derivative_allowed' },
         textPdf(['Chapter 1: Fractions', 'TEST_PARTIAL'], 'سلام کتاب لغو مجوز داخلی')
@@ -3658,8 +3662,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
-      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (previousAllow === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllow;
       if (originalGemini) registry.register(originalGemini);
       if (originalStudio) registry.register(originalStudio);
     }
@@ -3674,7 +3678,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
-    const previousAllow = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousAllow = process.env.AI_PROVIDER_ALLOW_GEMINI;
     const settings = await call('PUT', '/admin/content-studio/settings', {
       dailyRequestLimit: 100,
       monthlyQuestionLimit: 1000,
@@ -3735,7 +3739,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = 'gemini';
       process.env.AI_MODEL = 'gemini-2.5-flash';
       process.env.AI_API_KEY = 'fake-key-for-policy-check';
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
 
       const source = await uploadSource(
         {
@@ -4014,8 +4018,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
-      if (previousAllow === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllow;
+      if (previousAllow === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllow;
       if (originalGemini) registry.register(originalGemini);
     }
   });
@@ -5039,7 +5043,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const originalStudio = registry.resolve('studio-test')!;
     const createdIds: string[] = [];
     const previousTestLimit = process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
-    const previousAllowPaid = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+    const previousAllowPaid = process.env.AI_PROVIDER_ALLOW_GEMINI;
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
@@ -5080,7 +5084,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     };
 
     try {
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
       process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = '1000';
 
       // Access control: anonymous, teacher and student cannot reach any credential route.
@@ -5132,14 +5136,14 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       assert.equal(JSON.stringify(geminiStored.body).includes(secrets[4]), false);
 
       // Activating gemini (paid/unknown cost) requires the exact server opt-in.
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
       const geminiDenied = await call('POST', `/admin/content-studio/providers/credentials/${geminiStored.body.id}/activate`, {});
       assert.equal(geminiDenied.status, 403, JSON.stringify(geminiDenied.body));
-      process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+      process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
       const geminiAllowed = await call('POST', `/admin/content-studio/providers/credentials/${geminiStored.body.id}/activate`, {});
       assert.ok(geminiAllowed.status === 201 || geminiAllowed.status === 200, JSON.stringify(geminiAllowed.body));
       assert.equal(geminiAllowed.body.isActive, true);
-      delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
+      delete process.env.AI_PROVIDER_ALLOW_GEMINI;
 
       // Multiple credentials from the same and different supported providers.
       const credA = await createCredential({ displayName: 'کلید اصلی', providerKey: 'studio-test', apiKey: secrets[0] });
@@ -5377,8 +5381,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       registry.register(originalStudio);
       if (previousTestLimit === undefined) delete process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE;
       else process.env.CONTENT_STUDIO_CREDENTIAL_TEST_PER_MINUTE = previousTestLimit;
-      if (previousAllowPaid === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-      else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousAllowPaid;
+      if (previousAllowPaid === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
+      else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllowPaid;
       process.env.AI_PROVIDER = previousProvider;
       process.env.AI_MODEL = previousModel;
       process.env.AI_API_KEY = previousKey;
