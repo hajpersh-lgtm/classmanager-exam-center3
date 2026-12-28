@@ -4680,7 +4680,7 @@
       fetch: (query) => client().get('/exams/' + select.value + '/submissions?' + queryString(query))
     });
 
-    async function openSubmission(attemptId) {
+    async function openSubmission(attemptId, aiSuggestions) {
       const submission = await client().get('/submissions/' + attemptId);
       // Every question is adjustable — an automatically graded one included —
       // and a grouped true/false question is adjusted statement by statement.
@@ -4718,6 +4718,7 @@
               : JSON.stringify(question.answer == null ? '' : question.answer);
         const statements = Array.isArray(question.statements) ? question.statements : [];
         const autoMark = question.autoEarned != null ? question.autoEarned : question.earned;
+        const aiSuggestion = (Array.isArray(aiSuggestions) ? aiSuggestions : []).find((item) => item.questionId === question.questionId) || null;
         // The three marks stay apart: the question's own mark, the machine's
         // mark and the mark this answer will actually carry.
         const finalBadge = D.badge('نمرهٔ نهایی: —', 'green');
@@ -4783,6 +4784,30 @@
             input
           );
         });
+        if (aiSuggestion) {
+          const confidenceLabel = aiSuggestion.confidence === 'high' ? 'اطمینان بالا' : aiSuggestion.confidence === 'medium' ? 'اطمینان متوسط' : 'اطمینان پایین';
+          const suggestionActions = [];
+          if (score) {
+            suggestionActions.push(D.button('قرار دادن پیشنهاد در کادر نمره', {
+              variant: 'secondary',
+              small: true,
+              onclick: () => {
+                score.value = String(aiSuggestion.suggestedScore);
+                score.dispatchEvent(new Event('input', { bubbles: true }));
+              }
+            }));
+          }
+          m.body.appendChild(h('div', { class: 'card' },
+            h('div', { class: 'card-head' },
+              h('strong', { text: 'پیشنهاد هوش مصنوعی' }),
+              D.badge(confidenceLabel, aiSuggestion.confidence === 'high' ? 'green' : 'orange')
+            ),
+            h('p', { text: 'نمرهٔ پیشنهادی: ' + U.faNum(aiSuggestion.suggestedScore) + ' از ' + U.faNum(aiSuggestion.maxScore) }),
+            aiSuggestion.rationale ? h('p', { class: 'small muted', text: 'دلیل: ' + aiSuggestion.rationale }) : null,
+            aiSuggestion.feedback ? h('p', { class: 'small muted', text: 'بازخورد پیشنهادی: ' + aiSuggestion.feedback }) : null,
+            suggestionActions
+          ));
+        }
         m.body.appendChild(
           h(
             'div',
@@ -5173,7 +5198,7 @@
           h('div', { class: 'small muted', text: U.faNum((item.suggestions || []).length) + ' پیشنهاد · ' + (item.model || item.provider || 'مدل ثبت نشده') })
         ),
         D.badge(batchStatusLabel(item.status), item.status === 'approved' ? 'green' : item.status === 'ready_for_review' ? 'green' : item.status === 'needs_teacher_review' || item.status === 'failed' ? 'orange' : 'gray'),
-        D.button('مشاهده پاسخ‌برگ', { variant: 'ghost', small: true, onclick: () => ctx().withBusy(null, () => openSubmission(item.attemptId))() })
+        D.button('مشاهده پاسخ‌برگ', { variant: 'ghost', small: true, onclick: () => ctx().withBusy(null, () => openSubmission(item.attemptId, item.suggestions))() })
       );
       const rows = [];
       (batch.items || []).forEach((item, index) => {
