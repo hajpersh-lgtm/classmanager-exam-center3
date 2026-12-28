@@ -122,7 +122,7 @@ export class AiTaskSpendBudgetService {
     taskKey: string, provider: string, model: string,
     prompt: string, system: string | undefined, maxOutputTokens: number
   ): Promise<AiSpendReservation | null> {
-    return this.dataSource.transaction(async (tx) => {
+    const outcome = await this.dataSource.transaction(async (tx) => {
       const dayRows = await tx.query(`SELECT (now() AT TIME ZONE 'UTC')::date AS day`);
       const day = dayRows[0].day;
       await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [taskKey + ':' + String(day)]);
@@ -139,7 +139,7 @@ export class AiTaskSpendBudgetService {
       );
       if (!priceRows.length) throw errors.conflict('برای این مدل قیمت تأییدشده ثبت نشده است؛ درخواست ارسال نشد.');
       const price = priceRows[0];
-      const inputTokens = Math.ceil(((prompt || '').length + (system || '').length) * 1.5);
+      const inputTokens = Math.ceil(((prompt || '').length + (system || '').length) * 2);
       const outputTokens = Math.max(1, Math.min(8192, Math.floor(maxOutputTokens || 1)));
       const base = (inputTokens * Number(price.input_usd_per_million) +
         outputTokens * Number(price.output_usd_per_million)) / 1_000_000;
@@ -159,12 +159,10 @@ export class AiTaskSpendBudgetService {
       const expiredUsd = expired.reduce((sum: number, row: any) => sum + Number(row.reserved_usd), 0);
       const spent = Number(dailyRows[0].spent_usd) + expiredUsd;
       const reserved = Number(dailyRows[0].reserved_usd) - expiredUsd;
-      if (spent + reserved + reserveUsd > budget + 1e-10) {
-        throw errors.rateLimited('سقف هزینه روزانه این وظیفه به پایان رسیده است؛ درخواست به هیچ ارائه‌دهنده‌ای ارسال نشد.');
-      }
       await tx.query(`
         UPDATE ai_task_spend_daily SET spent_usd = $3, reserved_usd = $4, updated_at = now()
-         WHERE task_key = $1 AND utc_day = $2`, [taskKey, day, roundUsd(spent), roundUsd(reserved + reserveUsd)]);
+         WHERE task_key = $1 AND utc_day = $2`, [taskKey, day, roundUsd(spent), roundUsd(reserved)]);
+      if (spent + reserved + reserveUsd > budget + 1e-10) return { blocked: true as const };
       const inserted = await tx.query(`
         INSERT INTO ai_task_spend_reservations
           (task_key, utc_day, provider, model, estimated_input_tokens, max_output_tokens,
@@ -174,20 +172,31 @@ export class AiTaskSpendBudgetService {
         [taskKey, day, provider, model, inputTokens, outputTokens, reserveUsd,
           price.input_usd_per_million, price.output_usd_per_million, price.version]
       );
-      return { id: String(inserted[0].id), taskKey, provider, model, reservedUsd: reserveUsd };
+      return { blocked: false as const, reservation: { id: String(inserted[0].id), taskKey, provider, model, reservedUsd: reserveUsd } };
     });
+    if (outcome && 'blocked' in outcome && outcome.blocked) {
+      throw errors.rateLimited('سقف هزینه روزانه این وظیفه به پایان رسیده است؛ درخواست به هیچ ارائه‌دهنده‌ای ارسال نشد.');
+    }
+    return outcome && 'reservation' in outcome ? outcome.reservation : null;
   }
 
   async settle(reservation: AiSpendReservation | null, usage?: AiProviderUsage, succeeded = true): Promise<void> {
     if (!reservation) return;
     await this.dataSource.transaction(async (tx) => {
+      const identity = await tx.query(
+        'SELECT task_key, utc_day FROM ai_task_spend_reservations WHERE id = $1 LIMIT 1', [reservation.id]
+      );
+      if (!identity.length) return;
+      // Lock order matches reserve(): advisory key, daily counter, reservation.
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
+        [reservation.taskKey + ':' + String(identity[0].utc_day)]);
+      await tx.query('SELECT task_key FROM ai_task_spend_daily WHERE task_key = $1 AND utc_day = $2 FOR UPDATE',
+        [reservation.taskKey, identity[0].utc_day]);
       const rows = await tx.query(
         'SELECT * FROM ai_task_spend_reservations WHERE id = $1 FOR UPDATE', [reservation.id]
       );
       const row = rows[0];
       if (!row || row.state !== 'reserved') return;
-      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',
-        [reservation.taskKey + ':' + String(row.utc_day)]);
       let actual = Number(row.reserved_usd);
       if (succeeded && usage?.cost !== undefined && (usage.currency || 'USD').toUpperCase() === 'USD') {
         actual = Math.max(0, Number(usage.cost));
