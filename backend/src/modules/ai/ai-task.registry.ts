@@ -60,6 +60,42 @@ const DEFINITIONS: AiTaskDefinition[] = [
     requiresHumanApproval: true
   },
   {
+    key: 'learning.analysis.extract',
+    label: 'استخراج شواهد یادگیری',
+    description: 'استخراج ساختاریافته الگوهای یادگیری از شواهد تجمیعی کلاس؛ مرحله اول گردش‌کار.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 2200,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'learning.analysis.review',
+    label: 'بازبینی تحلیل یادگیری',
+    description: 'بازبینی مستقل شواهد و تحلیل مرحله قبل؛ مرحله کنترل کیفیت گردش‌کار.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 1800,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
+    key: 'teaching.recommendation.synthesis',
+    label: 'ترکیب پیشنهاد آموزشی',
+    description: 'تبدیل تحلیل تأییدشده به پیشنهاد جلسه، تمرین و مسیر جبرانی.',
+    sensitivity: 'high',
+    requiresJson: true,
+    defaultTimeoutMs: 45000,
+    defaultMaxOutputTokens: 2200,
+    allowFallback: true,
+    requiresDataMinimization: true,
+    requiresHumanApproval: true
+  },
+  {
     key: 'teacher.assistant',
     label: 'دستیار معلم',
     description: 'پاسخ‌گویی و کمک عمومی به معلم در چارچوب امکانات Xdars.',
