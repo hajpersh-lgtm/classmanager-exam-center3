@@ -205,11 +205,9 @@ function assertGroundedInVerifiedClaims(
       throw errors.validation('موضوع یا هدف جلسه بعد با ادعاهای تأییدشده تطبیق ندارد.');
     }
   } else if (stageId === 'prerequisites') {
-    for (const prerequisite of boundedArray(output.prerequisites, 5, 'prerequisites')) {
-      if (!isGrounded(prerequisite)) {
-        throw errors.validation('پیش‌نیاز با ادعاهای تأییدشده تطبیق ندارد.');
-      }
-    }
+    // A prerequisite is an upstream pedagogical inference and may not appear in
+    // the assessed question text. Its own bounded contract and teacher review
+    // control apply; unlike observed learning gaps, it is not an evidence claim.
   } else if (stageId === 'practice_recommendations') {
     for (const row of boundedArray(output.practiceRecommendations, 6, 'practiceRecommendations')) {
       const item = safeObject(row, 'practiceRecommendation');
@@ -305,8 +303,8 @@ export class AiWorkflowService {
         taskKey: 'teaching.prerequisite.analysis',
         maxTokens: 900,
         buildPrompt: (data, previous) => [
-          'Identify up to five prerequisite concepts for the selected next lesson.',
-          'Use only concepts supported by the independently verified claims. If a prerequisite cannot be grounded, omit it.',
+          'Identify up to five grade-appropriate upstream concepts needed for the selected next lesson.',
+          'A prerequisite may be a foundational concept not explicitly named in the assessment evidence. Use sound subject knowledge, do not invent textbook citations or claim to have consulted a specific book, and explain uncertainty in limitations. Every suggestion requires teacher review.',
           'Return JSON only: {"prerequisites":["string"],"limitations":["string"]}.',
           'Grade and subject context: ' + JSON.stringify({ grade: (data.classContext as any)?.grade, subject: (data.classContext as any)?.subject }),
           'Verified claims: ' + JSON.stringify(previous[1]),
