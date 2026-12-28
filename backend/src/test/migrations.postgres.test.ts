@@ -146,7 +146,25 @@ test('migrations: a fresh database migrates completely and a second run applies 
     const afterSecondRun = await dataSource.query('SELECT count(*)::int AS n FROM migrations');
     assert.equal(afterSecondRun[0].n, migrationNames.length, 'no migration may be recorded twice');
 
-    // 4z. Roll back the newest circuit-breaker migration first.
+    // 4z. Roll back task-spend budgets first; circuit breakers are the
+    // preceding migration and must remain intact until the next rollback.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const spendBudgetArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name IN (
+           'ai_provider_price_cards', 'ai_task_spend_budgets',
+           'ai_task_spend_daily', 'ai_task_spend_reservations')
+       UNION ALL
+       SELECT indexname AS name FROM pg_indexes
+         WHERE schemaname = 'public' AND indexname = 'ai_task_spend_reservations_expiry_idx'`
+    );
+    assert.deepEqual(
+      spendBudgetArtifacts.map((row: any) => row.name),
+      [],
+      'task-spend-budget rollback removes its four tables and expiry index'
+    );
+
+    // The circuit-breaker migration is now the latest migration.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const circuitBreakerArtifacts = await dataSource.query(
       `SELECT table_name AS name FROM information_schema.tables
@@ -423,15 +441,15 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The thirteen migrations rolled back above are the newest thirteen in the
-    // registry: circuit breakers, AI task routing, per-provider credential
-    // activation, assignment window, proctoring, navigation progress, answer
-    // confirmation, question registry, CMQ integrity, source documents, review
-    // policy, credential storage and content revision.
+    // The fourteen migrations rolled back above are the newest fourteen in the
+    // registry: task spend budgets, circuit breakers, AI task routing, per-provider
+    // credential activation, assignment window, proctoring, navigation progress,
+    // answer confirmation, question registry, CMQ integrity, source documents,
+    // review policy, credential storage and content revision.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-13),
-      're-applying restores the circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
+      migrationNames.slice(-14),
+      're-applying restores the task-spend-budget, circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(

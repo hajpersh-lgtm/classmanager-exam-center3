@@ -12,6 +12,7 @@ import { AiProviderRegistry } from './providers/registry';
 import { AiTaskRouterService, isRetryableAiProviderFailure } from './ai-task-router.service';
 import { getAiTaskDefinition, isAiTaskKey } from './ai-task.registry';
 import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
+import { AiTaskSpendBudgetService, AiSpendReservation } from './ai-task-spend-budget.service';
 
 export interface AiGenerateInput {
   feature: string;
@@ -75,7 +76,8 @@ export class AiGatewayService {
     private readonly flags: FeatureFlagsService,
     private readonly settings: PlatformSettingsService,
     private readonly taskRouter: AiTaskRouterService,
-    private readonly circuitBreaker?: AiProviderCircuitBreakerService
+    private readonly circuitBreaker?: AiProviderCircuitBreakerService,
+    private readonly spendBudget?: AiTaskSpendBudgetService
   ) {}
 
   /** Safe public description: no credential, no provider settings. */
@@ -162,7 +164,16 @@ export class AiGatewayService {
     for (let index = 0; index < maxAttempts; index += 1) {
       const current = candidates[index];
       const attemptStarted = Date.now();
+      let spendReservation: AiSpendReservation | null = null;
       try {
+        if (taskKey && this.spendBudget) {
+          const configuredMax = Number(current.config.providerSettings?.maxOutputTokens);
+          const maxOutputTokens = Number.isFinite(configuredMax) && configuredMax > 0
+            ? configuredMax : Math.max(1, input.maxTokens || 2000);
+          spendReservation = await this.spendBudget.reserve(
+            taskKey, current.provider.id, current.config.model, input.prompt, input.system, maxOutputTokens
+          );
+        }
         const response = await this.callProvider(current.provider, current.config, input, effectiveJson);
         if (!response || typeof response.text !== 'string' || (!response.text.trim() && response.json === undefined)) {
           throw new AiProviderError('AI_INVALID_RESPONSE');
@@ -175,6 +186,10 @@ export class AiGatewayService {
           }
         }
 
+        if (spendReservation) {
+          try { await this.spendBudget?.settle(spendReservation, response.usage, true); }
+          catch { this.logger.warn('AI spend reservation settlement deferred to conservative expiry recovery'); }
+        }
         if (taskKey) {
           try {
             await this.circuitBreaker?.recordSuccess(taskKey, current.provider.id, current.config.model);
@@ -231,6 +246,10 @@ export class AiGatewayService {
           } : {})
         };
       } catch (error) {
+        if (spendReservation) {
+          try { await this.spendBudget?.settle(spendReservation, undefined, false); }
+          catch { this.logger.warn('AI spend reservation failure settlement deferred to conservative expiry recovery'); }
+        }
         const mapped = this.normalize(error, current.provider.id);
         if (taskKey && isRetryableAiProviderFailure(mapped.code)) {
           try {

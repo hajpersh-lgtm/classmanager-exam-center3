@@ -13,6 +13,7 @@ import { AiQuotaService } from './ai-quota.service';
 import { AiStatusService } from './ai-status.service';
 import { AiTaskRouterService } from './ai-task-router.service';
 import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
+import { AiTaskSpendBudgetService } from './ai-task-spend-budget.service';
 import { AiProviderCredentialsService } from './ai-provider-credentials.service';
 import { AiUsageService } from './ai-usage.service';
 import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/registry';
@@ -33,6 +34,7 @@ import { AiProviderRegistry, createDefaultProviderRegistry } from './providers/r
     AiStatusService,
     AiTaskRouterService,
     AiProviderCircuitBreakerService,
+    AiTaskSpendBudgetService,
     AiProviderCredentialsService,
     AiGatewayService,
     { provide: AiProviderRegistry, useFactory: createDefaultProviderRegistry }

@@ -11,6 +11,7 @@ import { AiAdminService } from './ai-admin.service';
 import { AiStatusService } from './ai-status.service';
 import { AiTaskRouterService } from './ai-task-router.service';
 import { AiProviderCredentialsService } from './ai-provider-credentials.service';
+import { AiTaskSpendBudgetService } from './ai-task-spend-budget.service';
 
 /**
  * The reason is optional on the DTO so a sensitive route answers
@@ -53,7 +54,8 @@ export class AiAdminController {
     private readonly aiAdmin: AiAdminService,
     private readonly aiStatus: AiStatusService,
     private readonly taskRouter: AiTaskRouterService,
-    private readonly providerCredentials: AiProviderCredentialsService
+    private readonly providerCredentials: AiProviderCredentialsService,
+    private readonly spendBudget: AiTaskSpendBudgetService
   ) {}
 
   @Get('usage')
@@ -108,6 +110,40 @@ export class AiAdminController {
     await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
     await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_ROUTING, reauthToken);
     return this.taskRouter.save(principal.userId, taskKey, dto, ipOf(req));
+  }
+
+  @Get('cost-controls')
+  async costControls(@CurrentPrincipal() principal: Principal) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    return this.spendBudget.adminView();
+  }
+
+  @Put('cost-controls/prices')
+  async updatePriceCard(
+    @CurrentPrincipal() principal: Principal,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_ROUTING, reauthToken);
+    return this.spendBudget.setPrice(principal.userId, dto, ipOf(req));
+  }
+
+  @Put('cost-controls/budgets/:taskKey')
+  async updateTaskBudget(
+    @CurrentPrincipal() principal: Principal,
+    @Param('taskKey') taskKey: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_ROUTING, reauthToken);
+    return this.spendBudget.setBudget(principal.userId, taskKey, dto, ipOf(req));
   }
 
   @Get('providers/credentials')
