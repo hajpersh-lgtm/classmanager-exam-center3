@@ -423,7 +423,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
   let sourceId = '';
   let firstRequestId = '';
 
-  await t.test('generation produces CMQ-compatible questions with traceable source and separate quota', async () => {
+  await t.test('generation routes through the shared CMQ task gateway and preserves source licensing and product quota', async () => {
     sourceId = (ctx as any).__sourceId;
     const beforeCounters = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_usage_counters`);
     const generated = await call('POST', '/admin/content-studio/generate', {
@@ -472,9 +472,10 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const normalized = shared.schema.normalizeQuestionDraft(q.payload);
     assert.deepEqual(shared.schema.validateQuestionDraft(normalized), []);
 
-    // Studio quota is completely separate from the teacher AI quota tables.
+    // Content Studio retains its own request/question limits while the shared
+    // gateway also accounts for the routed AI task against the verified user.
     const afterCounters = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_usage_counters`);
-    assert.equal(Number(afterCounters[0].n), Number(beforeCounters[0].n));
+    assert.equal(Number(afterCounters[0].n), Number(beforeCounters[0].n) + 1);
     const teacherLimits = await ctx.dataSource.query(`SELECT count(*)::int AS n FROM ai_teacher_limits`);
     assert.equal(Number(teacherLimits[0].n), 0);
 
