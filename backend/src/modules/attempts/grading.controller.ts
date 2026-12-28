@@ -15,6 +15,11 @@ function teacherId(principal: Principal): string {
 export class GradingController {
   constructor(private readonly service: AttemptsService) {}
 
+  @Get('exams/:examId/ai-grading-batches/latest')
+  latestAiGradingBatch(@CurrentPrincipal() principal: Principal, @Param('examId') examId: string) {
+    return this.service.getLatestAiGradingBatch(teacherId(principal), examId);
+  }
+
   @Post('exams/:examId/ai-grading-batches')
   createAiGradingBatch(@CurrentPrincipal() principal: Principal, @Param('examId') examId: string) {
     return this.service.createAiGradingBatch(teacherId(principal), examId);
