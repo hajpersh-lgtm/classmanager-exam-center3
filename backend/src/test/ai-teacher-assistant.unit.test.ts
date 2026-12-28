@@ -9,6 +9,10 @@ test('teacher assistant removes direct identifiers and bounds teacher text', () 
   assert.ok(!clean.includes('09123456789'));
   assert.ok(!clean.includes('1234567890'));
   assert.ok(clean.includes('[حذف‌شده]'));
+  for (const phone of ['۰۹۱۲۳۴۵۶۷۸۹', '٠٩١٢٣٤٥٦٧٨٩', '+۹۸۹۱۲۳۴۵۶۷۸۹', '۰۹۱۲-۳۴۵-۶۷۸۹']) {
+    const sanitized = sanitizeTeacherAssistantText('تماس: ' + phone);
+    assert.ok(!sanitized.includes(phone), 'phone digits must be removed: ' + phone);
+  }
   assert.equal(sanitizeTeacherAssistantText('x'.repeat(5000)).length, 4000);
 });
 
