@@ -755,7 +755,6 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       items: items.map((item: any) => ({
         attemptId: item.attempt_id,
         studentName: studentById.get(attemptById.get(item.attempt_id)?.studentId || '')?.fullName || '',
-        studentCode: studentById.get(attemptById.get(item.attempt_id)?.studentId || '')?.code || '',
         status: item.status,
         suggestions: item.suggestions || [],
         provider: item.provider || null,
