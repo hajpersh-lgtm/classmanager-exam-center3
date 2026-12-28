@@ -124,3 +124,52 @@ test('exam-wide batch eligibility includes only unresolved non-empty text answer
     { type: 'short', answer: 'exact', requiresManual: false, needsReview: false }
   ] }), false);
 });
+
+async function runBatchWorkerSuggestion(result: any) {
+  const writes: Array<{ sql: string; params: any[] }> = [];
+  const dataSource = {
+    query: async (sql: string, params: any[] = []) => {
+      if (sql.includes('WITH candidate AS')) {
+        return [{ id: 9, batch_id: '66666666-6666-6666-6666-666666666666', attempt_id: '33333333-3333-3333-3333-333333333333' }];
+      }
+      if (sql.includes('SELECT requested_by, workspace_id')) {
+        return [{ requested_by: teacher.userId, workspace_id: '44444444-4444-4444-4444-444444444444' }];
+      }
+      writes.push({ sql, params });
+      return [];
+    }
+  };
+  const service = new AttemptsService(
+    dataSource as any, {} as any, {} as any, {} as any, {} as any, {} as any,
+    {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any
+  );
+  (service as any).suggestAiGrading = async () => result;
+  await (service as any).processAiGradingBatchQueue();
+  const itemWrite = writes.find((entry) => entry.sql.includes('UPDATE ai_exam_grading_batch_items') && entry.sql.includes('suggestions ='));
+  return itemWrite?.params?.[1];
+}
+
+test('batch worker marks complete high-confidence suggestions ready for teacher approval', async () => {
+  const status = await runBatchWorkerSuggestion({
+    expectedCount: 2,
+    suggestions: [
+      { questionId: 'q1', suggestedScore: 1, confidence: 'high' },
+      { questionId: 'q2', suggestedScore: 0.75, confidence: 'high' }
+    ],
+    provider: 'mock', model: 'mock', latencyMs: 1
+  });
+  assert.equal(status, 'ready_for_review');
+});
+
+test('batch worker routes incomplete or uncertain suggestions to separate teacher review', async () => {
+  const incomplete = await runBatchWorkerSuggestion({
+    expectedCount: 2,
+    suggestions: [{ questionId: 'q1', suggestedScore: 1, confidence: 'high' }]
+  });
+  assert.equal(incomplete, 'needs_teacher_review');
+  const uncertain = await runBatchWorkerSuggestion({
+    expectedCount: 1,
+    suggestions: [{ questionId: 'q1', suggestedScore: 0.5, confidence: 'medium' }]
+  });
+  assert.equal(uncertain, 'needs_teacher_review');
+});
