@@ -12,6 +12,7 @@ import { AiStatusService } from './ai-status.service';
 import { AiTaskRouterService } from './ai-task-router.service';
 import { AiProviderCredentialsService } from './ai-provider-credentials.service';
 import { AiTaskSpendBudgetService } from './ai-task-spend-budget.service';
+import { AiObservabilityService } from './ai-observability.service';
 
 /**
  * The reason is optional on the DTO so a sensitive route answers
@@ -55,7 +56,8 @@ export class AiAdminController {
     private readonly aiStatus: AiStatusService,
     private readonly taskRouter: AiTaskRouterService,
     private readonly providerCredentials: AiProviderCredentialsService,
-    private readonly spendBudget: AiTaskSpendBudgetService
+    private readonly spendBudget: AiTaskSpendBudgetService,
+    private readonly observability: AiObservabilityService
   ) {}
 
   @Get('usage')
@@ -110,6 +112,14 @@ export class AiAdminController {
     await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
     await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_ROUTING, reauthToken);
     return this.taskRouter.save(principal.userId, taskKey, dto, ipOf(req));
+  }
+
+  /** Read-only, identity-free operational telemetry; never contacts providers. */
+  @Get('observability')
+  async observabilityDashboard(@CurrentPrincipal() principal: Principal) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    return this.observability.dashboard();
   }
 
   @Get('cost-controls')
