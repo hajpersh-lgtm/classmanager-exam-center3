@@ -23,7 +23,7 @@ function validOutputs() {
     { summary: 'Evidence summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '۴۲٪ دقت', priority: 'high' }], evidenceLimitations: [] },
     { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '۴۲٪ دقت', priority: 'high' }], rejectedClaims: [], limitations: [] },
     { topic: 'fractions', objective: 'practice fractions equivalence', limitations: [] },
-    { prerequisites: ['basic fractions concepts'], limitations: [] },
+    { prerequisites: ['inverse operations'], limitations: [] },
     { practiceRecommendations: [{ skill: 'fractions', exerciseType: 'worksheet', difficulty: 'easy', quantity: 5, rationale: 'Practice equivalent fractions.' }], limitations: [] },
     { remedialPath: [{ step: 'fractions review', activity: 'Review fraction equivalence with visual models.', successCriterion: 'Four of five fraction exercises correct.' }], limitations: [] }
   ];
@@ -52,7 +52,7 @@ test('learning workflow routes each teaching capability through its own task and
   assert.deepEqual(result.stages.map((stage) => stage.provider), taskKeys.map((_key, index) => 'provider-' + (index + 1)));
   const nextLesson = result.result.nextLesson as Record<string, unknown>;
   assert.equal(nextLesson.topic, 'fractions');
-  assert.deepEqual(nextLesson.prerequisites, ['basic fractions concepts']);
+  assert.deepEqual(nextLesson.prerequisites, ['inverse operations']);
   assert.equal((result.result.practiceRecommendations as any[]).length, 1);
   assert.equal((result.result.remedialPath as any[]).length, 1);
   assert.equal(result.requiresTeacherApproval, true);
