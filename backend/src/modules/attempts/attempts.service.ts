@@ -52,14 +52,17 @@ const PROCTORING_TYPES = ['focus_lost', 'clipboard'];
 export class AttemptsService implements OnModuleInit, OnModuleDestroy {
   private aiBatchWorkerTimer: ReturnType<typeof setInterval> | null = null;
   private aiBatchWorkerRunning = false;
+  private aiBatchWorkerStopping = false;
 
   onModuleInit() {
+    this.aiBatchWorkerStopping = false;
     // PostgreSQL SKIP LOCKED makes this safe across Passenger workers.
     this.aiBatchWorkerTimer = setInterval(() => { void this.processAiGradingBatchQueue(); }, 5000);
     this.aiBatchWorkerTimer.unref?.();
   }
 
   onModuleDestroy() {
+    this.aiBatchWorkerStopping = true;
     if (this.aiBatchWorkerTimer) clearInterval(this.aiBatchWorkerTimer);
     this.aiBatchWorkerTimer = null;
   }
@@ -847,6 +850,12 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
         try { await this.refreshAiGradingBatch(batchId); } catch { /* next tick repairs counters */ }
       }
       this.aiBatchWorkerRunning = false;
+      // Drain queued sheets promptly while work exists; the periodic timer is
+      // only the idle poll. A short delay avoids a tight loop on DB failures.
+      if (batchId && !this.aiBatchWorkerStopping) {
+        const nextTick = setTimeout(() => { void this.processAiGradingBatchQueue(); }, 1000);
+        nextTick.unref?.();
+      }
     }
   }
 
