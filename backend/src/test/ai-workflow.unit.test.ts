@@ -58,3 +58,28 @@ test('workflow rejects non-object evidence and model outputs', async () => {
   const service = new AiWorkflowService({ generateTask: async () => { throw new Error('must not run'); } } as any);
   await assert.rejects(() => service.runLearningClassAnalysis(principal, [] as any));
 });
+
+test('workflow stops before synthesis when independent review rejects the analysis', async () => {
+  let calls = 0;
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      calls += 1;
+      if (calls === 1) return { json: { summary: 'summary', strengths: [], learningGaps: [], evidenceLimitations: [] }, text: '', provider: 'p1', model: 'm1', latencyMs: 1, quota: {} };
+      return { json: { accepted: false, verifiedStrengths: [], verifiedGaps: [], rejectedClaims: ['unsupported'], limitations: ['weak evidence'] }, text: '', provider: 'p2', model: 'm2', latencyMs: 1, quota: {} };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 2);
+});
+
+test('workflow validates extraction contract before invoking the reviewer', async () => {
+  let calls = 0;
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      calls += 1;
+      return { json: { summary: '', strengths: [], learningGaps: [], evidenceLimitations: [] }, text: '', provider: 'p', model: 'm', latencyMs: 1, quota: {} };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 1);
+});
