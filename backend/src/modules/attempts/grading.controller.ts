@@ -33,6 +33,11 @@ export class GradingController {
     return this.service.getSubmission(teacherId(principal), attemptId);
   }
 
+  @Post('submissions/:attemptId/ai-grading-suggestions')
+  suggestAiGrading(@CurrentPrincipal() principal: Principal, @Param('attemptId') attemptId: string) {
+    return this.service.suggestAiGrading(principal, attemptId);
+  }
+
   @Patch('submissions/:attemptId/grade')
   grade(@CurrentPrincipal() principal: Principal, @Param('attemptId') attemptId: string, @Body() body: any) {
     return this.service.grade(teacherId(principal), attemptId, body?.scores || {}, body?.feedback);
