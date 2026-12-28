@@ -715,6 +715,175 @@
     });
   }
 
+
+  // --------------------------------------------------------- cost controls
+
+  async function renderCostControls(host) {
+    host.textContent = '';
+    host.appendChild(h('div', { class: 'loading', text: 'در حال خواندن تعرفه‌ها و بودجه‌های روزانه…' }));
+    let data;
+    try {
+      data = await client().get('/admin/ai/cost-controls');
+    } catch (error) {
+      host.textContent = '';
+      host.appendChild(ctx().errorBox((error && error.message) || 'خواندن تنظیمات هزینه ممکن نشد.'));
+      return;
+    }
+
+    const prices = data.prices || [];
+    const budgets = data.budgets || [];
+    const daily = data.daily || [];
+    const tasks = data.tasks || [];
+    const priceProvider = D.input({ placeholder: 'شناسه ارائه‌دهنده، مثلاً groq', dir: 'ltr' });
+    const priceModel = D.input({ placeholder: 'شناسه دقیق مدل', dir: 'ltr' });
+    const inputRate = D.input({ type: 'number', min: '0', max: '1000000', step: '0.000001', value: '0', dir: 'ltr' });
+    const outputRate = D.input({ type: 'number', min: '0', max: '1000000', step: '0.000001', value: '0', dir: 'ltr' });
+    const verified = D.select([
+      { value: 'false', label: 'هنوز تأیید نشده' },
+      { value: 'true', label: 'قیمت بررسی و تأیید شده' }
+    ], 'false');
+    const priceError = h('div');
+    const savePrice = D.button('ثبت / به‌روزرسانی تعرفه', { variant: 'primary', icon: 'save' });
+
+    function fillPrice(row) {
+      priceProvider.value = row.provider || '';
+      priceModel.value = row.model || '';
+      inputRate.value = String(row.inputUsdPerMillion == null ? 0 : row.inputUsdPerMillion);
+      outputRate.value = String(row.outputUsdPerMillion == null ? 0 : row.outputUsdPerMillion);
+      verified.value = row.verified ? 'true' : 'false';
+      priceProvider.focus();
+    }
+
+    savePrice.addEventListener('click', () =>
+      ctx().withBusy(savePrice, async () => {
+        priceError.textContent = '';
+        const provider = priceProvider.value.trim().toLowerCase();
+        const model = priceModel.value.trim();
+        const input = Number(inputRate.value);
+        const output = Number(outputRate.value);
+        if (!provider || !model || !Number.isFinite(input) || !Number.isFinite(output) ||
+            input < 0 || output < 0 || input > 1000000 || output > 1000000) {
+          priceError.appendChild(ctx().errorBox('ارائه‌دهنده، مدل و هر دو تعرفه را با مقدار معتبر وارد کنید.'));
+          return;
+        }
+        const result = await secureAction({
+          scope: 'ai.routing',
+          title: 'ثبت تعرفهٔ مدل',
+          message: 'تعرفه‌ها بر حسب دلار به‌ازای یک میلیون توکن هستند. گزینهٔ تأیید را فقط پس از تطبیق با تعرفهٔ رسمی ارائه‌دهنده فعال کنید؛ این قیمت مبنای کنترل سقف هزینه خواهد بود.',
+          path: '/admin/ai/cost-controls/prices',
+          method: 'put',
+          body: {
+            provider: provider,
+            model: model,
+            inputUsdPerMillion: input,
+            outputUsdPerMillion: output,
+            verified: verified.value === 'true'
+          },
+          confirmText: 'ثبت تعرفه',
+          successMessage: 'تعرفهٔ مدل ذخیره شد.'
+        });
+        if (result) renderCostControls(host);
+      })
+    );
+
+    const priceTable = D.dataTable({
+      columns: [
+        { title: 'ارائه‌دهنده', render: (row) => h('span', { dir: 'ltr', text: row.provider }) },
+        { title: 'مدل', render: (row) => h('span', { dir: 'ltr', text: row.model }) },
+        { title: 'ورودی / ۱M توکن', render: (row) => h('span', { dir: 'ltr', text: costText(row.inputUsdPerMillion, 'USD') }) },
+        { title: 'خروجی / ۱M توکن', render: (row) => h('span', { dir: 'ltr', text: costText(row.outputUsdPerMillion, 'USD') }) },
+        { title: 'وضعیت', render: (row) => D.badge(row.verified ? 'تأییدشده' : 'تأییدنشده', row.verified ? 'green' : 'orange') },
+        { title: 'نسخه', render: (row) => fa(row.version) },
+        { title: 'عملیات', render: (row) => D.button('ویرایش', { size: 'sm', variant: 'ghost', icon: 'edit', onclick: () => fillPrice(row) }) }
+      ],
+      rows: prices
+    });
+
+    const budgetCards = tasks.map((task) => {
+      const current = budgets.find((item) => item.taskKey === task.key);
+      const usage = daily.find((item) => item.taskKey === task.key);
+      const configured = Boolean(current);
+      const amount = D.input({
+        type: 'number',
+        min: '0',
+        max: '1000000',
+        step: '0.01',
+        value: configured ? String(current.dailyBudgetUsd) : '',
+        placeholder: 'خالی = بدون محدودیت',
+        dir: 'ltr'
+      });
+      const status = !configured
+        ? D.badge('بدون سقف', 'gray')
+        : Number(current.dailyBudgetUsd) === 0
+          ? D.badge('مسدود؛ سقف صفر', 'red')
+          : D.badge('سقف فعال', 'green');
+      const save = D.button('ذخیرهٔ سقف روزانه', { variant: 'primary', icon: 'save' });
+      save.addEventListener('click', () =>
+        ctx().withBusy(save, async () => {
+          const raw = amount.value.trim();
+          const parsed = raw === '' ? null : Number(raw);
+          if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000000)) {
+            D.toast('سقف باید عددی بین صفر تا یک میلیون دلار باشد؛ خالی‌گذاشتن یعنی بدون سقف.', 'error');
+            return;
+          }
+          const result = await secureAction({
+            scope: 'ai.routing',
+            title: 'تنظیم بودجهٔ «' + (task.label || task.key) + '»',
+            message: raw === ''
+              ? 'با حذف سقف، این وظیفه محدودیت هزینهٔ روزانه نخواهد داشت.'
+              : parsed === 0
+                ? 'سقف صفر یک توقف سخت است و درخواست این وظیفه به هیچ ارائه‌دهنده‌ای ارسال نخواهد شد.'
+                : 'سقف به دلار و بر مبنای روز UTC است. همهٔ تلاش‌های زنجیرهٔ fallback از همین بودجه استفاده می‌کنند و برای هر مدل قیمت تأییدشده لازم است.',
+            path: '/admin/ai/cost-controls/budgets/' + encodeURIComponent(task.key),
+            method: 'put',
+            body: { dailyBudgetUsd: parsed },
+            confirmText: 'ذخیرهٔ بودجه',
+            successMessage: 'بودجهٔ روزانه ذخیره شد.'
+          });
+          if (result) renderCostControls(host);
+        })
+      );
+
+      return h('div', { class: 'card' },
+        h('div', { class: 'card-head' },
+          h('h3', { text: task.label || task.key }),
+          status
+        ),
+        h('p', { class: 'small muted', text: task.description || task.key }),
+        D.field('سقف هزینهٔ روزانه (USD)', amount),
+        h('div', { class: 'small muted' },
+          h('div', { text: 'مصرف امروز: ' + costText(usage && usage.spentUsd, 'USD') }),
+          h('div', { text: 'رزروشده: ' + costText(usage && usage.reservedUsd, 'USD') })
+        ),
+        save
+      );
+    });
+
+    host.textContent = '';
+    host.appendChild(h('div', { class: 'notice notice-info' },
+      h('span', { text: 'بودجه‌ها برای هر وظیفه و بر اساس روز UTC محاسبه می‌شوند. مقدار خالی یعنی بدون سقف؛ صفر یعنی توقف کامل؛ مقدار مثبت سقف سخت ایجاد می‌کند. با سقف مثبت، مدل فقط وقتی مجاز است که تعرفهٔ دقیق آن ثبت و تأیید شده باشد. ارقام این صفحه تعرفهٔ مدیریت‌شده توسط مدیر هستند و خودکار از شرکت‌های ارائه‌دهنده دریافت نمی‌شوند.' })
+    ));
+    host.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'تعرفهٔ مدل‌ها' })),
+      h('p', { class: 'small muted', text: 'قیمت ورودی و خروجی هر مدل بر حسب USD به‌ازای یک میلیون توکن ذخیره می‌شود. تغییر هر تعرفه نسخهٔ جدید می‌سازد و رزروهای قبلی، نرخ زمان ثبت خود را حفظ می‌کنند.' }),
+      h('div', { class: 'grid-2' },
+        D.field('ارائه‌دهنده', priceProvider),
+        D.field('شناسهٔ مدل', priceModel),
+        D.field('هزینهٔ ورودی برای یک میلیون توکن (USD)', inputRate),
+        D.field('هزینهٔ خروجی برای یک میلیون توکن (USD)', outputRate),
+        D.field('اعتبار قیمت', verified)
+      ),
+      savePrice,
+      priceError,
+      h('div', { style: { marginTop: '14px' } }, priceTable)
+    ));
+    host.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h3', { text: 'سقف هزینهٔ وظایف' })),
+      h('p', { class: 'small muted', text: 'بودجهٔ هر وظیفه مستقل از سهمیهٔ تعداد درخواست معلمان است. یک رزرو سهمیهٔ معلم در کل زنجیرهٔ fallback حفظ می‌شود.' }),
+      h('div', { class: 'grid-2' }, ...budgetCards)
+    ));
+  }
+
   // ------------------------------------------------------------------- page
 
   async function render(body) {
