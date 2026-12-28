@@ -108,6 +108,20 @@ All endpoints below are protected by session authentication, the
 The Super Admin AI page provides provider-key management, per-task routing,
 usage reporting and teacher quota controls.
 
+## Operational observability
+
+The super-admin panel exposes `GET /admin/ai/observability`, a read-only 24-hour
+operational view grouped by task/provider/model. It reports request outcomes,
+fallback requests, average and P95 latency, recorded USD cost, last activity,
+PostgreSQL circuit-breaker state and today's task budget/spend reservations.
+
+The endpoint is protected by the same session and `SETTINGS_MANAGE` permission
+as the other AI admin endpoints. It never calls a provider and never returns
+teacher/student identifiers, prompts, generated text, credentials or raw provider
+errors. Activity metrics come from the usage ledger; budget and circuit state
+come from their existing server-side tables. Empty telemetry is shown as empty,
+not as a fabricated healthy state.
+
 ## Safety and integration boundaries
 
 - Never send national codes, student account IDs, private student photos or unrelated

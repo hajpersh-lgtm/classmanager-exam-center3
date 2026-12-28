@@ -278,4 +278,55 @@ test('AI provider status — authorization, states and secret hygiene', async (t
     assert.doesNotMatch(serialized, new RegExp(student.id));
     assert.doesNotMatch(serialized, new RegExp(teacher.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   });
+
+  await t.test('observability is protected, aggregated and contains no identities or provider payloads', async () => {
+    await ctx.dataSource.query(
+      `INSERT INTO ai_usage_events (user_id, feature, provider, model, status, latency_ms, metadata)
+       VALUES ($1, 'test.observability', 'mock', 'mock-model-1', 'succeeded', 120,
+         '{"taskKey":"cmq.question_generation","routeMode":"automatic","attemptCount":2,"fallbackUsed":true,"cost":0.0012,"costCurrency":"USD","message":"must not leak"}'::jsonb)`,
+      [teacher.id]
+    );
+    await ctx.dataSource.query(
+      `INSERT INTO ai_provider_circuit_breakers
+        (task_key, provider, model, state, failures, reopen_count, opened_until)
+       VALUES ('cmq.question_generation', 'mock', 'mock-model-1', 'open', 5, 1, now() + interval '1 minute')`
+    );
+    await ctx.dataSource.query(
+      `INSERT INTO ai_task_spend_budgets (task_key, daily_budget_usd, reason)
+       VALUES ('cmq.question_generation', 1.0, 'observability test')`
+    );
+    await ctx.dataSource.query(
+      `INSERT INTO ai_task_spend_daily (task_key, utc_day, spent_usd, reserved_usd)
+       VALUES ('cmq.question_generation', (now() AT TIME ZONE 'UTC')::date, 0.25, 0.05)`
+    );
+
+    const anonymous = await api(ctx, 'GET', '/admin/ai/observability');
+    assert.equal(anonymous.status, 401);
+    const teacherCall = await api(ctx, 'GET', '/admin/ai/observability', undefined, teacher.token);
+    assert.equal(teacherCall.status, 403);
+    const response = await api(ctx, 'GET', '/admin/ai/observability', undefined, state.token);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const body = response.body;
+    assert.equal(body.windowHours, 24);
+    const activity = body.activity.find((row: any) => row.taskKey === 'cmq.question_generation' && row.provider === 'mock');
+    assert.ok(activity);
+    assert.ok(activity.requests >= 1);
+    assert.ok(activity.succeeded >= 1);
+    assert.ok(activity.fallbackRequests >= 1);
+    assert.equal(Number(activity.costUsd), 0.0012);
+    const circuit = body.circuits.find((row: any) => row.taskKey === 'cmq.question_generation' && row.provider === 'mock');
+    assert.ok(circuit);
+    assert.equal(circuit.state, 'open');
+    const budget = body.budgets.find((row: any) => row.taskKey === 'cmq.question_generation');
+    assert.ok(budget);
+    assert.equal(Number(budget.dailyBudgetUsd), 1);
+    assert.equal(Number(budget.spentUsd), 0.25);
+    assert.equal(Number(budget.reservedUsd), 0.05);
+    const serialized = JSON.stringify(body);
+    assert.doesNotMatch(serialized, /must not leak|message|prompt|apiKey|authorization/i);
+    assert.doesNotMatch(serialized, new RegExp(teacher.id));
+    assert.doesNotMatch(serialized, new RegExp(student.id));
+    assert.doesNotMatch(serialized, new RegExp(teacher.email.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  });
+
 });

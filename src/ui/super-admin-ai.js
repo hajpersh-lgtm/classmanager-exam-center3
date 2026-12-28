@@ -883,6 +883,95 @@
     ));
   }
 
+  // --------------------------------------------------------- observability
+
+  async function renderObservability(host) {
+    host.textContent = '';
+    const refresh = D.button('به‌روزرسانی', { variant: 'ghost', icon: 'refresh' });
+    const body = h('div');
+    refresh.addEventListener('click', () => load().catch((error) => D.toast((error && error.message) || 'بارگذاری پایش ممکن نشد.', 'error')));
+    host.appendChild(h('div', { class: 'card' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'پایش عملیاتی مرکز هوش مصنوعی' }),
+        D.badge('۲۴ ساعت اخیر', 'violet'),
+        refresh
+      ),
+      h('p', { class: 'small muted', text: 'آمار تجمیعی درخواست‌ها، تأخیر، fallback و مدارشکن‌ها. این صفحه هیچ درخواست آزمایشی به ارائه‌دهندگان ارسال نمی‌کند و اطلاعات معلم، دانش‌آموز، متن ورودی یا کلیدها را نمایش نمی‌دهد.' })
+    ));
+    host.appendChild(body);
+
+    async function load() {
+      body.textContent = '';
+      body.appendChild(h('div', { class: 'loading', text: 'در حال جمع‌آوری شاخص‌های عملیاتی…' }));
+      const data = await client().get('/admin/ai/observability');
+      body.textContent = '';
+      const activity = data.activity || [];
+      const circuits = data.circuits || [];
+      const budgets = data.budgets || [];
+      const total = activity.reduce((sum, row) => sum + Number(row.requests || 0), 0);
+      const succeeded = activity.reduce((sum, row) => sum + Number(row.succeeded || 0), 0);
+      const failed = activity.reduce((sum, row) => sum + Number(row.failed || 0), 0);
+      const fallbacks = activity.reduce((sum, row) => sum + Number(row.fallbackRequests || 0), 0);
+      const open = circuits.filter((row) => row.state === 'open' || row.state === 'half_open').length;
+      body.appendChild(h('div', { class: 'stat-grid' },
+        D.statCard('درخواست‌های وظیفه‌محور', fa(total), '۲۴ ساعت اخیر', 'chart', 'violet'),
+        D.statCard('موفق', fa(succeeded), 'درخواست‌های ثبت‌شده', 'check', 'green'),
+        D.statCard('ناموفق', fa(failed), 'نیازمند بررسی', 'warning', failed ? 'red' : 'gray'),
+        D.statCard('درخواست‌های دارای fallback', fa(fallbacks), 'حداقل یک جایگزینی', 'git-branch', 'orange'),
+        D.statCard('مدارشکن باز یا نیمه‌باز', fa(open), 'از مجموع ' + fa(circuits.length), 'shield-alert', open ? 'orange' : 'green')
+      ));
+
+      body.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'عملکرد به تفکیک وظیفه، ارائه‌دهنده و مدل' })),
+        activity.length ? D.dataTable({
+          columns: [
+            { title: 'وظیفه', render: (row) => h('span', { dir: 'ltr', text: row.taskKey || '—' }) },
+            { title: 'ارائه‌دهنده / مدل', render: (row) => h('div', null, h('div', { text: row.provider || '—' }), h('span', { class: 'small muted', dir: 'ltr', text: row.model || '—' })) },
+            { title: 'درخواست', render: (row) => fa(row.requests) },
+            { title: 'موفق / ناموفق', render: (row) => fa(row.succeeded) + ' / ' + fa(row.failed) },
+            { title: 'Fallback', render: (row) => fa(row.fallbackRequests) },
+            { title: 'میانگین / P95', render: (row) => fa(row.avgLatencyMs) + ' / ' + fa(row.p95LatencyMs) + ' ms' },
+            { title: 'هزینه USD', render: (row) => costText(row.costUsd, 'USD') },
+            { title: 'آخرین درخواست', render: (row) => timestamp(row.lastRequestAt) }
+          ],
+          rows: activity
+        }) : D.emptyState('هنوز دادهٔ عملیاتی وظیفه‌محور ثبت نشده است.', 'پس از اجرای وظایف متصل به درگاه مشترک، شاخص‌ها اینجا ظاهر می‌شوند.')
+      ));
+
+      body.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'وضعیت مدارشکن‌ها' })),
+        circuits.length ? D.dataTable({
+          columns: [
+            { title: 'وظیفه', render: (row) => h('span', { dir: 'ltr', text: row.taskKey }) },
+            { title: 'ارائه‌دهنده / مدل', render: (row) => h('span', { dir: 'ltr', text: row.provider + ' · ' + row.model }) },
+            { title: 'وضعیت', render: (row) => D.badge(row.state === 'closed' ? 'بسته' : row.state === 'open' ? 'باز' : 'نیمه‌باز', row.state === 'closed' ? 'green' : 'orange') },
+            { title: 'خطاها', render: (row) => fa(row.failures) },
+            { title: 'بازگشایی', render: (row) => fa(row.reopenCount) },
+            { title: 'پایان توقف', render: (row) => timestamp(row.openedUntil) },
+            { title: 'آخرین تغییر', render: (row) => timestamp(row.updatedAt) }
+          ],
+          rows: circuits
+        }) : D.emptyState('هنوز رکوردی برای مدارشکن‌ها وجود ندارد.', 'مدارشکن فقط پس از مشاهدهٔ خطاهای موقت ایجاد می‌شود.')
+      ));
+
+      body.appendChild(h('div', { class: 'card' },
+        h('div', { class: 'card-head' }, h('h3', { text: 'بودجهٔ روزانه و مصرف امروز' })),
+        budgets.length ? D.dataTable({
+          columns: [
+            { title: 'وظیفه', render: (row) => h('span', { dir: 'ltr', text: row.taskKey }) },
+            { title: 'سقف روزانه', render: (row) => costText(row.dailyBudgetUsd, 'USD') },
+            { title: 'مصرف قطعی', render: (row) => costText(row.spentUsd, 'USD') },
+            { title: 'رزروشده', render: (row) => costText(row.reservedUsd, 'USD') }
+          ],
+          rows: budgets
+        }) : D.emptyState('برای هیچ وظیفه‌ای سقف هزینه تنظیم نشده است.', 'تنظیم بودجه از بخش «هزینه و بودجه» انجام می‌شود.')
+      ));
+      body.appendChild(h('p', { class: 'small muted', text: 'زمان تولید گزارش: ' + timestamp(data.generatedAt) + ' · آمار فعالیت بر اساس دفتر مصرف و به‌صورت تجمیعی است؛ داده‌های قدیمی‌تر از ۲۴ ساعت در جدول عملکرد نمایش داده نمی‌شوند.' }));
+    }
+
+    await load();
+  }
+
   // ------------------------------------------------------------------- page
 
   async function render(body) {
@@ -893,12 +982,13 @@
     const routingButton = D.button('مسیریابی وظایف', { variant: 'ghost', icon: 'git-branch', onclick: () => show('routing') });
     const providersButton = D.button('ارائه‌دهندگان و کلیدها', { variant: 'ghost', icon: 'key-round', onclick: () => show('providers') });
     const costButton = D.button('هزینه و بودجه', { variant: 'ghost', icon: 'wallet', onclick: () => show('costs') });
+    const observabilityButton = D.button('پایش و سلامت', { variant: 'ghost', icon: 'activity', onclick: () => show('observability') });
     let view = 'usage';
 
     function show(next) {
       view = next;
-      [usageButton, quotaButton, routingButton, providersButton, costButton].forEach((button, index) => {
-        const active = ['usage', 'quotas', 'routing', 'providers', 'costs'][index] === view;
+      [usageButton, quotaButton, routingButton, providersButton, costButton, observabilityButton].forEach((button, index) => {
+        const active = ['usage', 'quotas', 'routing', 'providers', 'costs', 'observability'][index] === view;
         button.className = 'btn ' + (active ? 'btn-secondary' : 'btn-ghost');
       });
       host.textContent = '';
@@ -906,6 +996,7 @@
       else if (view === 'quotas') renderQuotas(host);
       else if (view === 'routing') renderRouting(host);
       else if (view === 'costs') renderCostControls(host);
+      else if (view === 'observability') renderObservability(host);
       else renderProviders(host);
     }
 
@@ -915,6 +1006,7 @@
         routingButton,
         providersButton,
         costButton,
+        observabilityButton,
         quotaButton
       ]),
       statusHost,
