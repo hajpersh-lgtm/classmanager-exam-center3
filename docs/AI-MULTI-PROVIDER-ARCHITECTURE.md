@@ -101,6 +101,9 @@ All endpoints below are protected by session authentication, the
 - `POST /admin/ai/providers/credentials/:id/test`
 - `POST /admin/ai/providers/credentials/:id/activate`
 - `DELETE /admin/ai/providers/credentials/:id`
+- `GET /admin/ai/cost-controls`
+- `PUT /admin/ai/cost-controls/prices`
+- `PUT /admin/ai/cost-controls/budgets/:taskKey`
 
 The Super Admin AI page provides provider-key management, per-task routing,
 usage reporting and teacher quota controls.
@@ -124,12 +127,16 @@ usage reporting and teacher quota controls.
 
 ## Remaining work
 
-This PR establishes the shared gateway, registry, credential vault, admin routes,
-routing UI, basic automatic ranking, bounded fallback and focused unit tests.
-It does **not** yet connect actual exam grading, analytics or teaching-recommendation
-workflows to these task IDs; those feature modules must be integrated individually
-with their own authorization, privacy transformations, schemas, idempotency and
-human approval. It also does not yet include live model catalogs, provider-specific
-capability discovery, circuit breakers, multi-model pipeline designer, per-task
-concurrency/cost budgets or semantic evaluation datasets. Those are follow-up stages,
-not claims of current functionality.
+The shared gateway, registry, encrypted credential vault, task routing, bounded fallback,
+PostgreSQL circuit breakers, versioned server-managed price cards, per-task daily USD
+budgets and their super-admin controls are implemented across the staged follow-up PRs.
+The positive-budget guard reserves an estimated amount before each provider attempt and
+settles against provider-reported cost or token usage; it is a pre-dispatch guardrail,
+not a guarantee that a provider's final bill can never exceed the reservation estimate.
+
+The system does **not** yet connect actual exam grading, learning analytics or
+teaching-recommendation workflows to these task IDs; those feature modules must be
+integrated individually with their own authorization, privacy transformations, schemas,
+idempotency and human approval. Live model catalogs, provider-specific capability
+discovery, a multi-model pipeline designer and semantic evaluation datasets are also
+future stages, not claims of current functionality.
