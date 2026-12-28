@@ -55,7 +55,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit() {
     // PostgreSQL SKIP LOCKED makes this safe across Passenger workers.
-    this.aiBatchWorkerTimer = setInterval(() => { void this.processAiGradingBatchQueue(); }, 2500);
+    this.aiBatchWorkerTimer = setInterval(() => { void this.processAiGradingBatchQueue(); }, 5000);
     this.aiBatchWorkerTimer.unref?.();
   }
 
@@ -622,11 +622,6 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
-   * Produces a non-persistent AI marking suggestion for a teacher to review.
-   * The deterministic grade remains authoritative; this method never writes
-   * marks, feedback, grading status or published results.
-   */
-  /**
    * Creates a durable batch from the server-owned exam roster. The browser
    * supplies only examId; attempt ids and student identities are derived here.
    */
@@ -801,6 +796,10 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       if (!claimed.length) return;
       const item = claimed[0];
       batchId = item.batch_id;
+      await this.dataSource.query(
+        `UPDATE ai_exam_grading_batches SET status = 'processing', updated_at = now() WHERE id = $1`,
+        [batchId]
+      );
       const jobs = await this.dataSource.query(
         'SELECT requested_by, workspace_id FROM ai_exam_grading_batches WHERE id = $1',
         [batchId]
@@ -875,6 +874,11 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     );
   }
 
+  /**
+   * Produces a non-persistent AI marking suggestion for a teacher to review.
+   * The deterministic grade remains authoritative; this method never writes
+   * marks, feedback, grading status or published results.
+   */
   async suggestAiGrading(principal: Principal, attemptId: string) {
     if (!principal || principal.kind !== 'user' || !principal.userId) {
       throw errors.forbidden('این بخش فقط برای معلمان در دسترس است.');
