@@ -136,6 +136,18 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
   let studentToken = '';
   const capturedResponses: any[] = [];
   async function call(method: string, path: string, body?: unknown, token = admin.token) {
+    // This suite tests Content Studio request/source/quota behavior, not the
+    // shared AI circuit-breaker policy. Keep its task circuit isolated between
+    // test requests; breaker thresholds and cooldowns have dedicated coverage.
+    if (method === 'POST' && (
+      path === '/admin/content-studio/generate' ||
+      /^\\/admin\\/content-studio\\/requests\\/[^/]+\\/continue$/.test(path)
+    )) {
+      await ctx.dataSource.query(
+        'DELETE FROM ai_provider_circuit_breakers WHERE task_key = $1',
+        ['cmq.question_generation']
+      );
+    }
     const result = await api(ctx, method, path, body, token);
     capturedResponses.push(result.body);
     return result;
