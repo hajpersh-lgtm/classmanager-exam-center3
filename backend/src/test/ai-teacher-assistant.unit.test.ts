@@ -8,6 +8,8 @@ test('teacher assistant removes direct identifiers and bounds teacher text', () 
   const clean = sanitizeTeacherAssistantText('برای دانش‌آموز با شماره 09123456789 و کد 1234567890 برنامه بده.');
   assert.ok(!clean.includes('09123456789'));
   assert.ok(!clean.includes('1234567890'));
+  assert.ok(!sanitizeTeacherAssistantText('کد ملی: 123 456 7890').includes('123 456 7890'));
+  assert.ok(!sanitizeTeacherAssistantText('کد ملی: ۱۲۳-۴۵۶-۷۸۹۰').includes('۱۲۳-۴۵۶-۷۸۹۰'));
   assert.ok(clean.includes('[حذف‌شده]'));
   for (const phone of ['۰۹۱۲۳۴۵۶۷۸۹', '٠٩١٢٣٤٥٦٧٨٩', '+۹۸۹۱۲۳۴۵۶۷۸۹', '۰۹۱۲-۳۴۵-۶۷۸۹']) {
     const sanitized = sanitizeTeacherAssistantText('تماس: ' + phone);
