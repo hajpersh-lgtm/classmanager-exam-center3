@@ -674,7 +674,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
         if (eligible.length) {
           await tx.query(
             `INSERT INTO ai_exam_grading_batch_items (batch_id, attempt_id)
-             SELECT $1, candidate_id FROM unnest($2::uuid[]) AS candidate_id`,
+             SELECT $1, ids.attempt_id FROM unnest($2::uuid[]) AS ids(attempt_id)`,
             [batchId, eligible]
           );
         }
@@ -755,6 +755,13 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     if (batch.status === 'queued' || batch.status === 'processing') {
       throw errors.conflict('این دسته هنوز در حال پردازش است.');
     }
+    const active = await this.dataSource.query(
+      `SELECT id FROM ai_exam_grading_batches
+        WHERE exam_id = $1 AND id <> $2 AND status IN ('queued', 'processing')
+        LIMIT 1`,
+      [batch.exam_id, batchId]
+    );
+    if (active.length) throw errors.conflict('برای این آزمون یک دستهٔ تصحیح دیگر در حال اجراست.');
     await this.dataSource.transaction(async (tx) => {
       await tx.query(
         `UPDATE ai_exam_grading_batch_items
