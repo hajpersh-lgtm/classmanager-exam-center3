@@ -400,7 +400,8 @@ export class ContentStudioQuotaService {
           SET request_id = COALESCE($2, request_id), status = $3, question_count = $4,
               reserved_questions = 0, reserved_until = NULL,
               prompt_tokens = $5, completion_tokens = $6, total_tokens = $7,
-              estimated_cost = $8, currency = $9, latency_ms = $10, error_code = $11
+              estimated_cost = $8, currency = $9, latency_ms = $10, error_code = $11,
+              provider = COALESCE($12, provider), model = COALESCE($13, model)
         WHERE id = $1`,
       [
         usageId,
