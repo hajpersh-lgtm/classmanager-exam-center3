@@ -443,7 +443,9 @@ test('teacher password recovery — issue, reset, security and migration', async
     // The bound is generous enough for the migrations registered after this one
     // (it grows with the schema) while still failing on a `down` that never
     // drops the table.
-    for (let attempt = 0; attempt < 30 && (await table()).length > 0; attempt += 1) {
+    const migrationCount = await ctx.dataSource.query('SELECT count(*)::int AS n FROM migrations');
+    const rollbackLimit = Number(migrationCount[0]?.n || 0) + 1;
+    for (let attempt = 0; attempt < rollbackLimit && (await table()).length > 0; attempt += 1) {
       await ctx.dataSource.undoLastMigration({ transaction: 'each' });
     }
     assert.equal((await table()).length, 0, 'down drops the recovery table and its indexes');
