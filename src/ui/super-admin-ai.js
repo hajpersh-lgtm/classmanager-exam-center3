@@ -315,42 +315,69 @@
     );
 
     const rows = data.credentials || [];
-    const table = D.dataTable({
-      columns: [
-        { title: 'ارائه‌دهنده', render: (row) => h('span', { dir: 'ltr', text: row.provider }) },
-        { title: 'نام', render: (row) => row.displayName || '—' },
-        { title: 'مدل پیش‌فرض', render: (row) => h('span', { dir: 'ltr', text: row.defaultModel || '—' }) },
-        { title: 'کلید', render: (row) => h('span', { dir: 'ltr', text: row.secretHint || '••••' }) },
-        { title: 'وضعیت', render: (row) => D.badge(row.isActive ? 'فعال' : row.lastTestStatus === 'success' ? 'آزمایش موفق' : 'نیازمند آزمایش', row.isActive ? 'green' : row.lastTestStatus === 'success' ? 'blue' : 'gray') },
-        { title: 'عملیات', render: (row) => h('div', { class: 'inline' },
-          D.button('آزمایش', { size: 'sm', variant: 'ghost', onclick: () => credentialAction(row, 'test', host) }),
-          !row.isActive && row.lastTestStatus === 'success'
-            ? D.button('فعال‌سازی', { size: 'sm', variant: 'primary', onclick: () => credentialAction(row, 'activate', host) })
-            : null,
-          !row.isActive
-            ? D.button('حذف', { size: 'sm', variant: 'ghost', color: 'danger', onclick: () => credentialAction(row, 'delete', host) })
-            : null
-        ) }
-      ],
-      rows
-    });
+    const credentialCards = rows.length ? rows.map((row) => {
+      const status = row.isActive
+        ? D.badge('فعال و آمادهٔ استفاده', 'green')
+        : row.lastTestStatus === 'success'
+          ? D.badge('آزمایش موفق · آمادهٔ فعال‌سازی', 'blue')
+          : D.badge('نیازمند آزمایش', 'gray');
+      return h('article', { class: 'ai-credential-card' },
+        h('div', { class: 'ai-credential-main' },
+          h('div', { class: 'ai-credential-avatar', 'aria-hidden': 'true', text: String(row.provider || 'AI').slice(0, 2).toUpperCase() }),
+          h('div', { class: 'ai-credential-info' },
+            h('div', { class: 'ai-credential-title' },
+              h('strong', { text: row.displayName || row.provider }),
+              D.badge(row.provider, 'violet')
+            ),
+            h('div', { class: 'small muted', dir: 'ltr', text: row.defaultModel || 'مدل پیش‌فرض ثبت نشده' }),
+            h('div', { class: 'small muted', dir: 'ltr', text: row.secretHint || '••••••••' })
+          )
+        ),
+        h('div', { class: 'ai-credential-side' },
+          status,
+          h('div', { class: 'ai-credential-actions' },
+            D.button('آزمایش اتصال', { size: 'sm', variant: 'ghost', icon: 'activity', onclick: () => credentialAction(row, 'test', host) }),
+            !row.isActive && row.lastTestStatus === 'success'
+              ? D.button('فعال‌سازی', { size: 'sm', variant: 'primary', icon: 'check', onclick: () => credentialAction(row, 'activate', host) })
+              : null,
+            !row.isActive
+              ? D.button('حذف', { size: 'sm', variant: 'ghost', color: 'danger', icon: 'trash-2', onclick: () => credentialAction(row, 'delete', host) })
+              : null
+          )
+        )
+      );
+    }) : [D.emptyState('هنوز کلیدی ثبت نشده است.', 'برای شروع، کلید یک ارائه‌دهنده را در فرم بالا ثبت کنید. پس از آزمایش موفق می‌توانید آن را فعال کنید.')];
 
     host.textContent = '';
-    host.appendChild(h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h3', { text: 'افزودن ارائه‌دهنده' })),
-      h('p', { class: 'small muted', text: 'برای هر ارائه‌دهنده یک کلید فعال نگه داشته می‌شود. کلید تازه ابتدا غیرفعال است و پس از تست موفق می‌توانید آن را فعال کنید.' }),
+    host.appendChild(h('section', { class: 'ai-provider-intro' },
+      h('div', null,
+        h('span', { class: 'ai-admin-eyebrow', text: 'PROVIDER CONNECTIONS' }),
+        h('h2', { text: 'اتصال سرویس‌های هوش مصنوعی' }),
+        h('p', { class: 'small muted', text: 'کلیدها به‌صورت رمزنگاری‌شده در سرور نگهداری می‌شوند. ابتدا اتصال را آزمایش کنید و فقط پس از موفقیت، کلید را فعال کنید.' })
+      ),
+      D.badge(fa(rows.length) + ' کلید ثبت‌شده', rows.length ? 'violet' : 'gray')
+    ));
+    host.appendChild(h('div', { class: 'card ai-provider-form-card' },
+      h('div', { class: 'card-head' },
+        h('div', { class: 'ai-section-icon', text: '+' }),
+        h('div', null, h('h3', { text: 'افزودن اتصال جدید' }), h('p', { class: 'small muted', text: 'اطلاعات اتصال را یک‌بار وارد کنید؛ برای هر ارائه‌دهنده کلید مستقل داشته باشید.' }))
+      ),
       h('div', { class: 'grid-2' },
-        D.field('ارائه‌دهنده', provider),
-        D.field('نام نمایشی', displayName),
-        D.field('مدل پیش‌فرض', model),
+        D.field('سرویس‌دهنده', provider),
+        D.field('نام دلخواه برای شناسایی', displayName),
+        D.field('شناسهٔ مدل پیش‌فرض', model),
         D.field('کلید API', apiKey)
       ),
-      save
+      h('div', { class: 'ai-form-footer' },
+        h('span', { class: 'small muted', text: 'کلید شما در رابط کاربری دوباره نمایش داده نمی‌شود.' }),
+        save
+      )
     ));
-    host.appendChild(h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h3', { text: 'کلیدهای ذخیره‌شده' })),
-      table,
-      h('p', { class: 'small muted', text: 'کلیدهای فعال و غیرفعال به‌صورت جداگانه مدیریت می‌شوند. برای جایگزینی یک کلید فعال، ابتدا کلید جدید را تست و فعال کنید؛ سپس کلید قبلی را حذف کنید.' })
+    host.appendChild(h('section', { class: 'ai-credentials-section' },
+      h('div', { class: 'ai-section-heading' },
+        h('div', null, h('h3', { text: 'اتصال‌های ذخیره‌شده' }), h('p', { class: 'small muted', text: 'وضعیت و دسترسی هر اتصال را مدیریت کنید.' }))
+      ),
+      h('div', { class: 'ai-credential-list' }, ...credentialCards)
     ));
   }
 
