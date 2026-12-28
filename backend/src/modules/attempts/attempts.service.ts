@@ -788,7 +788,7 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
         `WITH candidate AS (
            SELECT id FROM ai_exam_grading_batch_items
             WHERE status = 'queued' OR (status = 'processing' AND lease_until < now())
-            ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
+            ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
          )
          UPDATE ai_exam_grading_batch_items item
             SET status = 'processing', attempts = attempts + 1,
