@@ -10,7 +10,7 @@ test('learning workflow runs extraction, independent review and synthesis throug
   const outputs = [
     { summary: 'Evidence summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42% accuracy', priority: 'high' }], evidenceLimitations: [] },
     { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42% accuracy', priority: 'high' }], rejectedClaims: [], limitations: [] },
-    { summary: 'Teacher draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: ['multiplication'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
+    { summary: 'Teacher draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: ['fractions'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
   ];
   const gateway: any = {
     generateTask: async (_principal: any, taskKey: string, input: any) => {
@@ -104,4 +104,21 @@ test('workflow fails closed when reviewer accepts but verifies no claims', async
   } as any);
   await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
   assert.equal(calls, 2);
+});
+
+test('workflow rejects synthesis topics that are absent from independently verified claims', async () => {
+  let calls = 0;
+  const outputs = [
+    { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
+    { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], rejectedClaims: [], limitations: [] },
+    { summary: 'draft', nextLesson: { topic: 'geometry', objective: 'practice shapes', prerequisites: [] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
+  ];
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      const json = outputs[calls++];
+      return { json, text: '', provider: 'p', model: 'm', latencyMs: 1, quota: {} };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 3);
 });
