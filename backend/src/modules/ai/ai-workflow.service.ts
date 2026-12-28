@@ -117,13 +117,37 @@ function assertGroundedInVerifiedClaims(
   synthesis: Record<string, unknown>,
   review: Record<string, unknown>
 ): void {
+  const normalizeTokens = (value: unknown): string[] => {
+    const normalized = String(value || '')
+      .normalize('NFKC')
+      .replace(/[يى]/g, 'ی')
+      .replace(/ك/g, 'ک')
+      .replace(/[\\u200c\\u200e\\u200f]/g, ' ')
+      .toLocaleLowerCase();
+    const ignored = new Set([
+      'و', 'در', 'از', 'به', 'با', 'برای', 'the', 'and', 'of', 'to', 'in',
+      'understanding', 'practice', 'basic', 'basics', 'مهارت', 'تمرین', 'مفهوم'
+    ]);
+    return Array.from(new Set(normalized.match(/[\\p{L}\\p{N}]+/gu) || []))
+      .filter((token) => token.length >= 2 && !ignored.has(token));
+  };
   const claims = [
     ...(Array.isArray(review.verifiedStrengths) ? review.verifiedStrengths : []),
     ...(Array.isArray(review.verifiedGaps) ? review.verifiedGaps : [])
-  ].map((row: any) => String(row?.topic || '').trim().toLocaleLowerCase()).filter(Boolean);
+  ].map((row: any) => normalizeTokens(row?.topic)).filter((tokens) => tokens.length > 0);
   const isGrounded = (value: unknown) => {
-    const text = String(value || '').trim().toLocaleLowerCase();
-    return !!text && claims.some((topic) => text.includes(topic) || topic.includes(text));
+    const candidate = normalizeTokens(value);
+    if (!candidate.length) return false;
+    return claims.some((topicTokens) => {
+      const matched = topicTokens.filter((topicToken) =>
+        candidate.some((candidateToken) =>
+          candidateToken === topicToken ||
+          (Math.min(candidateToken.length, topicToken.length) >= 4 &&
+            (candidateToken.startsWith(topicToken) || topicToken.startsWith(candidateToken)))
+        )
+      ).length;
+      return matched > 0 && matched / topicTokens.length >= 0.34;
+    });
   };
   const lesson = safeObject(synthesis.nextLesson, 'nextLesson');
   if (!isGrounded(lesson.topic)) {
