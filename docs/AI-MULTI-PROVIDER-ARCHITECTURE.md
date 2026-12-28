@@ -30,8 +30,13 @@ registered production adapter. Mock and studio-test adapters remain test-only.
 
 Endpoints are fixed in server code; database values and browser requests cannot set
 arbitrary URLs. Provider costs are never inferred to be free. Non-free and
-unknown-cost providers require the existing server-side opt-in:
-`AI_CONTENT_ALLOW_PAID_PROVIDER=yes`.
+unknown-cost providers are denied by default and require an independent server-side
+opt-in for the selected provider: `AI_PROVIDER_ALLOW_GROQ=yes` for Groq,
+`AI_PROVIDER_ALLOW_GEMINI=yes` for Gemini, `AI_PROVIDER_ALLOW_OPENAI=yes` for
+OpenAI, `AI_PROVIDER_ALLOW_OPENROUTER=yes` for OpenRouter, or
+`AI_PROVIDER_ALLOW_DEEPSEEK=yes` for DeepSeek. These flags are independent; enabling
+Groq cannot authorize another provider. The legacy broad
+`AI_CONTENT_ALLOW_PAID_PROVIDER` variable is ignored.
 
 ### Shared task catalog
 
