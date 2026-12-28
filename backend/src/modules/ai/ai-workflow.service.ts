@@ -169,13 +169,11 @@ export class AiWorkflowService {
         id: 'teaching_synthesis',
         taskKey: 'teaching.recommendation.synthesis',
         maxTokens: 2200,
-        buildPrompt: (data, previous) => [
-          'Create conservative class-level teaching recommendations. Use only claims accepted by the independent review.',
-          'If the review rejected the analysis or evidence is insufficient, make that explicit and do not invent a lesson plan.',
+        buildPrompt: (_data, previous) => [
+          'Create conservative class-level teaching recommendations using exclusively the independently verified claims below.',
+          'Do not use the original evidence or unreviewed extraction. Every lesson topic, prerequisite, practice skill and remedial step must be directly supported by one or more verified claims. If a recommendation cannot be grounded, omit it and explain the limitation.',
           'Return JSON only with schema: {"summary":"string","nextLesson":{"topic":"string","objective":"string","prerequisites":["string"]},"practiceRecommendations":[{"skill":"string","exerciseType":"string","difficulty":"easy|medium|hard","quantity":1,"rationale":"string"}],"remedialPath":[{"step":"string","activity":"string","successCriterion":"string"}],"limitations":["string"]}.',
-          'Original evidence: ' + JSON.stringify(data),
-          'Extracted analysis: ' + JSON.stringify(previous[0]),
-          'Independent review: ' + JSON.stringify(previous[1])
+          'Independently verified claims: ' + JSON.stringify(previous[1])
         ].join('\n\n')
       }
     ];
@@ -195,8 +193,13 @@ export class AiWorkflowService {
       });
       const output = parseStageOutput(generated, stage.id);
       outputs.push(output);
-      if (stage.id === 'independent_review' && output.accepted !== true) {
-        throw errors.conflict('بازبینی مستقل تحلیل اولیه را تأیید نکرد؛ برای جلوگیری از پیشنهاد آموزشی بدون پشتوانه، گردش‌کار متوقف شد.');
+      if (stage.id === 'independent_review') {
+        const hasVerifiedClaims =
+          (Array.isArray(output.verifiedStrengths) && output.verifiedStrengths.length > 0) ||
+          (Array.isArray(output.verifiedGaps) && output.verifiedGaps.length > 0);
+        if (output.accepted !== true || !hasVerifiedClaims) {
+          throw errors.conflict('بازبینی مستقل ادعای آموزشی قابل اتکایی تأیید نکرد؛ برای جلوگیری از پیشنهاد بدون پشتوانه، گردش‌کار متوقف شد.');
+        }
       }
       results.push({
         stage: stage.id,
