@@ -28,6 +28,7 @@ import { SupportModule } from './modules/support/support.module';
 import { HealthModule } from './modules/health/health.module';
 import { BackupModule } from './modules/backup/backup.module';
 import { ContentStudioModule } from './modules/content-studio/content-studio.module';
+import { AiLearningAnalysisModule } from './modules/ai-learning-analysis/ai-learning-analysis.module';
 
 @Module({
   imports: [
@@ -72,7 +73,9 @@ import { ContentStudioModule } from './modules/content-studio/content-studio.mod
     // Encrypted full backups, integrity verification and safe restoration.
     BackupModule,
     // Super-admin-only Xdars AI Content Studio.
-    ContentStudioModule
+    ContentStudioModule,
+    // Teacher-facing, class-level learning analysis via the shared task router.
+    AiLearningAnalysisModule
   ]
 })
 export class AppModule {}
