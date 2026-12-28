@@ -1,0 +1,60 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { AiWorkflowService } from '../modules/ai/ai-workflow.service';
+
+const principal: any = { kind: 'user', userId: 'teacher-1', workspaceId: 'workspace-1', sessionId: 'test' };
+const evidence = { sampleSize: 12, questions: [{ text: 'fractions', answered: 12, accuracy: 42 }] };
+
+test('learning workflow runs extraction, independent review and synthesis through separate task routes', async () => {
+  const calls: any[] = [];
+  const outputs = [
+    { summary: 'Evidence summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42% accuracy', priority: 'high' }], evidenceLimitations: [] },
+    { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42% accuracy', priority: 'high' }], rejectedClaims: [], limitations: [] },
+    { summary: 'Teacher draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: ['multiplication'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
+  ];
+  const gateway: any = {
+    generateTask: async (_principal: any, taskKey: string, input: any) => {
+      calls.push({ taskKey, input });
+      return { json: outputs[calls.length - 1], text: '', provider: 'provider-' + calls.length, model: 'model-' + calls.length, latencyMs: 20, quota: {} };
+    }
+  };
+  const service = new AiWorkflowService(gateway);
+  const result = await service.runLearningClassAnalysis(principal, evidence);
+  assert.deepEqual(calls.map((call) => call.taskKey), [
+    'learning.analysis.extract',
+    'learning.analysis.review',
+    'teaching.recommendation.synthesis'
+  ]);
+  assert.ok(calls.every((call) => call.input.dataMinimized === true && call.input.json === true));
+  assert.equal(result.stages.length, 3);
+  assert.deepEqual(result.stages.map((stage) => stage.provider), ['provider-1', 'provider-2', 'provider-3']);
+  assert.equal(result.result.summary, 'Teacher draft');
+  assert.equal(result.requiresTeacherApproval, true);
+  assert.equal(result.applied, false);
+  assert.ok(calls[1].input.prompt.includes('Original evidence'));
+  assert.ok(calls[2].input.prompt.includes('Independent review'));
+});
+
+test('workflow rejects oversized input before contacting any provider', async () => {
+  let calls = 0;
+  const service = new AiWorkflowService({ generateTask: async () => { calls += 1; } } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, { content: 'x'.repeat(21000) }));
+  assert.equal(calls, 0);
+});
+
+test('workflow fails closed on malformed stage output and never invokes later stages', async () => {
+  let calls = 0;
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      calls += 1;
+      return { json: calls === 1 ? [] : {}, text: '', provider: 'p', model: 'm', latencyMs: 1, quota: {} };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 1);
+});
+
+test('workflow rejects non-object evidence and model outputs', async () => {
+  const service = new AiWorkflowService({ generateTask: async () => { throw new Error('must not run'); } } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, [] as any));
+});
