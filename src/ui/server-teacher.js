@@ -5214,7 +5214,7 @@
           D.statCard('پاسخ‌برگ‌های واجد شرایط', U.faNum(batch.total), '', 'reports', 'blue'),
           D.statCard('پردازش‌شده', U.faNum(batch.processed), '', 'check', 'green'),
           D.statCard('نیازمند بررسی', U.faNum(batch.reviewRequired), '', 'warning', 'orange'),
-          D.statCard('ناموفق', U.faNum(batch.failed), '', 'alert', 'red')
+          D.statCard('ناموفق', U.faNum(batch.failed), '', 'warning', 'red')
         ),
         h('div', { class: 'progress' }, h('span', { style: { width: percent + '%' } })),
         h('p', { class: 'small muted', text: U.faNum(percent) + '٪ تکمیل · ' + U.faNum(ready.length) + ' پیشنهاد مطمئن · ' + U.faNum(approved.length) + ' پاسخ‌برگ تأییدشده توسط معلم' }),
