@@ -232,7 +232,7 @@ async function makeApprovalHarness(confidence = 'high') {
     {} as any, {} as any, {} as any, {} as any, {} as any, {} as any,
     { find: async () => [record] } as any, {} as any, {} as any, {} as any
   );
-  (service as any).grade = async (...args: any[]) => { calls.push(args); };
+  (service as any).grade = async (...args: any[]) => { calls.push(args); if (args[4]?.aiBatchItemId) writes.push('approved'); };
   (service as any).refreshAiGradingBatch = async () => undefined;
   (service as any).getAiGradingBatch = async () => ({ batchId: 'batch-1', status: 'completed' });
   return { service, calls, writes };
@@ -243,7 +243,7 @@ test('teacher approval applies only high-confidence suggestions through the norm
   const result = await harness.service.approveReadyAiGradingBatch(teacher.userId!, 'batch-1');
   assert.equal(result.approval.approved, 1);
   assert.equal(harness.calls.length, 1);
-  assert.deepEqual(harness.calls[0], [teacher.userId, 'attempt-1', { '0': 1.25 }]);
+  assert.deepEqual(harness.calls[0], [teacher.userId, 'attempt-1', { '0': 1.25 }, undefined, { requireUnscored: true, aiBatchItemId: 9 }]);
   assert.equal(harness.writes.length, 1);
 });
 
