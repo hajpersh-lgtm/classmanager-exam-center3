@@ -141,6 +141,7 @@ export class AiTaskSpendBudgetService {
       // No configured budget means legacy/unlimited behavior. Zero is a hard stop.
       if (!budgetRows.length) return null;
       const budget = Number(budgetRows[0].daily_budget_usd);
+      if (budget === 0) return { blocked: true as const };
       const priceRows = await tx.query(`
         SELECT input_usd_per_million, output_usd_per_million, version
           FROM ai_provider_price_cards WHERE provider = $1 AND model = $2 AND verified = true LIMIT 1`,
