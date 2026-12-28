@@ -122,3 +122,39 @@ test('workflow rejects synthesis topics that are absent from independently verif
   await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
   assert.equal(calls, 3);
 });
+
+
+test('workflow accepts grounded prerequisite phrasing without requiring exact topic equality', async () => {
+  let calls = 0;
+  const outputs = [
+    { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
+    { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], rejectedClaims: [], limitations: [] },
+    { summary: 'draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: ['basic fractions concepts'] }, practiceRecommendations: [], remedialPath: [], limitations: [] }
+  ];
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      const json = outputs[calls++];
+      return { json, text: '', provider: 'p', model: 'm', latencyMs: 1, quota: {} };
+    }
+  } as any);
+  const result = await service.runLearningClassAnalysis(principal, evidence);
+  assert.equal(result.result.summary, 'draft');
+  assert.equal(calls, 3);
+});
+
+test('workflow rejects practice skills unrelated to verified claims', async () => {
+  let calls = 0;
+  const outputs = [
+    { summary: 'summary', strengths: [], learningGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], evidenceLimitations: [] },
+    { accepted: true, verifiedStrengths: [], verifiedGaps: [{ topic: 'fractions', evidence: '42%', priority: 'high' }], rejectedClaims: [], limitations: [] },
+    { summary: 'draft', nextLesson: { topic: 'fractions', objective: 'practice equivalence', prerequisites: [] }, practiceRecommendations: [{ skill: 'geometry constructions', exerciseType: 'worksheet', difficulty: 'easy', quantity: 3, rationale: 'practice' }], remedialPath: [], limitations: [] }
+  ];
+  const service = new AiWorkflowService({
+    generateTask: async () => {
+      const json = outputs[calls++];
+      return { json, text: '', provider: 'p', model: 'm', latencyMs: 1, quota: {} };
+    }
+  } as any);
+  await assert.rejects(() => service.runLearningClassAnalysis(principal, evidence));
+  assert.equal(calls, 3);
+});
