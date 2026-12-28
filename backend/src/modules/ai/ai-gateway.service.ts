@@ -97,11 +97,6 @@ export class AiGatewayService {
   }
 
   /**
-   * Internal entry point for feature modules after their own authorization,
-   * data-minimization and consent checks have passed. Task keys are not accepted
-   * from the generic teacher-facing HTTP endpoint.
-   */
-  /**
    * Resolve a task route before a feature reads or prepares protected content.
    * The returned provider credentials remain server-side and are only passed
    * back to this gateway by trusted feature services for the same operation.
@@ -114,6 +109,11 @@ export class AiGatewayService {
     return route;
   }
 
+  /**
+   * Internal entry point for feature modules after their own authorization,
+   * data-minimization and consent checks have passed. Task keys are not accepted
+   * from the generic teacher-facing HTTP endpoint.
+   */
   generateTask(
     principal: Principal,
     taskKey: string,
