@@ -733,8 +733,8 @@
     const tasks = data.tasks || [];
     const priceProvider = D.input({ placeholder: 'شناسه ارائه‌دهنده، مثلاً groq', dir: 'ltr' });
     const priceModel = D.input({ placeholder: 'شناسه دقیق مدل', dir: 'ltr' });
-    const inputRate = D.input({ type: 'number', min: '0', max: '1000000', step: '0.000001', value: '0', dir: 'ltr' });
-    const outputRate = D.input({ type: 'number', min: '0', max: '1000000', step: '0.000001', value: '0', dir: 'ltr' });
+    const inputRate = D.input({ type: 'number', min: '0', max: '1000000', step: '0.000001', value: '', dir: 'ltr' });
+    const outputRate = D.input({ type: 'number', min: '0', max: '1000000', step: '0.000001', value: '', dir: 'ltr' });
     const verified = D.select([
       { value: 'false', label: 'هنوز تأیید نشده' },
       { value: 'true', label: 'قیمت بررسی و تأیید شده' }
@@ -756,9 +756,11 @@
         priceError.textContent = '';
         const provider = priceProvider.value.trim().toLowerCase();
         const model = priceModel.value.trim();
-        const input = Number(inputRate.value);
-        const output = Number(outputRate.value);
-        if (!provider || !model || !Number.isFinite(input) || !Number.isFinite(output) ||
+        const inputRaw = inputRate.value.trim();
+        const outputRaw = outputRate.value.trim();
+        const input = Number(inputRaw);
+        const output = Number(outputRaw);
+        if (!provider || !model || inputRaw === '' || outputRaw === '' || !Number.isFinite(input) || !Number.isFinite(output) ||
             input < 0 || output < 0 || input > 1000000 || output > 1000000) {
           priceError.appendChild(ctx().errorBox('ارائه‌دهنده، مدل و هر دو تعرفه را با مقدار معتبر وارد کنید.'));
           return;
@@ -829,8 +831,8 @@
             message: raw === ''
               ? 'با حذف سقف، این وظیفه محدودیت هزینهٔ روزانه نخواهد داشت.'
               : parsed === 0
-                ? 'سقف صفر یک توقف سخت است و درخواست این وظیفه به هیچ ارائه‌دهنده‌ای ارسال نخواهد شد.'
-                : 'سقف به دلار و بر مبنای روز UTC است. همهٔ تلاش‌های زنجیرهٔ fallback از همین بودجه استفاده می‌کنند و برای هر مدل قیمت تأییدشده لازم است.',
+                ? 'سقف صفر توقف کامل است و درخواست این وظیفه به هیچ ارائه‌دهنده‌ای ارسال نخواهد شد.'
+                : 'سقف به دلار و بر مبنای روز UTC است. پیش از هر تلاش fallback هزینه به‌صورت برآوردی رزرو می‌شود؛ مصرف نهایی بر اساس گزارش ارائه‌دهنده تسویه خواهد شد. برای هر مدل قیمت تأییدشده لازم است.',
             path: '/admin/ai/cost-controls/budgets/' + encodeURIComponent(task.key),
             method: 'put',
             body: { dailyBudgetUsd: parsed },
@@ -858,7 +860,7 @@
 
     host.textContent = '';
     host.appendChild(h('div', { class: 'notice notice-info' },
-      h('span', { text: 'بودجه‌ها برای هر وظیفه و بر اساس روز UTC محاسبه می‌شوند. مقدار خالی یعنی بدون سقف؛ صفر یعنی توقف کامل؛ مقدار مثبت سقف سخت ایجاد می‌کند. با سقف مثبت، مدل فقط وقتی مجاز است که تعرفهٔ دقیق آن ثبت و تأیید شده باشد. ارقام این صفحه تعرفهٔ مدیریت‌شده توسط مدیر هستند و خودکار از شرکت‌های ارائه‌دهنده دریافت نمی‌شوند.' })
+      h('span', { text: 'بودجه‌ها برای هر وظیفه و بر اساس روز UTC محاسبه می‌شوند. مقدار خالی یعنی بدون سقف؛ صفر یعنی توقف کامل؛ مقدار مثبت کنترل هزینه را با رزرو برآوردی پیش از ارسال فعال می‌کند. با سقف مثبت، مدل فقط وقتی مجاز است که تعرفهٔ دقیق آن ثبت و تأیید شده باشد. رزرو برآوردی پیش از ارسال مانع شروع درخواستی می‌شود که برآورد آن از ماندهٔ بودجه بیشتر باشد؛ مبلغ نهایی به گزارش مصرف ارائه‌دهنده وابسته است. ارقام این صفحه تعرفهٔ مدیریت‌شده توسط مدیر هستند و خودکار از شرکت‌های ارائه‌دهنده دریافت نمی‌شوند.' })
     ));
     host.appendChild(h('div', { class: 'card' },
       h('div', { class: 'card-head' }, h('h3', { text: 'تعرفهٔ مدل‌ها' })),
