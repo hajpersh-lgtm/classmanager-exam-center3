@@ -31,12 +31,12 @@ const MAX_INPUT_CHARS = 20_000;
 const MAX_STAGE_OUTPUT_CHARS = 12_000;
 const MAX_STAGES = 5;
 
-function safeObject(value: unknown, label: string): Record<string, unknown> {
+function safeObject(value: unknown, label: string, maxChars = MAX_STAGE_OUTPUT_CHARS): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw errors.validation(label + ' باید یک شیء JSON باشد.');
   }
   const serialized = JSON.stringify(value);
-  if (!serialized || serialized.length > MAX_STAGE_OUTPUT_CHARS) {
+  if (!serialized || serialized.length > maxChars) {
     throw errors.validation(label + ' از محدوده اندازه مجاز خارج است.');
   }
   return value as Record<string, unknown>;
@@ -113,45 +113,91 @@ function validateStageContract(stageId: string, output: Record<string, unknown>)
   return output;
 }
 
+function normalizeTopicTokens(value: unknown): string[] {
+  const normalized = String(value || '')
+    .normalize('NFKC')
+    .replace(/[يى]/g, 'ی')
+    .replace(/ك/g, 'ک')
+    .replace(/[\\u200c\\u200e\\u200f]/g, ' ')
+    .toLocaleLowerCase();
+  const ignored = new Set([
+    'و', 'در', 'از', 'به', 'با', 'برای', 'the', 'and', 'of', 'to', 'in',
+    'understanding', 'practice', 'basic', 'basics', 'مهارت', 'تمرین', 'مفهوم'
+  ]);
+  return Array.from(new Set(normalized.match(/[\\p{L}\\p{N}]+/gu) || []))
+    .filter((token) => token.length >= 2 && !ignored.has(token));
+}
+
+function topicsOverlap(candidateTokens: string[], topicTokens: string[]): boolean {
+  if (!candidateTokens.length || !topicTokens.length) return false;
+  const matched = topicTokens.filter((topicToken) =>
+    candidateTokens.some((candidateToken) =>
+      candidateToken === topicToken ||
+      (Math.min(candidateToken.length, topicToken.length) >= 4 &&
+        (candidateToken.startsWith(topicToken) || topicToken.startsWith(candidateToken)))
+    )
+  ).length;
+  return matched > 0 && matched / topicTokens.length >= 0.34;
+}
+
+function numericTokens(value: unknown): string[] {
+  const normalized = String(value || '')
+    .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+    .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)));
+  return (normalized.match(/\\d+(?:[.,]\\d+)?/g) || [])
+    .map((item) => String(Number(item.replace(',', '.'))))
+    .filter((item) => item !== 'NaN');
+}
+
+/** A reviewer cannot approve a topic or numeric claim absent from the source question aggregates. */
+function assertReviewClaimsGroundedInEvidence(
+  review: Record<string, unknown>,
+  input: Record<string, unknown>
+): void {
+  const questions = Array.isArray(input.questionEvidence) ? input.questionEvidence as Record<string, unknown>[] : [];
+  const claims = [
+    ...(Array.isArray(review.verifiedStrengths) ? review.verifiedStrengths : []),
+    ...(Array.isArray(review.verifiedGaps) ? review.verifiedGaps : [])
+  ];
+  for (const rawClaim of claims) {
+    const claim = safeObject(rawClaim, 'ادعای بازبینی‌شده');
+    const topicTokens = normalizeTopicTokens(claim.topic);
+    const matchingQuestion = questions.find((question) =>
+      topicsOverlap(normalizeTopicTokens(question.text), topicTokens)
+    );
+    if (!matchingQuestion) {
+      throw errors.conflict('موضوع یکی از ادعاهای تأییدشده در متن سؤال‌های منبع پیدا نشد؛ گردش‌کار متوقف شد.');
+    }
+    const citedNumbers = numericTokens(claim.evidence);
+    if (citedNumbers.length) {
+      const supportedNumbers = [
+        matchingQuestion.answered, matchingQuestion.scored, matchingQuestion.correct,
+        matchingQuestion.incorrect, matchingQuestion.accuracy, matchingQuestion.averageScorePercent,
+        matchingQuestion.points, input.sampleSize
+      ].filter((value) => value !== null && value !== undefined && Number.isFinite(Number(value)))
+        .map((value) => String(Number(Number(value).toFixed(2))));
+      if (citedNumbers.some((number) => !supportedNumbers.includes(number))) {
+        throw errors.conflict('عدد ذکرشده در شواهد ادعای تأییدشده با داده‌های تجمیعی سؤال تطبیق ندارد؛ گردش‌کار متوقف شد.');
+      }
+    }
+  }
+}
+
 function assertGroundedInVerifiedClaims(
   synthesis: Record<string, unknown>,
   review: Record<string, unknown>
 ): void {
-  const normalizeTokens = (value: unknown): string[] => {
-    const normalized = String(value || '')
-      .normalize('NFKC')
-      .replace(/[يى]/g, 'ی')
-      .replace(/ك/g, 'ک')
-      .replace(/[\u200c\u200e\u200f]/g, ' ')
-      .toLocaleLowerCase();
-    const ignored = new Set([
-      'و', 'در', 'از', 'به', 'با', 'برای', 'the', 'and', 'of', 'to', 'in',
-      'understanding', 'practice', 'basic', 'basics', 'مهارت', 'تمرین', 'مفهوم'
-    ]);
-    return Array.from(new Set(normalized.match(/[\p{L}\p{N}]+/gu) || []))
-      .filter((token) => token.length >= 2 && !ignored.has(token));
-  };
   const claims = [
     ...(Array.isArray(review.verifiedStrengths) ? review.verifiedStrengths : []),
     ...(Array.isArray(review.verifiedGaps) ? review.verifiedGaps : [])
-  ].map((row: any) => normalizeTokens(row?.topic)).filter((tokens) => tokens.length > 0);
+  ].map((row: any) => normalizeTopicTokens(row?.topic)).filter((tokens) => tokens.length > 0);
   const isGrounded = (value: unknown) => {
-    const candidate = normalizeTokens(value);
-    if (!candidate.length) return false;
-    return claims.some((topicTokens) => {
-      const matched = topicTokens.filter((topicToken) =>
-        candidate.some((candidateToken) =>
-          candidateToken === topicToken ||
-          (Math.min(candidateToken.length, topicToken.length) >= 4 &&
-            (candidateToken.startsWith(topicToken) || topicToken.startsWith(candidateToken)))
-        )
-      ).length;
-      return matched > 0 && matched / topicTokens.length >= 0.34;
-    });
+    const candidate = normalizeTopicTokens(value);
+    return claims.some((topicTokens) => topicsOverlap(candidate, topicTokens));
   };
   const lesson = safeObject(synthesis.nextLesson, 'nextLesson');
-  if (!isGrounded(lesson.topic)) {
-    throw errors.validation('موضوع جلسه بعد با هیچ ادعای تأییدشده‌ای تطبیق ندارد.');
+  if (!isGrounded(synthesis.summary) || !isGrounded(lesson.topic) || !isGrounded(lesson.objective)) {
+    throw errors.validation('خلاصه، موضوع یا هدف جلسه بعد با ادعاهای تأییدشده تطبیق ندارد.');
   }
   for (const [label, rows, field] of [
     ['practiceRecommendations', synthesis.practiceRecommendations, 'skill'],
@@ -193,7 +239,7 @@ export class AiWorkflowService {
     principal: Principal,
     minimizedEvidence: Record<string, unknown>
   ): Promise<AiWorkflowResult> {
-    const input = safeObject(minimizedEvidence, 'شواهد ورودی');
+    const input = safeObject(minimizedEvidence, 'شواهد ورودی', MAX_INPUT_CHARS);
     const inputText = JSON.stringify(input);
     if (inputText.length > MAX_INPUT_CHARS) {
       throw errors.validation('حجم شواهد ورودی گردش‌کار بیش از حد مجاز است.');
@@ -255,6 +301,7 @@ export class AiWorkflowService {
         assertGroundedInVerifiedClaims(output, outputs[1]);
       }
       if (stage.id === 'independent_review') {
+        assertReviewClaimsGroundedInEvidence(output, input);
         const hasVerifiedClaims =
           (Array.isArray(output.verifiedStrengths) && output.verifiedStrengths.length > 0) ||
           (Array.isArray(output.verifiedGaps) && output.verifiedGaps.length > 0);
