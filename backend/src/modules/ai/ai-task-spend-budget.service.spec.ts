@@ -51,9 +51,7 @@ test('reservation is atomic and snapshots a verified price card before dispatch'
 
 test('a zero task budget rejects before creating a provider reservation', async () => {
   const mock = mockSource([
-    [{ day: '2026-12-28' }], [], [{ daily_budget_usd: '0' }],
-    [{ input_usd_per_million: '1', output_usd_per_million: '2', version: 1 }],
-    [], [{ spent_usd: '0', reserved_usd: '0' }], []
+    [{ day: '2026-12-28' }], [], [{ daily_budget_usd: '0' }]
   ]);
   const service = new AiTaskSpendBudgetService(mock.source, {} as any);
 
@@ -61,6 +59,8 @@ test('a zero task budget rejects before creating a provider reservation', async 
     service.reserve('exam.grading', 'groq', 'qwen/qwen3.8-27b', 'prompt', undefined, 1000),
     (error: any) => error?.code === 'RATE_LIMITED'
   );
+  assert.equal(mock.calls.length, 3);
+  assert.equal(mock.calls.some((call) => /ai_provider_price_cards/.test(call.sql)), false);
   assert.equal(mock.calls.some((call) => /INSERT INTO ai_task_spend_reservations/.test(call.sql)), false);
 });
 
