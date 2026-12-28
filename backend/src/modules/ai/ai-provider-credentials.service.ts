@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
-import { classifyProvider } from '../content-studio/content-studio-provider-policy';
+import { classifyProvider, providerOptInEnvironmentName } from '../content-studio/content-studio-provider-policy';
 import {
   decryptCredentialSecret,
   encryptCredentialSecret,
@@ -57,7 +57,7 @@ export class AiProviderCredentialsService {
     if (!policy.allowed) {
       throw errors.forbidden(
         policy.requiresOptIn
-          ? 'این ارائه‌دهنده هزینه یا سهمیهٔ نامشخص دارد؛ ابتدا اجازهٔ سمت سرور را فعال کنید.'
+          ? `این ارائه‌دهنده هزینه یا سهمیهٔ نامشخص دارد؛ ابتدا متغیر اختصاصی ${providerOptInEnvironmentName(provider) || 'مجوز ارائه‌دهنده'}=yes را روی سرور تنظیم کنید.`
           : 'استفاده از این ارائه‌دهنده مجاز نیست.'
       );
     }
