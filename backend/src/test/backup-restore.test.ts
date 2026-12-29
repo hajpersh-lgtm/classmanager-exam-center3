@@ -296,6 +296,29 @@ test('backup & restore centre — encrypted snapshots, verification and safe res
     }
   }
 
+  async function waitForBackupVerification(id: string, previousVerifiedAt: string, timeoutMs = 60_000) {
+    const started = Date.now();
+    for (;;) {
+      const response = await helpers.api(ctx, 'GET', `/admin/backups/${id}`, undefined, state.adminToken);
+      assert.equal(response.status, 200, JSON.stringify(response.body));
+      if (response.body.status === 'failed' || response.body.status === 'corrupted') return response.body;
+      // A re-verification request leaves the record "completed" until the
+      // asynchronous runner claims it. Wait for a new verification timestamp,
+      // not merely the already-completed status from the previous run.
+      if (
+        response.body.status === 'completed' &&
+        response.body.verifiedAt &&
+        response.body.verifiedAt !== previousVerifiedAt
+      ) {
+        return response.body;
+      }
+      if (Date.now() - started > timeoutMs) {
+        throw new Error(`backup ${id} was not re-verified after ${timeoutMs}ms: ${JSON.stringify(response.body)}`);
+      }
+      await sleep(200);
+    }
+  }
+
   async function waitForRestore(id: string, timeoutMs = 90_000) {
     const started = Date.now();
     for (;;) {
@@ -396,9 +419,14 @@ test('backup & restore centre — encrypted snapshots, verification and safe res
   });
 
   await t.test('verification can be requested again and the download link is single-use', async () => {
+    const before = await helpers.api(ctx, 'GET', `/admin/backups/${state.goodBackupId}`, undefined, state.adminToken);
+    assert.equal(before.status, 200, JSON.stringify(before.body));
+    assert.equal(before.body.status, 'completed');
+    assert.ok(before.body.verifiedAt);
+
     const verify = await helpers.api(ctx, 'POST', `/admin/backups/${state.goodBackupId}/verify`, {}, state.adminToken);
     assert.equal(verify.status, 202, JSON.stringify(verify.body));
-    const verified = await waitForBackup(state.goodBackupId, ['completed']);
+    const verified = await waitForBackupVerification(state.goodBackupId, before.body.verifiedAt);
     assert.equal(verified.verified, true);
 
     const link = await helpers.api(ctx, 'POST', `/admin/backups/${state.goodBackupId}/download-link`, {}, state.adminToken);
