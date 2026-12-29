@@ -212,6 +212,8 @@ jobs:
           test ! -d node_modules
 
   backend:
+    # Bound the full backend suite so a stuck test/handle cannot occupy a runner indefinitely.
+    timeout-minutes: 30
     # One job per supported PostgreSQL major, on the Node.js version the
     # cPanel host runs. The migration test creates its own database, so the
     # CI role needs CREATEDB (the postgres superuser has it).
