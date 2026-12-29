@@ -134,7 +134,8 @@ export class AiTaskRouterService {
       throw errors.validation('حالت دستی حداقل به یک مقصد اصلی نیاز دارد و حداکثر ۱۰ مقصد مجاز است.');
     }
     const seen = new Set<string>();
-    const targets: AiTaskRouteTarget[] = rawTargets.map((item: any) => {
+    const targets: AiTaskRouteTarget[] = [];
+    for (const item of rawTargets) {
       const provider = clean(item?.provider, 60).toLowerCase();
       const model = clean(item?.model, 120);
       if (!PROVIDER_PATTERN.test(provider)) {
@@ -150,8 +151,8 @@ export class AiTaskRouterService {
       const key = provider + ':' + model;
       if (seen.has(key)) throw errors.validation('یک مقصد تکراری در فهرست مدل‌ها وجود دارد.');
       seen.add(key);
-      return { provider, ...(model ? { model } : {}) };
-    });
+      targets.push({ provider, ...(model ? { model } : {}) });
+    }
     const reason = clean(body?.reason, 500);
     if (reason.length < 3) throw errors.validation('دلیل تغییر مسیریابی الزامی است.');
     const policy: AiTaskRoutePolicy = {
