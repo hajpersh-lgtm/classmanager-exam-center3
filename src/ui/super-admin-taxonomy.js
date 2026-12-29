@@ -123,8 +123,8 @@
       return D.field(field.label + (field.required ? ' *' : ''), control, field.hint);
     });
 
-    const submit = D.button(options.submitLabel || 'ذخیره', {
-      onclick: ctx().withBusy(submit, async () => {
+    const submit = D.button(options.submitLabel || 'ذخیره', {});
+    submit.addEventListener('click', ctx().withBusy(submit, async () => {
           errorHost.textContent = '';
           const payload = {};
           options.fields.forEach((field) => {
@@ -149,8 +149,7 @@
           } catch (error) {
             errorHost.appendChild(ctx().errorBox((error && error.message) || 'ذخیره انجام نشد.'));
           }
-        })
-    });
+        }));
     const m = D.modal({
       title: options.title,
       footer: [D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }), submit]
