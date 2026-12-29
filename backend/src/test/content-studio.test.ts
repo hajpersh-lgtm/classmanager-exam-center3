@@ -2229,8 +2229,9 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         'CI fixture: verify database consent is required independently of legacy env opt-in'
       );
 
-      // The shared task router fails closed before Content Studio's legacy
-      // gateway when no task-approved provider has database consent.
+      // The shared task router removes providers without database consent.
+      // An empty eligible route is intentionally exposed as the generic,
+      // retry-safe AI_UNAVAILABLE response rather than a provider-policy detail.
       const httpDenied = await call('POST', '/admin/content-studio/generate', {
         sourceId,
         count: 1,
@@ -2241,8 +2242,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      assert.equal(httpDenied.status, 403, JSON.stringify(httpDenied.body));
-      assert.equal(httpDenied.body.error.code, 'FORBIDDEN');
+      assert.equal(httpDenied.status, 503, JSON.stringify(httpDenied.body));
+      assert.equal(httpDenied.body.error.code, 'AI_UNAVAILABLE');
       assert.equal(geminiCalls, 0);
 
       process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
