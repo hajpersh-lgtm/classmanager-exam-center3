@@ -53,8 +53,9 @@
         resolve(value);
       }
       const confirm = D.button('غیرفعال کن', {
-        variant: 'danger',
-        onclick: ctx().withBusy(confirm, async () => {
+        variant: 'danger'
+      });
+      confirm.addEventListener('click', ctx().withBusy(confirm, async () => {
             errorHost.textContent = '';
             const note = reason.value.trim();
             if (note.length < 3) {
@@ -76,8 +77,7 @@
             } catch (error) {
               errorHost.appendChild(ctx().errorBox((error && error.message) || 'غیرفعال‌سازی انجام نشد.'));
             }
-          })
-      });
+          }));
       const m = D.modal({
         title: 'غیرفعال‌سازی ' + options.name,
         subtitle: 'این مورد از فرم‌های معلمان خارج می‌شود؛ سؤال‌ها و آزمون‌های موجود دست‌نخورده می‌مانند.',
