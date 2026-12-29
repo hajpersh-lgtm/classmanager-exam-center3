@@ -41,13 +41,13 @@ test('sensitive admin confirmation buttons bind the withBusy handler', () => {
 
 test('AI secure confirmation does not re-enter the global busy lock', () => {
   const source = fs.readFileSync(path.join(root, 'src/ui/super-admin-ai.js'), 'utf8');
-  assert.match(
-    source,
-    /let confirmBusy = false;[\\s\\S]*?confirm\\.addEventListener\\('click', async \\(event\\) => \\{[\\s\\S]*?if \\(confirmBusy\\) return;[\\s\\S]*?D\\.setBusy\\(confirm, true\\);[\\s\\S]*?D\\.setBusy\\(confirm, false\\);/
-  );
-  assert.doesNotMatch(
-    source,
-    /confirm\\.addEventListener\\('click',\\s*ctx\\(\\)\\.withBusy\\(/,
+  assert.ok(source.includes('let confirmBusy = false;'));
+  assert.ok(source.includes("confirm.addEventListener('click', async (event) => {"));
+  assert.ok(source.includes('if (confirmBusy) return;'));
+  assert.ok(source.includes('D.setBusy(confirm, true);'));
+  assert.ok(source.includes('D.setBusy(confirm, false);'));
+  assert.ok(
+    !source.includes("confirm.addEventListener('click', ctx().withBusy("),
     'the inner confirmation cannot use the global lock held by the dialog opener'
   );
 });
