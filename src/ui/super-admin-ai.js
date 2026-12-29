@@ -429,7 +429,7 @@
             provider: customKey.value.trim().toLowerCase(),
             displayName: customName.value.trim(),
             endpointUrl: customEndpoint.value.trim(),
-            models: customModels.value.split(/\\r?\\n/).map((value) => value.trim()).filter(Boolean),
+            models: customModels.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
             costStatus: customCost.value
           },
           confirmText: 'ثبت سرویس‌دهنده',
