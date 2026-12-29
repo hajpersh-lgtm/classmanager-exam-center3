@@ -10,6 +10,8 @@ import {
 } from '../content-studio/content-studio-credential-crypto';
 import { AiProviderError } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
+import { OpenAiCompatibleProvider, OpenAiCompatibleFetch } from './providers/openai-compatible.provider';
+import { safeOpenAiCompatibleFetch, validateSafeProviderEndpoint } from './providers/safe-openai-compatible-fetch';
 
 export const AI_GATEWAY_CREDENTIAL_SCOPE = 'ai_gateway';
 const MAX_SECRET_LENGTH = 4096;
@@ -35,6 +37,7 @@ export interface ActiveAiCredential {
 @Injectable()
 export class AiProviderCredentialsService {
   private readonly logger = new Logger('AiProviderCredentials');
+  private readonly customProviderIds = new Set<string>();
 
   constructor(
     private readonly dataSource: DataSource,
@@ -42,18 +45,71 @@ export class AiProviderCredentialsService {
     private readonly audit: AuditService
   ) {}
 
-  private assertProvider(providerValue: unknown) {
+  async refreshProviderRegistry(): Promise<void> {
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key, endpoint_url FROM ai_provider_catalog WHERE enabled = true'
+    ));
+    for (const row of rows) {
+      const provider = String(row.provider_key || '').trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider)) continue;
+      if (classifyProvider(provider).known) continue;
+      try {
+        const endpoint = await validateSafeProviderEndpoint(String(row.endpoint_url || ''));
+        this.registry.register(new OpenAiCompatibleProvider(
+          provider,
+          endpoint,
+          safeOpenAiCompatibleFetch as OpenAiCompatibleFetch
+        ));
+        this.customProviderIds.add(provider);
+      } catch {
+        this.logger.warn(`Custom AI provider endpoint rejected or unavailable provider=${provider}`);
+      }
+    }
+  }
+
+  private async assertProvider(providerValue: unknown) {
+    await this.refreshProviderRegistry();
     const provider = clean(providerValue, 60).toLowerCase();
     const adapter = this.registry.resolve(provider);
-    const policy = classifyProvider(provider);
-    if (!/^[a-z0-9_-]{2,60}$/.test(provider) || !adapter || !policy.known) {
+    const builtIn = classifyProvider(provider);
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT cost_status FROM ai_provider_catalog WHERE provider_key = $1 AND enabled = true LIMIT 1',
+      [provider]
+    ));
+    const custom = customRows[0];
+    if (!/^[a-z0-9_-]{2,60}$/.test(provider) || !adapter || (!builtIn.known && !custom)) {
       throw errors.validation('ارائه‌دهندهٔ انتخاب‌شده پشتیبانی نمی‌شود.');
     }
+    const policy = builtIn.known ? builtIn : {
+      provider,
+      known: true,
+      kind: 'external' as const,
+      isPaid: custom.cost_status === 'paid',
+      costStatus: custom.cost_status as 'paid' | 'unknown',
+      costLabel: custom.cost_status === 'paid' ? 'هزینه‌دار' : 'هزینه نامشخص / مشروط',
+      requiresOptIn: true,
+      optInEnabled: false,
+      paidAllowed: false,
+      allowed: false
+    };
     return { provider, adapter, policy };
   }
 
   async isProviderAllowed(providerValue: string): Promise<boolean> {
     const provider = clean(providerValue, 60).toLowerCase();
+    await this.refreshProviderRegistry();
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT enabled, cost_status FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    if (customRows[0]) {
+      if (customRows[0].enabled !== true) return false;
+      const consent = rowsOf(await this.dataSource.query(
+        'SELECT consented FROM ai_provider_cost_consents WHERE provider_key = $1 LIMIT 1',
+        [provider]
+      ));
+      return consent[0]?.consented === true;
+    }
     const policy = classifyProvider(provider);
     if (!policy.known) return false;
     if (!policy.requiresOptIn) return true;
@@ -73,13 +129,19 @@ export class AiProviderCredentialsService {
   }
 
   async setCostConsent(actor: string, providerValue: unknown, consentedValue: unknown, reasonValue: unknown, ip = '') {
+    await this.refreshProviderRegistry();
     const provider = clean(providerValue, 60).toLowerCase();
     const policy = classifyProvider(provider);
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT cost_status, enabled FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    const custom = customRows[0];
     const consented = consentedValue === true;
     const reason = clean(reasonValue, 500);
-    if (!policy.known || !this.registry.resolve(provider)) throw errors.validation('ارائه‌دهنده پشتیبانی نمی‌شود.');
+    if ((!policy.known && !custom) || !this.registry.resolve(provider) || custom?.enabled === false) throw errors.validation('ارائه‌دهنده پشتیبانی نمی‌شود یا غیرفعال است.');
     if (reason.length < 3) throw errors.validation('دلیل تأیید یا لغو تأیید هزینه الزامی است.');
-    if (!policy.requiresOptIn && !consented) throw errors.conflict('ارائه‌دهندهٔ داخلی رایگان نیازی به این تأیید ندارد.');
+    if (!policy.requiresOptIn && !custom && !consented) throw errors.conflict('ارائه‌دهندهٔ داخلی رایگان نیازی به این تأیید ندارد.');
     await this.dataSource.transaction(async (tx) => {
       await tx.query(
         `INSERT INTO ai_provider_cost_consents
@@ -98,7 +160,7 @@ export class AiProviderCredentialsService {
         action: consented ? 'ai.provider_cost.consent_granted' : 'ai.provider_cost.consent_revoked',
         entity: 'ai_provider_cost_consent',
         entityId: provider,
-        metadata: { provider, consented, costStatus: policy.costStatus, reason },
+        metadata: { provider, consented, costStatus: custom?.cost_status || policy.costStatus, reason },
         ip
       }, tx);
     });
@@ -145,7 +207,7 @@ export class AiProviderCredentialsService {
   }
 
   async create(actor: string, body: any, ip = '') {
-    const { provider, policy } = this.assertProvider(body?.provider);
+    const { provider, policy } = await this.assertProvider(body?.provider);
     const displayName = clean(body?.displayName || body?.name, 120);
     const model = clean(body?.defaultModel || body?.model, 120);
     const apiKey = String(body?.apiKey || '').trim();
