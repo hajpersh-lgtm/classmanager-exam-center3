@@ -106,7 +106,7 @@ export class AiProviderCredentialsService {
       [provider]
     ));
     if (customRows[0]) {
-      if (customRows[0].enabled !== true) return false;
+      if (customRows[0].enabled !== true || !this.registry.resolve(provider)) return false;
       const consent = rowsOf(await this.dataSource.query(
         'SELECT consented FROM ai_provider_cost_consents WHERE provider_key = $1 LIMIT 1',
         [provider]
@@ -224,7 +224,7 @@ export class AiProviderCredentialsService {
     ));
     const customProviders = customRows.map((item: any) => {
       const consent: any = consents.get(String(item.provider_key));
-      const allowed = item.enabled === true && consent?.consented === true;
+      const allowed = item.enabled === true && consent?.consented === true && !!this.registry.resolve(String(item.provider_key));
       return {
         provider: String(item.provider_key),
         displayName: String(item.display_name),
