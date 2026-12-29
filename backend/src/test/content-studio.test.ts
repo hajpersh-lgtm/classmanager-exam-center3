@@ -2219,6 +2219,18 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         () => gateway.generate({ system: 's', prompt: 'p' }),
         (error: any) => error.code === 'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED' && error.details?.reason === 'cost_not_confirmed'
       );
+      // This test also exercises the new database-backed task policy. The
+      // suite grants Gemini consent during bootstrap, so revoke it before the
+      // HTTP request; a legacy environment opt-in must not bypass DB consent.
+      await providerCredentials.setCostConsent(
+        admin.id,
+        'gemini',
+        false,
+        'CI fixture: verify database consent is required independently of legacy env opt-in'
+      );
+
+      // The shared task router fails closed before Content Studio's legacy
+      // gateway when no task-approved provider has database consent.
       const httpDenied = await call('POST', '/admin/content-studio/generate', {
         sourceId,
         count: 1,
@@ -2229,18 +2241,6 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      // This test also exercises the new database-backed task policy. The
-      // suite grants Gemini consent during bootstrap, so revoke it explicitly
-      // here; a legacy environment opt-in must not bypass database consent.
-      await providerCredentials.setCostConsent(
-        admin.id,
-        'gemini',
-        false,
-        'CI fixture: verify database consent is required independently of legacy env opt-in'
-      );
-
-      // The shared task router fails closed before Content Studio's legacy
-      // gateway when no task-approved provider has database consent.
       assert.equal(httpDenied.status, 403, JSON.stringify(httpDenied.body));
       assert.equal(httpDenied.body.error.code, 'FORBIDDEN');
       assert.equal(geminiCalls, 0);
