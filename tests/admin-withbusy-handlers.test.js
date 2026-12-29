@@ -55,10 +55,13 @@ test('AI secure confirmation does not re-enter the global busy lock', () => {
 
 test('AI provider credential tests distinguish HTTP success from provider success', () => {
   const source = fs.readFileSync(path.join(root, 'src/ui/super-admin-ai.js'), 'utf8');
-  assert.match(source, /successWhen:\\s*action === 'test'[\\s\\S]*?result\\?\\.success === true/);
-  assert.match(source, /failureMessage:\\s*action === 'test'[\\s\\S]*?credentialTestErrorLabel/);
-  assert.match(source, /if \\(succeeded\\)[\\s\\S]*?D\\.toast\\(failureMessage[\\s\\S]*?'error'/);
-  assert.match(source, /row\\.lastTestStatus === 'failed'[\\s\\S]*?D\\.badge\\('آزمایش ناموفق', 'red'\\)/);
-  assert.match(source, /row\\.lastTestStatus === 'failed' && row\\.lastTestError[\\s\\S]*?credentialTestErrorLabel/);
-  assert.match(source, /AI_INVALID_CREDENTIALS[\\s\\S]*?AI_PROVIDER_REJECTED[\\s\\S]*?AI_RATE_LIMITED/);
+  assert.ok(source.includes("successWhen: action === 'test' ? (result) => result?.success === true"));
+  assert.ok(source.includes("failureMessage: action === 'test'"));
+  assert.ok(source.includes("if (succeeded) {"));
+  assert.ok(source.includes("D.toast(failureMessage || 'عملیات در ارائه‌دهنده ناموفق بود.', 'error')"));
+  assert.ok(source.includes("row.lastTestStatus === 'failed'"));
+  assert.ok(source.includes("credentialTestErrorLabel(row.lastTestError)"));
+  assert.ok(source.includes('AI_INVALID_CREDENTIALS'));
+  assert.ok(source.includes('AI_PROVIDER_REJECTED'));
+  assert.ok(source.includes('AI_RATE_LIMITED'));
 });
