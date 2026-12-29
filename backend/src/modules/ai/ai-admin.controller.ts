@@ -156,6 +156,20 @@ export class AiAdminController {
     return this.spendBudget.setBudget(principal.userId, taskKey, dto, ipOf(req));
   }
 
+  @Put('providers/:provider/cost-consent')
+  async providerCostConsent(
+    @CurrentPrincipal() principal: Principal,
+    @Param('provider') provider: string,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_CREDENTIALS, reauthToken);
+    return this.providerCredentials.setCostConsent(principal.userId, provider, dto?.consented, dto?.reason, ipOf(req));
+  }
+
   @Get('providers/credentials')
   async providerCredentialsList(@CurrentPrincipal() principal: Principal) {
     if (principal.kind !== 'user') throw errors.forbidden();
