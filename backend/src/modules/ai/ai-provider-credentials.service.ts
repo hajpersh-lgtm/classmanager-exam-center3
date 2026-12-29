@@ -64,6 +64,8 @@ export class AiProviderCredentialsService {
         ));
         this.customProviderEndpoints.set(provider, storedEndpoint);
       } catch {
+        this.registry.unregister(provider);
+        this.customProviderEndpoints.delete(provider);
         this.logger.warn(`Custom AI provider endpoint rejected or unavailable provider=${provider}`);
       }
     }
