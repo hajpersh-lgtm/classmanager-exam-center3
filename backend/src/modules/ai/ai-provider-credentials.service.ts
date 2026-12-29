@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
-import { classifyProvider, providerOptInEnvironmentName } from '../content-studio/content-studio-provider-policy';
+import { classifyProvider } from '../content-studio/content-studio-provider-policy';
 import {
   decryptCredentialSecret,
   encryptCredentialSecret,
@@ -52,15 +52,57 @@ export class AiProviderCredentialsService {
     return { provider, adapter, policy };
   }
 
-  private assertProviderAllowed(provider: string): void {
+  async isProviderAllowed(providerValue: string): Promise<boolean> {
+    const provider = clean(providerValue, 60).toLowerCase();
     const policy = classifyProvider(provider);
-    if (!policy.allowed) {
+    if (!policy.known) return false;
+    if (!policy.requiresOptIn) return true;
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT consented FROM ai_provider_cost_consents WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    return rows[0]?.consented === true;
+  }
+
+  private async assertProviderAllowed(provider: string): Promise<void> {
+    if (!(await this.isProviderAllowed(provider))) {
       throw errors.forbidden(
-        policy.requiresOptIn
-          ? `این ارائه‌دهنده هزینه یا سهمیهٔ نامشخص دارد؛ ابتدا متغیر اختصاصی ${providerOptInEnvironmentName(provider) || 'مجوز ارائه‌دهنده'}=yes را روی سرور تنظیم کنید.`
-          : 'استفاده از این ارائه‌دهنده مجاز نیست.'
+        'هزینه یا سهمیهٔ این ارائه‌دهنده هنوز در پنل مدیر کل تأیید نشده است؛ ابتدا تأیید هزینه را ثبت کنید.'
       );
     }
+  }
+
+  async setCostConsent(actor: string, providerValue: unknown, consentedValue: unknown, reasonValue: unknown, ip = '') {
+    const provider = clean(providerValue, 60).toLowerCase();
+    const policy = classifyProvider(provider);
+    const consented = consentedValue === true;
+    const reason = clean(reasonValue, 500);
+    if (!policy.known || !this.registry.resolve(provider)) throw errors.validation('ارائه‌دهنده پشتیبانی نمی‌شود.');
+    if (reason.length < 3) throw errors.validation('دلیل تأیید یا لغو تأیید هزینه الزامی است.');
+    if (!policy.requiresOptIn && !consented) throw errors.conflict('ارائه‌دهندهٔ داخلی رایگان نیازی به این تأیید ندارد.');
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO ai_provider_cost_consents
+           (provider_key, consented, consented_by, consented_at, reason, updated_at)
+         VALUES ($1, $2, $3, CASE WHEN $2 THEN now() ELSE NULL END, $4, now())
+         ON CONFLICT (provider_key) DO UPDATE SET
+           consented = EXCLUDED.consented,
+           consented_by = EXCLUDED.consented_by,
+           consented_at = CASE WHEN EXCLUDED.consented THEN now() ELSE NULL END,
+           reason = EXCLUDED.reason,
+           updated_at = now()`,
+        [provider, consented, actor, reason]
+      );
+      await this.audit.record({
+        actorUserId: actor,
+        action: consented ? 'ai.provider_cost.consent_granted' : 'ai.provider_cost.consent_revoked',
+        entity: 'ai_provider_cost_consent',
+        entityId: provider,
+        metadata: { provider, consented, costStatus: policy.costStatus, reason },
+        ip
+      }, tx);
+    });
+    return { provider, consented };
   }
 
   async list() {
@@ -76,17 +118,25 @@ export class AiProviderCredentialsService {
       [AI_GATEWAY_CREDENTIAL_SCOPE]
     );
     const active = new Set(rows.filter((row: any) => row.isActive === true).map((row: any) => row.provider));
+    const consentRows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key, consented, consented_by, consented_at, reason FROM ai_provider_cost_consents'
+    ));
+    const consents = new Map(consentRows.map((row: any) => [String(row.provider_key), row]));
     return {
       providers: this.registry.ids().filter((id) => classifyProvider(id).known).sort().map((provider) => {
         const policy = classifyProvider(provider);
+        const consent: any = consents.get(provider);
+        const costConsent = !policy.requiresOptIn || consent?.consented === true;
         return {
           provider,
           kind: policy.kind,
           costStatus: policy.costStatus,
           costLabel: policy.costLabel,
           requiresOptIn: policy.requiresOptIn,
-          optInEnabled: policy.optInEnabled,
-          allowed: policy.allowed,
+          optInEnabled: costConsent,
+          allowed: costConsent,
+          consentedAt: consent?.consented_at || null,
+          consentReason: consent?.reason || null,
           configured: active.has(provider)
         };
       }),
@@ -147,7 +197,7 @@ export class AiProviderCredentialsService {
     if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
     const provider = String(row.provider_key);
     const model = String(row.default_model || '');
-    this.assertProviderAllowed(provider);
+    await this.assertProviderAllowed(provider);
     const adapter = this.registry.resolve(provider);
     if (!adapter || !model) throw errors.validation('ارائه‌دهنده یا مدل ذخیره‌شده معتبر نیست.');
     let apiKey: string;
@@ -218,7 +268,7 @@ export class AiProviderCredentialsService {
       const row = rows[0];
       if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
       const provider = String(row.provider_key);
-      this.assertProviderAllowed(provider);
+      await this.assertProviderAllowed(provider);
       if (row.status !== 'verified' || row.last_test_status !== 'success') {
         throw errors.conflict('پیش از فعال‌سازی، اتصال این کلید را با موفقیت آزمایش کنید.');
       }
