@@ -283,7 +283,7 @@
 
     const providerOptions = (data.providers || []).map((item) => ({
       value: item.provider,
-      label: item.provider + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند اجازهٔ سرور' : '')
+      label: item.provider + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند تأیید مدیر' : '')
     }));
     const provider = D.select(providerOptions, providerOptions[0] && providerOptions[0].value);
     const displayName = D.input({ placeholder: 'مثلاً Groq اصلی' });
@@ -357,6 +357,42 @@
       ),
       D.badge(fa(rows.length) + ' کلید ثبت‌شده', rows.length ? 'violet' : 'gray')
     ));
+    const costControls = h('section', { class: 'ai-cost-consent-grid' },
+      ...providerOptions.map((option) => {
+        const item = (data.providers || []).find((entry) => entry.provider === option.value);
+        if (!item || !item.requiresOptIn) return null;
+        const allowed = item.optInEnabled === true;
+        const action = D.button(allowed ? 'لغو تأیید هزینه' : 'تأیید آگاهانهٔ هزینه', {
+          size: 'sm',
+          variant: allowed ? 'ghost' : 'primary',
+          icon: allowed ? 'shield-off' : 'shield-check',
+          onclick: () => {
+            secureAction({
+              scope: 'ai.credentials',
+              title: allowed ? 'لغو تأیید هزینهٔ ارائه‌دهنده' : 'تأیید هزینهٔ ارائه‌دهنده',
+              message: allowed
+                ? 'با لغو تأیید، این ارائه‌دهنده دیگر برای مسیریابی هوش مصنوعی قابل استفاده نخواهد بود.'
+                : 'با تأیید، مدیر کل می‌پذیرد که هزینه، سهمیه و شرایط صورتحساب این ارائه‌دهنده را بررسی کرده است. این کار به‌تنهایی کلید را فعال نمی‌کند.',
+              path: '/admin/ai/providers/' + encodeURIComponent(item.provider) + '/cost-consent',
+              method: 'put',
+              body: { consented: !allowed },
+              confirmText: allowed ? 'لغو تأیید' : 'تأیید هزینه',
+              successMessage: allowed ? 'تأیید هزینه لغو شد.' : 'تأیید هزینه در سامانه ثبت شد.'
+            }).then((result) => { if (result) renderProviders(host); });
+          }
+        });
+        return h('article', { class: 'card ai-cost-consent-card' },
+          h('div', { class: 'ai-cost-consent-head' },
+            h('strong', { text: item.provider }),
+            D.badge(allowed ? 'تأییدشده در سامانه' : 'نیازمند تأیید', allowed ? 'green' : 'orange')
+          ),
+          h('p', { class: 'small muted', text: item.costLabel + ' · وابسته به مدل، حساب و سهمیهٔ ارائه‌دهنده' }),
+          item.consentedAt ? h('p', { class: 'small muted', text: 'آخرین تأیید: ' + timestamp(item.consentedAt) }) : null,
+          action
+        );
+      }).filter(Boolean)
+    );
+    host.appendChild(costControls);
     host.appendChild(h('div', { class: 'card ai-provider-form-card' },
       h('div', { class: 'card-head' },
         h('div', { class: 'ai-section-icon', text: '+' }),
