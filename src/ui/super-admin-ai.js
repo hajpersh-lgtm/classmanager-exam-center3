@@ -203,8 +203,7 @@
       const attempts = D.input({ type: 'number', min: '1', max: '5', value: String(policy.maxAttempts || 3), dir: 'ltr' });
       const fallback = D.select([{ value: 'true', label: 'فعال' }, { value: 'false', label: 'غیرفعال' }], policy.allowFallback !== false ? 'true' : 'false');
       const save = D.button('ذخیرهٔ سیاست', { variant: 'primary', icon: 'save' });
-      save.addEventListener('click', () =>
-        ctx().withBusy(save, async () => {
+      save.addEventListener('click', ctx().withBusy(save, async () => {
           const parsed = targets.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
             const separator = line.indexOf(':');
             return separator < 0
@@ -229,8 +228,7 @@
             successMessage: 'سیاست مسیریابی ذخیره شد.'
           });
           if (result) renderRouting(host);
-        })
-      );
+        }));
       return h('div', { class: 'card' },
         h('div', { class: 'card-head' },
           h('h3', { text: task.label }),
@@ -302,8 +300,7 @@
     syncModelCatalog();
     const apiKey = D.input({ type: 'password', autocomplete: 'off', placeholder: 'کلید API؛ فقط همین‌جا وارد شود' });
     const save = D.button('ثبت کلید رمزنگاری‌شده', { variant: 'primary', icon: 'lock' });
-    save.addEventListener('click', () =>
-      ctx().withBusy(save, async () => {
+    save.addEventListener('click', ctx().withBusy(save, async () => {
         const result = await secureAction({
           scope: 'ai.credentials',
           title: 'ثبت کلید ارائه‌دهنده',
@@ -323,8 +320,7 @@
           apiKey.value = '';
           renderProviders(host);
         }
-      })
-    );
+      }));
 
     const rows = data.credentials || [];
     const credentialCards = rows.length ? rows.map((row) => {
@@ -416,8 +412,7 @@
       { value: 'paid', label: 'هزینه‌دار' }
     ], 'unknown');
     const customSave = D.button('ثبت / به‌روزرسانی سرویس‌دهنده', { variant: 'primary', icon: 'plus' });
-    customSave.addEventListener('click', () =>
-      ctx().withBusy(customSave, async () => {
+    customSave.addEventListener('click', ctx().withBusy(customSave, async () => {
         const result = await secureAction({
           scope: 'ai.credentials',
           title: 'ثبت سرویس‌دهندهٔ OpenAI-compatible',
@@ -435,8 +430,7 @@
           successMessage: 'سرویس‌دهنده ثبت شد؛ حالا تأیید هزینه و کلید آن را جداگانه تنظیم کنید.'
         });
         if (result) renderProviders(host);
-      })
-    );
+      }));
     host.appendChild(h('div', { class: 'card ai-provider-form-card ai-custom-provider-card' },
       h('div', { class: 'card-head' },
         h('div', { class: 'ai-section-icon', text: '＋' }),
@@ -879,8 +873,7 @@
       priceProvider.focus();
     }
 
-    savePrice.addEventListener('click', () =>
-      ctx().withBusy(savePrice, async () => {
+    savePrice.addEventListener('click', ctx().withBusy(savePrice, async () => {
         priceError.textContent = '';
         const provider = priceProvider.value.trim().toLowerCase();
         const model = priceModel.value.trim();
@@ -910,8 +903,7 @@
           successMessage: 'تعرفهٔ مدل ذخیره شد.'
         });
         if (result) renderCostControls(host);
-      })
-    );
+      }));
 
     const priceTable = D.dataTable({
       columns: [
@@ -945,8 +937,7 @@
           ? D.badge('مسدود؛ سقف صفر', 'red')
           : D.badge('سقف فعال', 'green');
       const save = D.button('ذخیرهٔ سقف روزانه', { variant: 'primary', icon: 'save' });
-      save.addEventListener('click', () =>
-        ctx().withBusy(save, async () => {
+      save.addEventListener('click', ctx().withBusy(save, async () => {
           const raw = amount.value.trim();
           const parsed = raw === '' ? null : Number(raw);
           if (parsed !== null && (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000000)) {
@@ -968,8 +959,7 @@
             successMessage: 'بودجهٔ روزانه ذخیره شد.'
           });
           if (result) renderCostControls(host);
-        })
-      );
+        }));
 
       return h('div', { class: 'card' },
         h('div', { class: 'card-head' },
