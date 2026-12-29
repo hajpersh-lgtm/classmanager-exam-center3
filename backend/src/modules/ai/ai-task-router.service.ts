@@ -144,6 +144,9 @@ export class AiTaskRouterService {
       if (!(await this.credentials.isProviderAllowed(provider)) || !this.registry.resolve(provider)) {
         throw errors.forbidden('ارائه‌دهنده پشتیبانی نمی‌شود، غیرفعال است یا تأیید هزینه ندارد.');
       }
+      if (model && !(await this.credentials.isModelAllowed(provider, model))) {
+        throw errors.validation('مدل انتخاب‌شده در فهرست مدل‌های ثبت‌شدهٔ این سرویس‌دهنده نیست.');
+      }
       const key = provider + ':' + model;
       if (seen.has(key)) throw errors.validation('یک مقصد تکراری در فهرست مدل‌ها وجود دارد.');
       seen.add(key);
@@ -276,6 +279,7 @@ export class AiTaskRouterService {
       const apiKey = stored?.apiKey || (usesLegacy ? legacyConfig.apiKey : '');
       const model = target.model || stored?.model || (usesLegacy ? legacyConfig.model : '');
       if (!model || (adapter.requiresApiKey && !apiKey)) continue;
+      if (!(await this.credentials.isModelAllowed(providerId, model))) continue;
       candidates.push({
         provider: adapter,
         credentialId: stored?.id,
