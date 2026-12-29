@@ -52,9 +52,9 @@
         resolve(value);
       }
       const confirm = D.button(options.confirmText || 'ثبت', {
-        variant: options.variant || 'primary',
-        onclick: () =>
-          ctx().withBusy(confirm, async () => {
+        variant: options.variant || 'primary'
+      });
+      confirm.addEventListener('click', ctx().withBusy(confirm, async () => {
             errorHost.textContent = '';
             const note = reason.value.trim();
             if (note.length < 3) {
@@ -77,8 +77,7 @@
             } catch (error) {
               errorHost.appendChild(ctx().errorBox((error && error.message) || 'عملیات انجام نشد.'));
             }
-          })
-      });
+          }));
       const m = D.modal({
         title: options.title || 'تأیید تغییر حساس',
         subtitle: 'این تغییر در سرور اعمال و در گزارش حسابرسی ثبت می‌شود.',

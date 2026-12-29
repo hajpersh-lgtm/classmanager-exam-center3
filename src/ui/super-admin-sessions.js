@@ -58,9 +58,9 @@
         resolve(!!ok);
       }
       const confirm = D.button(options.confirmText || 'ابطال', {
-        variant: 'danger',
-        onclick: () =>
-          ctx().withBusy(confirm, async () => {
+        variant: 'danger'
+      });
+      confirm.addEventListener('click', ctx().withBusy(confirm, async () => {
             errorHost.textContent = '';
             const note = reason.value.trim();
             if (note.length < 3) {
@@ -80,8 +80,7 @@
             } catch (error) {
               errorHost.appendChild(ctx().errorBox((error && error.message) || 'ابطال نشست انجام نشد.'));
             }
-          })
-      });
+          }));
       const m = D.modal({
         title: options.title || 'ابطال نشست',
         subtitle: 'این عملیات حساس است و تأیید دوبارهٔ گذرواژه می‌خواهد.',
