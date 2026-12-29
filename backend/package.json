@@ -9,7 +9,7 @@
     "dev": "sh ./dev.sh",
     "migrate": "node dist/database/run-migrations.js",
     "rotate-content-studio-credentials": "node dist/database/rotate-content-studio-credentials.js",
-    "test": "npm run build && DATABASE_URL_TEST=${DATABASE_URL_TEST:-postgres://cmec@localhost:5432/cmec_test} node --test --test-concurrency=2 --test-reporter=spec dist/test/*.test.js",
+    "test": "npm run build && DATABASE_URL_TEST=${DATABASE_URL_TEST:-postgres://cmec@localhost:5432/cmec_test} node --test --test-concurrency=2 --test-timeout=600000 --test-reporter=dot dist/test/*.test.js",
     "test:integration": "npm run build && node --test dist/test/integration.test.js"
   },
   "dependencies": {
