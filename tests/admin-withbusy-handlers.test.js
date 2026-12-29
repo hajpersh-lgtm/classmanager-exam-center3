@@ -11,7 +11,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 
 const guardedModules = [
-  ['src/ui/super-admin-ai.js', 6],
+  ['src/ui/super-admin-ai.js', 5],
   ['src/ui/super-admin-platform.js', 1],
   ['src/ui/super-admin-sessions.js', 1],
   ['src/ui/super-admin-taxonomy.js', 2]
@@ -36,4 +36,18 @@ test('sensitive admin confirmation buttons bind the withBusy handler', () => {
     const handlers = source.match(/addEventListener\('click',\s*ctx\(\)\.withBusy\(/g) || [];
     assert.equal(handlers.length, expectedCount, relativePath + ' must bind each sensitive confirm handler directly');
   }
+});
+
+
+test('AI secure confirmation does not re-enter the global busy lock', () => {
+  const source = fs.readFileSync(path.join(root, 'src/ui/super-admin-ai.js'), 'utf8');
+  assert.match(
+    source,
+    /let confirmBusy = false;[\\s\\S]*?confirm\\.addEventListener\\('click', async \\(event\\) => \\{[\\s\\S]*?if \\(confirmBusy\\) return;[\\s\\S]*?D\\.setBusy\\(confirm, true\\);[\\s\\S]*?D\\.setBusy\\(confirm, false\\);/
+  );
+  assert.doesNotMatch(
+    source,
+    /confirm\\.addEventListener\\('click',\\s*ctx\\(\\)\\.withBusy\\(/,
+    'the inner confirmation cannot use the global lock held by the dialog opener'
+  );
 });
