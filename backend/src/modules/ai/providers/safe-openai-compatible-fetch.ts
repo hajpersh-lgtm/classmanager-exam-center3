@@ -21,16 +21,35 @@ function blockedIpv4(address: string): boolean {
     (a === 203 && b === 0 && c === 113);
 }
 
-function blockedAddress(address: string): boolean {
+/**
+ * Accept only globally-routable unicast addresses. IPv6's special-purpose
+ * ranges are broader than ULA/link-local: in particular, deprecated
+ * IPv4-compatible, mapped, Teredo/ORCHID and documentation ranges must not
+ * pass an SSRF boundary merely because they are not in fc00::/7.
+ */
+export function isPublicIpAddress(address: string): boolean {
   const family = isIP(address);
-  if (family === 4) return blockedIpv4(address);
-  if (family !== 6) return true;
+  if (family === 4) return !blockedIpv4(address);
+  if (family !== 6) return false;
+
   const value = address.toLowerCase().split('%')[0];
-  if (value.startsWith('::ffff:')) return blockedIpv4(value.slice(7));
-  return value === '::' || value === '::1' ||
-    value.startsWith('fc') || value.startsWith('fd') ||
-    /^fe[89ab]/.test(value) || value.startsWith('ff') ||
-    value.startsWith('2001:db8:') || value.startsWith('2002:') || value.startsWith('64:ff9b:');
+  // Mapped IPv4 addresses are unnecessary for DNS results here; reject them
+  // outright so alternate textual forms cannot bypass the IPv4 policy.
+  if (value.startsWith('::ffff:')) return false;
+
+  const first = Number.parseInt(value.split(':')[0] || '0', 16);
+  // Global unicast is 2000::/3. This also rejects unspecified, loopback,
+  // IPv4-compatible, ULA, link-local, multicast and other non-global ranges.
+  if (!Number.isInteger(first) || (first & 0xe000) !== 0x2000) return false;
+
+  const parts = value.split(':');
+  const second = Number.parseInt(parts[1] || '0', 16);
+  // IANA special-purpose allocations inside 2000::/3:
+  // 2001::/23 (protocol assignments, Teredo, benchmarking, ORCHID, etc.),
+  // 2001:db8::/32 (documentation), 2002::/16 (6to4), and 3fff::/20 (docs).
+  if (first === 0x2001 && (second <= 0x01ff || second === 0x0db8)) return false;
+  if (first === 0x2002 || (first === 0x3fff && (second & 0xfff0) === 0)) return false;
+  return true;
 }
 
 async function resolvePublicEndpoint(value: string): Promise<{ url: URL; address: string; family: number }> {
@@ -48,7 +67,7 @@ async function resolvePublicEndpoint(value: string): Promise<{ url: URL; address
     throw new Error('Provider endpoint must be a public HTTPS hostname on port 443');
   }
   const addresses = await lookup(host, { all: true, verbatim: true });
-  if (!addresses.length || addresses.some((entry) => blockedAddress(entry.address))) {
+  if (!addresses.length || addresses.some((entry) => !isPublicIpAddress(entry.address))) {
     throw new Error('Provider endpoint resolves to a non-public network address');
   }
   return { url, address: addresses[0].address, family: addresses[0].family };
