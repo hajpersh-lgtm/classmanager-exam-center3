@@ -39,6 +39,41 @@ function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function waitForProviderEntry(
+  entered: Promise<void>,
+  request: Promise<any>,
+  label: string,
+  timeoutMs = 15_000
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label}: provider adapter was not entered within ${timeoutMs}ms`));
+    }, timeoutMs);
+    entered.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+    request.then(
+      (result) => {
+        clearTimeout(timer);
+        reject(new Error(
+          `${label}: request returned before provider dispatch (status=${result?.status ?? 'unknown'}): ${JSON.stringify(result?.body ?? result)}`
+        ));
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
+}
+
 function utf16Hex(text: string): string {
   const bytes: number[] = [0xfe, 0xff];
   for (const ch of text) {
@@ -249,6 +284,15 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
 
   await t.test('bootstrap and security matrix: only the super admin can use every studio route', async () => {
     await bootstrapAdmin();
+    // The shared AI Gateway now requires a recorded owner cost-consent decision.
+    // These integration tests use an in-memory Gemini stub and never call the network.
+    const { AiProviderCredentialsService } = await import('../modules/ai/ai-provider-credentials.service');
+    await ctx.app.get(AiProviderCredentialsService).setCostConsent(
+      admin.id,
+      'gemini',
+      true,
+      'CI fixture: in-memory Gemini adapter; no external request'
+    );
     await makeTeacherAndStudent();
     const probes: Array<[string, string, unknown?]> = [
       ['GET', '/admin/content-studio/dashboard'],
@@ -1652,7 +1696,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       // active send lease; the text was authorized when it was sent.
       makeGate();
       const genPromise = call('POST', '/admin/content-studio/generate', genBody);
-      await entered!;
+      await waitForProviderEntry(entered!, genPromise, 'send-lease revocation test');
       assert.equal(externalCalls, callsBeforeStart + 1);
       const revokeDuring = await call('PATCH', `/admin/content-studio/sources/${sourceId}`, {
         allowExternalAiProcessing: false
@@ -1791,7 +1835,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       makeGate();
       const callsBeforePost = externalCalls;
       const postPromise = call('POST', '/admin/content-studio/generate', genBody);
-      await entered!;
+      await waitForProviderEntry(entered!, postPromise, 'post-response license-change test');
       assert.equal(externalCalls, callsBeforePost + 1);
       await ctx.dataSource.query(
         `UPDATE educational_sources
@@ -3934,7 +3978,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      await entered!;
+      await waitForProviderEntry(entered!, gatedRun, 'content edit during provider call test');
       const editDuringCall = await call(
         'PATCH',
         `/admin/content-studio/sources/${gated.body.id}/pages/${gatedPageId}`,
@@ -3975,7 +4019,7 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      await entered!;
+      await waitForProviderEntry(entered!, tamperedRun, 'content revision tampering test');
       await ctx.dataSource.query(
         `UPDATE educational_sources SET content_revision = content_revision + 1 WHERE id = $1`,
         [tampered.body.id]
