@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
-import { classifyProvider } from '../content-studio/content-studio-provider-policy';
 import { AiConfig } from './ai.config';
 import { AiProvider } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
@@ -142,13 +141,8 @@ export class AiTaskRouterService {
         throw errors.validation('یکی از ارائه‌دهندگان انتخاب‌شده پشتیبانی نمی‌شود.');
       }
       if (model && !MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ یکی از مدل‌ها معتبر نیست.');
-      const policy = classifyProvider(provider);
-      if (!policy.allowed) {
-        throw errors.forbidden(
-          policy.requiresOptIn
-            ? 'این ارائه‌دهنده هزینه یا سهمیهٔ نامشخص دارد؛ ابتدا اجازهٔ سمت سرور را فعال کنید.'
-            : 'استفاده از این ارائه‌دهنده مجاز نیست.'
-        );
+      if (!(await this.credentials.isProviderAllowed(provider))) {
+        throw errors.forbidden('هزینه یا سهمیهٔ این ارائه‌دهنده هنوز در پنل مدیر کل تأیید نشده است.');
       }
       const key = provider + ':' + model;
       if (seen.has(key)) throw errors.validation('یک مقصد تکراری در فهرست مدل‌ها وجود دارد.');
@@ -213,8 +207,8 @@ export class AiTaskRouterService {
     // to every key that happens to be stored in the credential vault.
     if (!rows.length) {
       const legacy = this.registry.resolve(legacyConfig.provider);
-      const legacyPolicy = classifyProvider(legacyConfig.provider);
-      const candidates = legacy && legacyPolicy.allowed && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
+      const legacyAllowed = legacy ? await this.credentials.isProviderAllowed(legacyConfig.provider) : false;
+      const candidates = legacy && legacyAllowed && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
         ? [{ provider: legacy, config: { ...legacyConfig } }]
         : [];
       return {
@@ -272,8 +266,7 @@ export class AiTaskRouterService {
       if (seen.has(targetKey)) continue;
       seen.add(targetKey);
       const adapter = this.registry.resolve(providerId);
-      const providerPolicy = classifyProvider(providerId);
-      if (!adapter || !providerPolicy.allowed) continue;
+      if (!adapter || !(await this.credentials.isProviderAllowed(providerId))) continue;
 
       const stored = await this.credentials.active(providerId);
       const usesLegacy = legacyConfig.provider === providerId;
