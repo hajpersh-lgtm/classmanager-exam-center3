@@ -222,7 +222,7 @@ export class AiProviderCredentialsService {
       };
     });
     const customRows = rowsOf(await this.dataSource.query(
-      'SELECT provider_key, display_name, cost_status, enabled, models FROM ai_provider_catalog ORDER BY display_name ASC'
+      'SELECT provider_key, display_name, cost_status, enabled, models, endpoint_url FROM ai_provider_catalog ORDER BY display_name ASC'
     ));
     const customProviders = customRows.map((item: any) => {
       const consent: any = consents.get(String(item.provider_key));
@@ -238,6 +238,7 @@ export class AiProviderCredentialsService {
         optInEnabled: consent?.consented === true,
         allowed,
         enabled: item.enabled === true,
+        endpointHost: (() => { try { return new URL(String(item.endpoint_url)).hostname; } catch { return ''; } })(),
         models: Array.isArray(item.models) ? item.models : [],
         consentedAt: consent?.consented_at || null,
         consentReason: consent?.reason || null,
