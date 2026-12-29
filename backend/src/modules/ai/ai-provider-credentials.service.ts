@@ -295,7 +295,7 @@ export class AiProviderCredentialsService {
       if (existingRows.length) {
         await tx.query(
           `UPDATE ai_provider_cost_consents
-              SET consented = false, consented_at = NULL, reason = $2, updated_at = now()
+              SET consented = false, consented_by = NULL, consented_at = NULL, reason = $2, updated_at = now()
             WHERE provider_key = $1`,
           [provider, 'پیکربندی ارائه‌دهنده تغییر کرد؛ تأیید هزینه باید دوباره انجام شود.']
         );
