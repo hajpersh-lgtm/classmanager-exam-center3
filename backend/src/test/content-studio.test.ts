@@ -2186,6 +2186,8 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const registry = ctx.app.get(AiProviderRegistry);
     const originalGemini = registry.resolve('gemini');
     const gateway = ctx.app.get(ContentStudioGatewayService);
+    const { AiProviderCredentialsService } = await import('../modules/ai/ai-provider-credentials.service');
+    const providerCredentials = ctx.app.get(AiProviderCredentialsService);
     const previousProvider = process.env.AI_PROVIDER;
     const previousModel = process.env.AI_MODEL;
     const previousKey = process.env.AI_API_KEY;
@@ -2227,9 +2229,18 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
+      // This test also exercises the new database-backed task policy. The
+      // suite grants Gemini consent during bootstrap, so revoke it explicitly
+      // here; a legacy environment opt-in must not bypass database consent.
+      await providerCredentials.setCostConsent(
+        admin.id,
+        'gemini',
+        false,
+        'CI fixture: verify database consent is required independently of legacy env opt-in'
+      );
+
       // The shared task router fails closed before Content Studio's legacy
-      // gateway when no task-approved provider exists. This is a permission
-      // denial, not an upstream provider outage.
+      // gateway when no task-approved provider has database consent.
       assert.equal(httpDenied.status, 403, JSON.stringify(httpDenied.body));
       assert.equal(httpDenied.body.error.code, 'FORBIDDEN');
       assert.equal(geminiCalls, 0);
@@ -2249,6 +2260,12 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
       else process.env.AI_API_KEY = previousKey;
       if (previousAllow === undefined) delete process.env.AI_PROVIDER_ALLOW_GEMINI;
       else process.env.AI_PROVIDER_ALLOW_GEMINI = previousAllow;
+      await providerCredentials.setCostConsent(
+        admin.id,
+        'gemini',
+        true,
+        'CI fixture: restore shared AI Gateway Gemini consent after policy isolation'
+      );
       await ctx.dataSource.query(`UPDATE ai_content_providers SET enabled = $1 WHERE provider = 'gemini'`, [
         rowBefore[0]?.enabled === true
       ]);
