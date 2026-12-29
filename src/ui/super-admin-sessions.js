@@ -59,8 +59,7 @@
       }
       const confirm = D.button(options.confirmText || 'ابطال', {
         variant: 'danger',
-        onclick: () =>
-          ctx().withBusy(confirm, async () => {
+        onclick: ctx().withBusy(confirm, async () => {
             errorHost.textContent = '';
             const note = reason.value.trim();
             if (note.length < 3) {
