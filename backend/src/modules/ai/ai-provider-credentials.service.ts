@@ -234,6 +234,7 @@ export class AiProviderCredentialsService {
     const provider = clean(body?.provider, 60).toLowerCase();
     const displayName = clean(body?.displayName, 120);
     const rawEndpoint = clean(body?.endpointUrl, 500);
+    const reason = clean(body?.reason, 500);
     const costStatus = body?.costStatus === 'paid' ? 'paid' : 'unknown';
     const rawModels = Array.isArray(body?.models)
       ? body.models
@@ -245,25 +246,40 @@ export class AiProviderCredentialsService {
     if (!displayName || !models.length || rawModels.length > 100) {
       throw errors.validation('نام نمایشی و دست‌کم یک شناسهٔ مدل معتبر لازم است؛ حداکثر ۱۰۰ مدل مجاز است.');
     }
+    if (reason.length < 3) throw errors.validation('دلیل ثبت سرویس‌دهنده الزامی است.');
     let endpoint: string;
     try {
       endpoint = await validateSafeProviderEndpoint(rawEndpoint);
     } catch {
       throw errors.validation('نشانی باید HTTPS عمومی، بدون پورت غیرمعمول و خارج از شبکه‌های داخلی باشد.');
     }
+    const existingRows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    if (this.registry.resolve(provider) && !existingRows.length) {
+      throw errors.conflict('این شناسه متعلق به یک آداپتور داخلی است.');
+    }
     await this.dataSource.transaction(async (tx) => {
       await tx.query(
         `INSERT INTO ai_provider_catalog
            (provider_key, display_name, adapter_type, endpoint_url, cost_status, enabled, models, created_by)
-         VALUES ($1, $2, 'openai_compatible', $3, $4, true, $5::jsonb, $6)`,
+         VALUES ($1, $2, 'openai_compatible', $3, $4, true, $5::jsonb, $6)
+         ON CONFLICT (provider_key) DO UPDATE SET
+           display_name = EXCLUDED.display_name,
+           endpoint_url = EXCLUDED.endpoint_url,
+           cost_status = EXCLUDED.cost_status,
+           enabled = true,
+           models = EXCLUDED.models,
+           updated_at = now()`,
         [provider, displayName, endpoint, costStatus, JSON.stringify(models), actor]
       );
       await this.audit.record({
         actorUserId: actor,
-        action: 'ai.provider_catalog.created',
+        action: existingRows.length ? 'ai.provider_catalog.updated' : 'ai.provider_catalog.created',
         entity: 'ai_provider_catalog',
         entityId: provider,
-        metadata: { provider, displayName, adapterType: 'openai_compatible', endpointHost: new URL(endpoint).hostname, costStatus, models, reason: clean(body?.reason, 500) },
+        metadata: { provider, displayName, adapterType: 'openai_compatible', endpointHost: new URL(endpoint).hostname, costStatus, models, reason },
         ip
       }, tx);
     });
