@@ -13,6 +13,7 @@ import { AiTaskRouteResolution, AiTaskRouterService, isRetryableAiProviderFailur
 import { getAiTaskDefinition, isAiTaskKey } from './ai-task.registry';
 import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
 import { AiTaskSpendBudgetService, AiSpendReservation } from './ai-task-spend-budget.service';
+import { AiProviderCredentialsService } from './ai-provider-credentials.service';
 
 export interface AiGenerateInput {
   feature: string;
@@ -77,7 +78,8 @@ export class AiGatewayService {
     private readonly settings: PlatformSettingsService,
     private readonly taskRouter: AiTaskRouterService,
     private readonly circuitBreaker?: AiProviderCircuitBreakerService,
-    private readonly spendBudget?: AiTaskSpendBudgetService
+    private readonly spendBudget?: AiTaskSpendBudgetService,
+    private readonly providerCredentials?: AiProviderCredentialsService
   ) {}
 
   /** Safe public description: no credential, no provider settings. */
@@ -90,6 +92,12 @@ export class AiGatewayService {
       provider: provider ? provider.id : config.provider || null,
       model: config.model || null
     };
+  }
+
+  /** Effective provider policy for trusted feature modules, including DB consent and custom providers. */
+  async providerPolicy(providerId: string) {
+    if (!this.providerCredentials) throw errors.conflict('سیاست ارائه‌دهندگان هوش مصنوعی آماده نیست.');
+    return this.providerCredentials.providerPolicy(providerId);
   }
 
   generate(principal: Principal, input: AiGenerateInput): Promise<AiGenerateResult> {
