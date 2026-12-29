@@ -37,7 +37,7 @@ export interface ActiveAiCredential {
 @Injectable()
 export class AiProviderCredentialsService {
   private readonly logger = new Logger('AiProviderCredentials');
-  private readonly customProviderIds = new Set<string>();
+  private readonly customProviderEndpoints = new Map<string, string>();
 
   constructor(
     private readonly dataSource: DataSource,
@@ -53,14 +53,16 @@ export class AiProviderCredentialsService {
       const provider = String(row.provider_key || '').trim().toLowerCase();
       if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider)) continue;
       if (classifyProvider(provider).known) continue;
+      const storedEndpoint = String(row.endpoint_url || '');
+      if (this.customProviderEndpoints.get(provider) === storedEndpoint && this.registry.resolve(provider)) continue;
       try {
-        const endpoint = await validateSafeProviderEndpoint(String(row.endpoint_url || ''));
+        const endpoint = await validateSafeProviderEndpoint(storedEndpoint);
         this.registry.register(new OpenAiCompatibleProvider(
           provider,
           endpoint,
           safeOpenAiCompatibleFetch as OpenAiCompatibleFetch
         ));
-        this.customProviderIds.add(provider);
+        this.customProviderEndpoints.set(provider, storedEndpoint);
       } catch {
         this.logger.warn(`Custom AI provider endpoint rejected or unavailable provider=${provider}`);
       }
@@ -284,7 +286,7 @@ export class AiProviderCredentialsService {
       }, tx);
     });
     this.registry.register(new OpenAiCompatibleProvider(provider, endpoint, safeOpenAiCompatibleFetch as OpenAiCompatibleFetch));
-    this.customProviderIds.add(provider);
+    this.customProviderEndpoints.set(provider, endpoint);
     return { provider, displayName, endpointHost: new URL(endpoint).hostname, costStatus, models, enabled: true };
   }
 
