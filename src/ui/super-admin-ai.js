@@ -186,7 +186,7 @@
     const providerRows = data.providers || [];
     const providerLabel = (id) => {
       const row = providerRows.find((item) => item.provider === id);
-      return row ? id + (row.configured ? ' · فعال' : ' · بدون کلید فعال') : id;
+      return row ? (row.displayName || id) + ' (' + id + ')' + (row.configured ? ' · فعال' : ' · بدون کلید فعال') : id;
     };
     const cards = (data.tasks || []).map((task) => {
       const policy = task.policy || {};
@@ -259,7 +259,8 @@
     ));
     host.appendChild(h('div', { class: 'grid-2' }, ...providerRows.map((item) =>
       h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('strong', { text: item.provider }), D.badge(item.configured ? 'کلید فعال دارد' : 'کلید فعال ندارد', item.configured ? 'green' : 'gray')),
+        h('div', { class: 'card-head' }, h('strong', { text: item.displayName || item.provider }),
+            h('span', { class: 'small muted', dir: 'ltr', text: item.provider }), D.badge(item.configured ? 'کلید فعال دارد' : 'کلید فعال ندارد', item.configured ? 'green' : 'gray')),
         h('p', { class: 'small muted', text: item.costLabel + (item.requiresOptIn && !item.optInEnabled ? '؛ نیازمند تأیید هزینه در پنل مدیر کل' : '') })
       )
     )));
@@ -283,7 +284,7 @@
 
     const providerOptions = (data.providers || []).map((item) => ({
       value: item.provider,
-      label: item.provider + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند تأیید مدیر' : '')
+      label: (item.displayName || item.provider) + (item.custom ? ' · سفارشی' : '') + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند تأیید مدیر' : '')
     }));
     const provider = D.select(providerOptions, providerOptions[0] && providerOptions[0].value);
     const displayName = D.input({ placeholder: 'مثلاً Groq اصلی' });
