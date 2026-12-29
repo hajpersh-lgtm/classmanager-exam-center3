@@ -28,15 +28,15 @@ Production adapters currently registered in the shared AI provider registry:
 Anthropic is classified in the Content Studio provider catalog but is not yet a
 registered production adapter. Mock and studio-test adapters remain test-only.
 
-Endpoints are fixed in server code; database values and browser requests cannot set
-arbitrary URLs. Provider costs are never inferred to be free. Non-free and
-unknown-cost providers are denied by default and require an independent server-side
-opt-in for the selected provider: `AI_PROVIDER_ALLOW_GROQ=yes` for Groq,
-`AI_PROVIDER_ALLOW_GEMINI=yes` for Gemini, `AI_PROVIDER_ALLOW_OPENAI=yes` for
-OpenAI, `AI_PROVIDER_ALLOW_OPENROUTER=yes` for OpenRouter, or
-`AI_PROVIDER_ALLOW_DEEPSEEK=yes` for DeepSeek. These flags are independent; enabling
-Groq cannot authorize another provider. The legacy broad
-`AI_CONTENT_ALLOW_PAID_PROVIDER` variable is ignored.
+Endpoints for the built-in adapters are fixed in server code; database values
+and browser requests cannot set arbitrary URLs. Provider costs are never inferred to
+be free. Non-free and unknown-cost providers are denied by default and require an
+explicit cost consent recorded by the super admin in the AI provider panel. Consent
+is stored in `ai_provider_cost_consents`, includes the approving administrator,
+timestamp and written reason, and can be revoked in the panel. It is checked when
+credentials are tested/activated and whenever a task route is resolved. This AI
+Gateway consent does not depend on per-provider cPanel environment variables; the
+legacy global `AI_CONTENT_ALLOW_PAID_PROVIDER` flag is ignored.
 
 ### Shared task catalog
 
@@ -102,6 +102,7 @@ All endpoints below are protected by session authentication, the
 - `GET /admin/ai/routing`
 - `PUT /admin/ai/routing/:taskKey`
 - `GET /admin/ai/providers/credentials`
+- `PUT /admin/ai/providers/:provider/cost-consent`
 - `POST /admin/ai/providers/credentials`
 - `POST /admin/ai/providers/credentials/:id/test`
 - `POST /admin/ai/providers/credentials/:id/activate`
@@ -110,7 +111,7 @@ All endpoints below are protected by session authentication, the
 - `PUT /admin/ai/cost-controls/prices`
 - `PUT /admin/ai/cost-controls/budgets/:taskKey`
 
-The Super Admin AI page provides provider-key management, per-task routing,
+The Super Admin AI page provides provider-key management, audited provider cost consent, per-task routing,
 usage reporting and teacher quota controls.
 
 ## Operational observability
