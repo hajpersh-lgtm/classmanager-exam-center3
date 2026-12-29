@@ -34,3 +34,15 @@ test('provider cost consent is database-backed, audited, and revocable', async (
   assert.equal(await service.isProviderAllowed('groq'), false);
   assert.equal(auditEvents[1]?.action, 'ai.provider_cost.consent_revoked');
 });
+
+test('custom provider model routing is restricted to the registered model catalog', async () => {
+  const dataSource: any = {
+    query: async (sql: string, params: any[]) => sql.includes('SELECT models')
+      ? (params[0] === 'custom-edge' ? [{ models: ['model-a', 'model-b'] }] : [])
+      : []
+  };
+  const service = new AiProviderCredentialsService(dataSource, createDefaultProviderRegistry(), { record: async () => undefined } as any);
+  assert.equal(await service.isModelAllowed('custom-edge', 'model-a'), true);
+  assert.equal(await service.isModelAllowed('custom-edge', 'model-not-registered'), false);
+  assert.equal(await service.isModelAllowed('groq', 'new-groq-model-id'), true);
+});
