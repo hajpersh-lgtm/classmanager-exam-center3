@@ -339,6 +339,61 @@ async function buildFixtureArtifact(dir: string, keys: any, migrations: { name: 
   });
 }
 
+test('migration runner: --dry-run verifies the plan without changing the database', async (t) => {
+  const { builder } = await load();
+  if (!(await prepareTarget(t))) return;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmec-dry-run-'));
+  const keys = makeKeypair(dir, 'release');
+  const stateKeys = makeKeypair(dir, 'state');
+  const backup = path.join(dir, 'pre.dump');
+  makeBackup(backup);
+  const out = path.join(dir, 'artifact');
+  const summary = builder.buildMigrationArtifact({
+    root: repoRoot,
+    outDir: out,
+    commit: COMMIT,
+    privateKey: keys.privateKey,
+  });
+
+  const result = runRunner(
+    out,
+    [
+      '--approval', summary.manifestDigest,
+      '--backup', backup,
+      '--backup-verified',
+      '--public-key', keys.publicFile,
+      '--state-key', stateKeys.privateFile,
+      '--report-dir', path.join(dir, 'reports'),
+      '--dry-run',
+    ],
+    { DATABASE_URL: connectionString(TARGET) },
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(result.report.payload.status, 'dry_run');
+  assert.equal(result.report.payload.database.name, TARGET);
+  assert.deepEqual(result.report.payload.applied, []);
+  assert.deepEqual(result.report.payload.pending, summary.migrations);
+
+  const { buildDataSource } = await import('../database/data-source');
+  const target = buildDataSource(connectionString(TARGET));
+  await target.initialize();
+  try {
+    const state = await target.query(
+      `SELECT
+         to_regclass('public.migrations')::text AS migrations,
+         to_regclass('public.release_migration_runs')::text AS runs,
+         to_regclass('public.release_migration_ledger')::text AS ledger`,
+    );
+    assert.equal(state[0].migrations, null, 'dry-run must not create the TypeORM migration table');
+    assert.equal(state[0].runs, null, 'dry-run must not create the audit runs table');
+    assert.equal(state[0].ledger, null, 'dry-run must not create the audit ledger table');
+  } finally {
+    await target.destroy().catch(() => undefined);
+    await dropTarget();
+  }
+  t.diagnostic('dry-run verified the complete pending plan and left all database tables untouched');
+});
+
 test('migration runner: applies the chain, records every migration, and a re-run changes nothing', async (t) => {
   const { builder } = await load();
   if (!(await prepareTarget(t))) return;
