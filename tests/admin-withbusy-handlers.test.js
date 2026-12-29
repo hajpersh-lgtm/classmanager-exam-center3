@@ -28,7 +28,7 @@ test('sensitive admin confirmation buttons bind the withBusy handler', () => {
       /onclick:\s*\(\)\s*=>\s*ctx\(\)\.withBusy\(/,
       relativePath + ' must not discard the handler returned by withBusy'
     );
-    const handlers = source.match(/onclick:\s*ctx\(\)\.withBusy\(/g) || [];
+    const handlers = source.match(/addEventListener\('click',\s*ctx\(\)\.withBusy\(/g) || [];
     assert.equal(handlers.length, expectedCount, relativePath + ' must bind each sensitive confirm handler directly');
   }
 });
