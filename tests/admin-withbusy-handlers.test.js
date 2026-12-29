@@ -51,3 +51,17 @@ test('AI secure confirmation does not re-enter the global busy lock', () => {
     'the inner confirmation cannot use the global lock held by the dialog opener'
   );
 });
+
+
+test('AI provider credential tests distinguish HTTP success from provider success', () => {
+  const source = fs.readFileSync(path.join(root, 'src/ui/super-admin-ai.js'), 'utf8');
+  assert.ok(source.includes("successWhen: action === 'test' ? (result) => result?.success === true"));
+  assert.ok(source.includes("failureMessage: action === 'test'"));
+  assert.ok(source.includes("if (succeeded) {"));
+  assert.ok(source.includes("D.toast(failureMessage || 'عملیات در ارائه‌دهنده ناموفق بود.', 'error')"));
+  assert.ok(source.includes("row.lastTestStatus === 'failed'"));
+  assert.ok(source.includes("credentialTestErrorLabel(row.lastTestError)"));
+  assert.ok(source.includes('AI_INVALID_CREDENTIALS'));
+  assert.ok(source.includes('AI_PROVIDER_REJECTED'));
+  assert.ok(source.includes('AI_RATE_LIMITED'));
+});
