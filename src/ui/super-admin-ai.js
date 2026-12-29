@@ -389,7 +389,7 @@
           ),
           h('p', { class: 'small muted', text: item.costLabel + ' · وابسته به مدل، حساب و سهمیهٔ ارائه‌دهنده' }),
           item.custom ? h('p', { class: 'small muted', dir: 'ltr', text: (item.models || []).join(' · ') }) : null,
-          item.custom ? h('p', { class: 'small muted', dir: 'ltr', text: 'OpenAI-compatible API' }) : null,
+          item.custom ? h('p', { class: 'small muted', dir: 'ltr', text: (item.endpointHost || 'HTTPS endpoint') + ' · OpenAI-compatible API' }) : null,
           item.consentedAt ? h('p', { class: 'small muted', text: 'آخرین تأیید: ' + timestamp(item.consentedAt) }) : null,
           action
         );
@@ -404,7 +404,7 @@
       { value: 'unknown', label: 'هزینه یا سهمیه نامشخص' },
       { value: 'paid', label: 'هزینه‌دار' }
     ], 'unknown');
-    const customSave = D.button('ثبت سرویس‌دهنده', { variant: 'primary', icon: 'plus' });
+    const customSave = D.button('ثبت / به‌روزرسانی سرویس‌دهنده', { variant: 'primary', icon: 'plus' });
     customSave.addEventListener('click', () =>
       ctx().withBusy(customSave, async () => {
         const result = await secureAction({
@@ -430,7 +430,7 @@
       h('div', { class: 'card-head' },
         h('div', { class: 'ai-section-icon', text: '＋' }),
         h('div', null,
-          h('h3', { text: 'افزودن سرویس‌دهندهٔ جدید' }),
+          h('h3', { text: 'افزودن یا به‌روزرسانی سرویس‌دهنده' }),
           h('p', { class: 'small muted', text: 'برای APIهای سازگار با OpenAI؛ بدون افزودن متغیر محیطی یا انتشار کد برای هر سرویس‌دهنده.' })
         )
       ),
