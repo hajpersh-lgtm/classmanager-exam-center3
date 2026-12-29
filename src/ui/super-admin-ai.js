@@ -289,6 +289,18 @@
     const provider = D.select(providerOptions, providerOptions[0] && providerOptions[0].value);
     const displayName = D.input({ placeholder: 'مثلاً Groq اصلی' });
     const model = D.input({ placeholder: 'شناسه دقیق مدل، مثل qwen/qwen3-27b', dir: 'ltr' });
+    const selectedProvider = () => (data.providers || []).find((item) => item.provider === provider.value);
+    const syncModelCatalog = () => {
+      const item = selectedProvider();
+      if (item && Array.isArray(item.models) && item.models.length) {
+        model.placeholder = item.models.join('، ');
+        if (!item.models.includes(model.value)) model.value = item.models[0];
+      } else {
+        model.placeholder = 'شناسه دقیق مدل ارائه‌دهنده';
+      }
+    };
+    provider.addEventListener('change', syncModelCatalog);
+    syncModelCatalog();
     const apiKey = D.input({ type: 'password', autocomplete: 'off', placeholder: 'کلید API؛ فقط همین‌جا وارد شود' });
     const save = D.button('ثبت کلید رمزنگاری‌شده', { variant: 'primary', icon: 'lock' });
     save.addEventListener('click', () =>
