@@ -291,6 +291,14 @@ export class AiProviderCredentialsService {
            updated_at = now()`,
         [provider, displayName, endpoint, costStatus, JSON.stringify(models), actor]
       );
+      if (existingRows.length) {
+        await tx.query(
+          `UPDATE ai_provider_cost_consents
+              SET consented = false, consented_at = NULL, reason = $2, updated_at = now()
+            WHERE provider_key = $1`,
+          [provider, 'پیکربندی ارائه‌دهنده تغییر کرد؛ تأیید هزینه باید دوباره انجام شود.']
+        );
+      }
       await this.audit.record({
         actorUserId: actor,
         action: existingRows.length ? 'ai.provider_catalog.updated' : 'ai.provider_catalog.created',
