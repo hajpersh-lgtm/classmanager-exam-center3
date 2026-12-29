@@ -2227,8 +2227,11 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
         pageFrom: 1,
         pageTo: 1
       });
-      assert.equal(httpDenied.status, 503, JSON.stringify(httpDenied.body));
-      assert.equal(httpDenied.body.error.code, 'AI_UNAVAILABLE');
+      // The shared task router fails closed before Content Studio's legacy
+      // gateway when no task-approved provider exists. This is a permission
+      // denial, not an upstream provider outage.
+      assert.equal(httpDenied.status, 403, JSON.stringify(httpDenied.body));
+      assert.equal(httpDenied.body.error.code, 'FORBIDDEN');
       assert.equal(geminiCalls, 0);
 
       process.env.AI_PROVIDER_ALLOW_GEMINI = 'yes';
