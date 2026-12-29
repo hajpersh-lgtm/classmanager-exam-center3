@@ -387,6 +387,8 @@
             D.badge(allowed ? 'تأییدشده در سامانه' : 'نیازمند تأیید', allowed ? 'green' : 'orange')
           ),
           h('p', { class: 'small muted', text: item.costLabel + ' · وابسته به مدل، حساب و سهمیهٔ ارائه‌دهنده' }),
+          item.custom ? h('p', { class: 'small muted', dir: 'ltr', text: (item.models || []).join(' · ') }) : null,
+          item.custom ? h('p', { class: 'small muted', dir: 'ltr', text: 'OpenAI-compatible API' }) : null,
           item.consentedAt ? h('p', { class: 'small muted', text: 'آخرین تأیید: ' + timestamp(item.consentedAt) }) : null,
           action
         );
