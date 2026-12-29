@@ -298,6 +298,13 @@ export class AiProviderCredentialsService {
             WHERE provider_key = $1`,
           [provider, 'پیکربندی ارائه‌دهنده تغییر کرد؛ تأیید هزینه باید دوباره انجام شود.']
         );
+        await tx.query(
+          `UPDATE ai_content_provider_credentials
+              SET is_active = false, status = 'unverified', last_test_status = 'failed',
+                  last_test_error = 'PROVIDER_CONFIG_CHANGED', updated_at = now()
+            WHERE scope = $1 AND provider_key = $2 AND deleted_at IS NULL`,
+          [AI_GATEWAY_CREDENTIAL_SCOPE, provider]
+        );
       }
       await this.audit.record({
         actorUserId: actor,
