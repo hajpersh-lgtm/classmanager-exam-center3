@@ -75,7 +75,7 @@ export class AiProviderCredentialsService {
     const adapter = this.registry.resolve(provider);
     const builtIn = classifyProvider(provider);
     const customRows = rowsOf(await this.dataSource.query(
-      'SELECT cost_status FROM ai_provider_catalog WHERE provider_key = $1 AND enabled = true LIMIT 1',
+      'SELECT cost_status, models FROM ai_provider_catalog WHERE provider_key = $1 AND enabled = true LIMIT 1',
       [provider]
     ));
     const custom = customRows[0];
@@ -92,7 +92,8 @@ export class AiProviderCredentialsService {
       requiresOptIn: true,
       optInEnabled: false,
       paidAllowed: false,
-      allowed: false
+      allowed: false,
+      models: Array.isArray(custom.models) ? custom.models : []
     };
     return { provider, adapter, policy };
   }
@@ -120,6 +121,18 @@ export class AiProviderCredentialsService {
       [provider]
     ));
     return rows[0]?.consented === true;
+  }
+
+  async isModelAllowed(providerValue: string, modelValue: string): Promise<boolean> {
+    const provider = clean(providerValue, 60).toLowerCase();
+    const model = clean(modelValue, 120);
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT models FROM ai_provider_catalog WHERE provider_key = $1 AND enabled = true LIMIT 1',
+      [provider]
+    ));
+    if (!rows[0]) return true;
+    const models = Array.isArray(rows[0].models) ? rows[0].models : [];
+    return models.includes(model);
   }
 
   private async assertProviderAllowed(provider: string): Promise<void> {
@@ -242,7 +255,7 @@ export class AiProviderCredentialsService {
       ? body.models
       : String(body?.models || '').split(/\\r?\\n/);
     const models = [...new Set(rawModels.map((value: unknown) => clean(value, 120)).filter((value: string) => MODEL_PATTERN.test(value)))].slice(0, 100);
-    if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider) || classifyProvider(provider).known || this.registry.resolve(provider)) {
+    if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider) || classifyProvider(provider).known) {
       throw errors.validation('شناسهٔ ارائه‌دهنده نامعتبر است یا قبلاً ثبت شده است.');
     }
     if (!displayName || !models.length || rawModels.length > 100) {
@@ -299,6 +312,9 @@ export class AiProviderCredentialsService {
     if (reason.length < 3) throw errors.validation('دلیل ثبت کلید الزامی است.');
     if (!displayName) throw errors.validation('نام نمایشی کلید الزامی است.');
     if (!MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ مدل معتبر نیست.');
+    if (Array.isArray((policy as any).models) && !(policy as any).models.includes(model)) {
+      throw errors.validation('مدل انتخاب‌شده در فهرست مدل‌های ثبت‌شدهٔ این سرویس‌دهنده نیست.');
+    }
     if (!apiKey || apiKey.length > MAX_SECRET_LENGTH) throw errors.validation('کلید API معتبر نیست.');
     // Storing a key does not enable it. Activation is a separate, audited action.
     if (!policy.known) throw errors.forbidden();
