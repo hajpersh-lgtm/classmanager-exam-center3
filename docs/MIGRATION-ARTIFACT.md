@@ -135,8 +135,9 @@ DATABASE_URL='postgres://…/xdars_exam' \
   --backup /home/xdars/backups/pre-release-YYYY-MM-DD.dump
 ```
 
-`--dry-run` first if you want the plan without a write: it verifies the artifact, the target, the
-backup and the lock, prints the pending list and changes nothing.
+`--dry-run` first if you want the plan without changing the database: it verifies the artifact,
+the target, the backup and the lock, prints the pending list, and writes a signed `dry_run` report
+locally. It creates no database tables and inserts no ledger rows.
 
 The runner writes `migration-report.json` next to the artifact **and** in
 `<staging>/migrations/migration-report.json`, signed with `state-signing.key` (the key the agent
