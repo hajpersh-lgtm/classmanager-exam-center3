@@ -15,6 +15,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # Keep the complete supported-PostgreSQL matrix as a scheduled regression
+  # check, while pull requests use a focused compatibility lane on PG 18.
+  schedule:
+    - cron: '17 2 * * *'
 
 jobs:
   frontend:
@@ -212,13 +216,20 @@ jobs:
           test ! -d node_modules
 
   backend:
-    # One job per supported PostgreSQL major, on the Node.js version the
-    # cPanel host runs. The migration test creates its own database, so the
-    # CI role needs CREATEDB (the postgres superuser has it).
+    # Two isolated test-file processes shorten the full PostgreSQL matrix run;
+    # retain a hard ceiling in case a database test or child process stalls.
+    timeout-minutes: 20
+    # PRs run the complete backend suite once on PG 16, then run the
+    # database/migration compatibility proofs on PG 18. Pushes to main and the
+    # nightly schedule run the complete suite on both supported majors.
+    # Migration tests create throwaway databases; CI uses postgres (CREATEDB).
     name: Backend tests (PostgreSQL ${{ matrix.postgres }}, Node.js 24)
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
+      # On PRs, stop the expensive PostgreSQL 16 full suite if the fast
+      # PostgreSQL 18 migration-compatibility proof fails. Main/nightly keeps
+      # both matrix results for diagnosis.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         postgres: ['16', '18']
     services:
@@ -283,9 +294,19 @@ jobs:
       - name: Audit production dependencies
         working-directory: backend
         run: npm audit --omit=dev --audit-level=high
-      - name: Run backend tests
+      - name: Run the complete backend suite
+        if: github.event_name != 'pull_request' || matrix.postgres == '16'
         working-directory: backend
         run: npm test
+      - name: Verify PostgreSQL 18 migration compatibility
+        if: github.event_name == 'pull_request' && matrix.postgres == '18'
+        working-directory: backend
+        run: |
+          npm run build
+          node --test --test-concurrency=1 \
+            dist/test/migrations.postgres.test.js \
+            dist/test/migrations.audit-rollback.test.js \
+            dist/test/migrations.resilience.test.js
 
   e2e:
     timeout-minutes: 15

@@ -9,11 +9,11 @@
  *   - confirmed_free — proven free by this catalog (e.g. internal test adapters)
  *   - paid           — known to incur cost
  *   - unknown        — cost depends on model/account/quota/billing and is NOT
- *                      assumed free (Gemini is classified here)
+ *                      assumed free (Groq, Gemini and OpenRouter are classified here)
  *
  * Any provider that is not confirmed free is fail-closed and only becomes
  * usable when the product owner explicitly sets
- * `AI_CONTENT_ALLOW_PAID_PROVIDER=yes` on the server.
+ * the provider-specific opt-in variable on the server.
  */
 
 export type ProviderKind = 'internal' | 'external' | 'unknown';
@@ -64,9 +64,28 @@ const PROVIDER_CATALOG: Record<string, ProviderCatalogEntry> = {
   'studio-test': { kind: 'internal', costStatus: 'confirmed_free' }
 };
 
-/** Exact, case-sensitive opt-in required to enable a paid or unknown-cost provider. */
-export function paidProviderAllowedByServer(): boolean {
-  return process.env.AI_CONTENT_ALLOW_PAID_PROVIDER === 'yes';
+/**
+ * Provider-specific, exact opt-in variables. The legacy global
+ * AI_CONTENT_ALLOW_PAID_PROVIDER flag is intentionally ignored so enabling
+ * one provider can never implicitly authorize another.
+ */
+const PROVIDER_OPT_IN_ENV: Readonly<Record<string, string>> = Object.freeze({
+  gemini: 'AI_PROVIDER_ALLOW_GEMINI',
+  groq: 'AI_PROVIDER_ALLOW_GROQ',
+  openai: 'AI_PROVIDER_ALLOW_OPENAI',
+  openrouter: 'AI_PROVIDER_ALLOW_OPENROUTER',
+  deepseek: 'AI_PROVIDER_ALLOW_DEEPSEEK'
+});
+
+export function providerOptInEnvironmentName(providerId: string): string | null {
+  const provider = String(providerId || '').trim().toLowerCase();
+  return PROVIDER_OPT_IN_ENV[provider] || null;
+}
+
+/** Exact, case-sensitive opt-in for this provider only. */
+export function providerOptInAllowedByServer(providerId: string): boolean {
+  const envName = providerOptInEnvironmentName(providerId);
+  return !!envName && process.env[envName] === 'yes';
 }
 
 export function classifyProvider(providerId: string): ProviderClassification {
@@ -74,7 +93,7 @@ export function classifyProvider(providerId: string): ProviderClassification {
   const entry = PROVIDER_CATALOG[provider];
   const known = !!entry;
   const costStatus: ProviderCostStatus = entry ? entry.costStatus : 'unknown';
-  const optInEnabled = paidProviderAllowedByServer();
+  const optInEnabled = providerOptInAllowedByServer(provider);
   const requiresOptIn = known && costStatus !== 'confirmed_free';
   const paidAllowed = known && (!requiresOptIn || optInEnabled);
   return {

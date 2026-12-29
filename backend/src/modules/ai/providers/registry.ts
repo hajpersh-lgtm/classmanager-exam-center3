@@ -24,6 +24,10 @@ export class AiProviderRegistry {
     return this.providers.get(id) || null;
   }
 
+  unregister(id: string): void {
+    this.providers.delete(id);
+  }
+
   ids(): string[] {
     return Array.from(this.providers.keys());
   }

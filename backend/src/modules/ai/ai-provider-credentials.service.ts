@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
-import { classifyProvider } from '../content-studio/content-studio-provider-policy';
+import { classifyProvider, ProviderClassification, PROVIDER_COST_LABELS } from '../content-studio/content-studio-provider-policy';
 import {
   decryptCredentialSecret,
   encryptCredentialSecret,
@@ -10,6 +10,8 @@ import {
 } from '../content-studio/content-studio-credential-crypto';
 import { AiProviderError } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
+import { OpenAiCompatibleProvider, OpenAiCompatibleFetch } from './providers/openai-compatible.provider';
+import { safeOpenAiCompatibleFetch, validateSafeProviderEndpoint } from './providers/safe-openai-compatible-fetch';
 
 export const AI_GATEWAY_CREDENTIAL_SCOPE = 'ai_gateway';
 const MAX_SECRET_LENGTH = 4096;
@@ -35,6 +37,7 @@ export interface ActiveAiCredential {
 @Injectable()
 export class AiProviderCredentialsService {
   private readonly logger = new Logger('AiProviderCredentials');
+  private readonly customProviderEndpoints = new Map<string, string>();
 
   constructor(
     private readonly dataSource: DataSource,
@@ -42,28 +45,188 @@ export class AiProviderCredentialsService {
     private readonly audit: AuditService
   ) {}
 
-  private assertProvider(providerValue: unknown) {
+  async refreshProviderRegistry(): Promise<void> {
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key, endpoint_url FROM ai_provider_catalog WHERE enabled = true'
+    ));
+    for (const row of rows) {
+      const provider = String(row.provider_key || '').trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider)) continue;
+      if (classifyProvider(provider).known) continue;
+      const storedEndpoint = String(row.endpoint_url || '');
+      if (this.customProviderEndpoints.get(provider) === storedEndpoint && this.registry.resolve(provider)) continue;
+      try {
+        const endpoint = await validateSafeProviderEndpoint(storedEndpoint);
+        this.registry.register(new OpenAiCompatibleProvider(
+          provider,
+          endpoint,
+          safeOpenAiCompatibleFetch as OpenAiCompatibleFetch
+        ));
+        this.customProviderEndpoints.set(provider, storedEndpoint);
+      } catch {
+        this.registry.unregister(provider);
+        this.customProviderEndpoints.delete(provider);
+        this.logger.warn(`Custom AI provider endpoint rejected or unavailable provider=${provider}`);
+      }
+    }
+  }
+
+  private async assertProvider(providerValue: unknown) {
+    await this.refreshProviderRegistry();
     const provider = clean(providerValue, 60).toLowerCase();
     const adapter = this.registry.resolve(provider);
-    const policy = classifyProvider(provider);
-    if (!/^[a-z0-9_-]{2,60}$/.test(provider) || !adapter || !policy.known) {
+    const builtIn = classifyProvider(provider);
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT cost_status, models FROM ai_provider_catalog WHERE provider_key = $1 AND enabled = true LIMIT 1',
+      [provider]
+    ));
+    const custom = customRows[0];
+    if (!/^[a-z0-9_-]{2,60}$/.test(provider) || !adapter || (!builtIn.known && !custom)) {
       throw errors.validation('ارائه‌دهندهٔ انتخاب‌شده پشتیبانی نمی‌شود.');
     }
+    const policy = builtIn.known ? builtIn : {
+      provider,
+      known: true,
+      kind: 'external' as const,
+      isPaid: custom.cost_status === 'paid',
+      costStatus: custom.cost_status as 'paid' | 'unknown',
+      costLabel: custom.cost_status === 'paid' ? 'هزینه‌دار' : 'هزینه نامشخص / مشروط',
+      requiresOptIn: true,
+      optInEnabled: false,
+      paidAllowed: false,
+      allowed: false,
+      models: Array.isArray(custom.models) ? custom.models : []
+    };
     return { provider, adapter, policy };
   }
 
-  private assertProviderAllowed(provider: string): void {
+  /**
+   * Effective policy for routed features. Built-in and custom providers use
+   * the same database-backed consent decision; unknown custom IDs remain
+   * denied unless an enabled catalog row exists.
+   */
+  async providerPolicy(providerValue: string): Promise<ProviderClassification> {
+    const provider = clean(providerValue, 60).toLowerCase();
+    const builtIn = classifyProvider(provider);
+    if (builtIn.known) {
+      const allowed = await this.isProviderAllowed(provider);
+      return {
+        ...builtIn,
+        optInEnabled: builtIn.requiresOptIn ? allowed : true,
+        paidAllowed: allowed,
+        allowed
+      };
+    }
+
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT cost_status, enabled FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    const row = rows[0];
+    if (!row) return builtIn;
+
+    const costStatus = row.cost_status === 'paid' ? 'paid' : 'unknown';
+    const allowed = row.enabled === true && await this.isProviderAllowed(provider);
+    return {
+      provider,
+      known: true,
+      kind: 'external',
+      isPaid: costStatus === 'paid',
+      costStatus,
+      costLabel: PROVIDER_COST_LABELS[costStatus],
+      requiresOptIn: true,
+      optInEnabled: allowed,
+      paidAllowed: allowed,
+      allowed
+    };
+  }
+
+  async isProviderAllowed(providerValue: string): Promise<boolean> {
+    const provider = clean(providerValue, 60).toLowerCase();
+    await this.refreshProviderRegistry();
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT enabled, cost_status FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    if (customRows[0]) {
+      if (customRows[0].enabled !== true || !this.registry.resolve(provider)) return false;
+      const consent = rowsOf(await this.dataSource.query(
+        'SELECT consented FROM ai_provider_cost_consents WHERE provider_key = $1 LIMIT 1',
+        [provider]
+      ));
+      return consent[0]?.consented === true;
+    }
     const policy = classifyProvider(provider);
-    if (!policy.allowed) {
+    if (!policy.known) return false;
+    if (!policy.requiresOptIn) return true;
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT consented FROM ai_provider_cost_consents WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    return rows[0]?.consented === true;
+  }
+
+  async isModelAllowed(providerValue: string, modelValue: string): Promise<boolean> {
+    const provider = clean(providerValue, 60).toLowerCase();
+    const model = clean(modelValue, 120);
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT models FROM ai_provider_catalog WHERE provider_key = $1 AND enabled = true LIMIT 1',
+      [provider]
+    ));
+    if (!rows[0]) return true;
+    const models = Array.isArray(rows[0].models) ? rows[0].models : [];
+    return models.includes(model);
+  }
+
+  private async assertProviderAllowed(provider: string): Promise<void> {
+    if (!(await this.isProviderAllowed(provider))) {
       throw errors.forbidden(
-        policy.requiresOptIn
-          ? 'این ارائه‌دهنده هزینه یا سهمیهٔ نامشخص دارد؛ ابتدا اجازهٔ سمت سرور را فعال کنید.'
-          : 'استفاده از این ارائه‌دهنده مجاز نیست.'
+        'هزینه یا سهمیهٔ این ارائه‌دهنده هنوز در پنل مدیر کل تأیید نشده است؛ ابتدا تأیید هزینه را ثبت کنید.'
       );
     }
   }
 
+  async setCostConsent(actor: string, providerValue: unknown, consentedValue: unknown, reasonValue: unknown, ip = '') {
+    await this.refreshProviderRegistry();
+    const provider = clean(providerValue, 60).toLowerCase();
+    const policy = classifyProvider(provider);
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT cost_status, enabled FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    const custom = customRows[0];
+    const consented = consentedValue === true;
+    const reason = clean(reasonValue, 500);
+    if ((!policy.known && !custom) || !this.registry.resolve(provider) || custom?.enabled === false) throw errors.validation('ارائه‌دهنده پشتیبانی نمی‌شود یا غیرفعال است.');
+    if (reason.length < 3) throw errors.validation('دلیل تأیید یا لغو تأیید هزینه الزامی است.');
+    if (!policy.requiresOptIn && !custom && !consented) throw errors.conflict('ارائه‌دهندهٔ داخلی رایگان نیازی به این تأیید ندارد.');
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO ai_provider_cost_consents
+           (provider_key, consented, consented_by, consented_at, reason, updated_at)
+         VALUES ($1, $2, $3, CASE WHEN $2 THEN now() ELSE NULL END, $4, now())
+         ON CONFLICT (provider_key) DO UPDATE SET
+           consented = EXCLUDED.consented,
+           consented_by = EXCLUDED.consented_by,
+           consented_at = CASE WHEN EXCLUDED.consented THEN now() ELSE NULL END,
+           reason = EXCLUDED.reason,
+           updated_at = now()`,
+        [provider, consented, actor, reason]
+      );
+      await this.audit.record({
+        actorUserId: actor,
+        action: consented ? 'ai.provider_cost.consent_granted' : 'ai.provider_cost.consent_revoked',
+        entity: 'ai_provider_cost_consent',
+        entityId: provider,
+        metadata: { provider, consented, costStatus: custom?.cost_status || policy.costStatus, reason },
+        ip
+      }, tx);
+    });
+    return { provider, consented };
+  }
+
   async list() {
+    await this.refreshProviderRegistry();
     const rows = await this.dataSource.query(
       `SELECT id, display_name AS "displayName", provider_key AS provider,
               default_model AS "defaultModel", secret_hint AS "secretHint",
@@ -76,26 +239,131 @@ export class AiProviderCredentialsService {
       [AI_GATEWAY_CREDENTIAL_SCOPE]
     );
     const active = new Set(rows.filter((row: any) => row.isActive === true).map((row: any) => row.provider));
-    return {
-      providers: this.registry.ids().filter((id) => classifyProvider(id).known).sort().map((provider) => {
-        const policy = classifyProvider(provider);
-        return {
-          provider,
-          kind: policy.kind,
-          costStatus: policy.costStatus,
-          costLabel: policy.costLabel,
-          requiresOptIn: policy.requiresOptIn,
-          optInEnabled: policy.optInEnabled,
-          allowed: policy.allowed,
-          configured: active.has(provider)
-        };
-      }),
-      credentials: rows
-    };
+    const consentRows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key, consented, consented_by, consented_at, reason FROM ai_provider_cost_consents'
+    ));
+    const consents = new Map(consentRows.map((row: any) => [String(row.provider_key), row]));
+    const builtIns = this.registry.ids().filter((id) => classifyProvider(id).known).sort().map((provider) => {
+      const policy = classifyProvider(provider);
+      const consent: any = consents.get(provider);
+      const costConsent = !policy.requiresOptIn || consent?.consented === true;
+      return {
+        provider,
+        displayName: provider,
+        custom: false,
+        kind: policy.kind,
+        costStatus: policy.costStatus,
+        costLabel: policy.costLabel,
+        requiresOptIn: policy.requiresOptIn,
+        optInEnabled: costConsent,
+        allowed: costConsent,
+        consentedAt: consent?.consented_at || null,
+        consentReason: consent?.reason || null,
+        configured: active.has(provider)
+      };
+    });
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key, display_name, cost_status, enabled, models, endpoint_url FROM ai_provider_catalog ORDER BY display_name ASC'
+    ));
+    const customProviders = customRows.map((item: any) => {
+      const consent: any = consents.get(String(item.provider_key));
+      const allowed = item.enabled === true && consent?.consented === true && !!this.registry.resolve(String(item.provider_key));
+      return {
+        provider: String(item.provider_key),
+        displayName: String(item.display_name),
+        custom: true,
+        kind: 'external',
+        costStatus: item.cost_status,
+        costLabel: item.cost_status === 'paid' ? 'هزینه‌دار' : 'هزینه نامشخص / مشروط',
+        requiresOptIn: true,
+        optInEnabled: consent?.consented === true,
+        allowed,
+        enabled: item.enabled === true,
+        endpointHost: (() => { try { return new URL(String(item.endpoint_url)).hostname; } catch { return ''; } })(),
+        models: Array.isArray(item.models) ? item.models : [],
+        consentedAt: consent?.consented_at || null,
+        consentReason: consent?.reason || null,
+        configured: active.has(String(item.provider_key))
+      };
+    });
+    return { providers: [...builtIns, ...customProviders], credentials: rows };
+  }
+
+  async createCustomProvider(actor: string, body: any, ip = '') {
+    const provider = clean(body?.provider, 60).toLowerCase();
+    const displayName = clean(body?.displayName, 120);
+    const rawEndpoint = clean(body?.endpointUrl, 500);
+    const reason = clean(body?.reason, 500);
+    const costStatus = body?.costStatus === 'paid' ? 'paid' : 'unknown';
+    const rawModels = Array.isArray(body?.models)
+      ? body.models
+      : String(body?.models || '').split(/\r?\n/);
+    const models = [...new Set(rawModels.map((value: unknown) => clean(value, 120)).filter((value: string) => MODEL_PATTERN.test(value)))].slice(0, 100);
+    if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider) || classifyProvider(provider).known) {
+      throw errors.validation('شناسهٔ ارائه‌دهنده نامعتبر است یا قبلاً ثبت شده است.');
+    }
+    if (!displayName || !models.length || rawModels.length > 100) {
+      throw errors.validation('نام نمایشی و دست‌کم یک شناسهٔ مدل معتبر لازم است؛ حداکثر ۱۰۰ مدل مجاز است.');
+    }
+    if (reason.length < 3) throw errors.validation('دلیل ثبت سرویس‌دهنده الزامی است.');
+    let endpoint: string;
+    try {
+      endpoint = await validateSafeProviderEndpoint(rawEndpoint);
+    } catch {
+      throw errors.validation('نشانی باید HTTPS عمومی، بدون پورت غیرمعمول و خارج از شبکه‌های داخلی باشد.');
+    }
+    const existingRows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    if (this.registry.resolve(provider) && !existingRows.length) {
+      throw errors.conflict('این شناسه متعلق به یک آداپتور داخلی است.');
+    }
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO ai_provider_catalog
+           (provider_key, display_name, adapter_type, endpoint_url, cost_status, enabled, models, created_by)
+         VALUES ($1, $2, 'openai_compatible', $3, $4, true, $5::jsonb, $6)
+         ON CONFLICT (provider_key) DO UPDATE SET
+           display_name = EXCLUDED.display_name,
+           endpoint_url = EXCLUDED.endpoint_url,
+           cost_status = EXCLUDED.cost_status,
+           enabled = true,
+           models = EXCLUDED.models,
+           updated_at = now()`,
+        [provider, displayName, endpoint, costStatus, JSON.stringify(models), actor]
+      );
+      if (existingRows.length) {
+        await tx.query(
+          `UPDATE ai_provider_cost_consents
+              SET consented = false, consented_by = NULL, consented_at = NULL, reason = $2, updated_at = now()
+            WHERE provider_key = $1`,
+          [provider, 'پیکربندی ارائه‌دهنده تغییر کرد؛ تأیید هزینه باید دوباره انجام شود.']
+        );
+        await tx.query(
+          `UPDATE ai_content_provider_credentials
+              SET is_active = false, status = 'unverified', last_test_status = 'failed',
+                  last_test_error = 'PROVIDER_CONFIG_CHANGED', updated_at = now()
+            WHERE scope = $1 AND provider_key = $2 AND deleted_at IS NULL`,
+          [AI_GATEWAY_CREDENTIAL_SCOPE, provider]
+        );
+      }
+      await this.audit.record({
+        actorUserId: actor,
+        action: existingRows.length ? 'ai.provider_catalog.updated' : 'ai.provider_catalog.created',
+        entity: 'ai_provider_catalog',
+        entityId: provider,
+        metadata: { provider, displayName, adapterType: 'openai_compatible', endpointHost: new URL(endpoint).hostname, costStatus, models, reason },
+        ip
+      }, tx);
+    });
+    this.registry.register(new OpenAiCompatibleProvider(provider, endpoint, safeOpenAiCompatibleFetch as OpenAiCompatibleFetch));
+    this.customProviderEndpoints.set(provider, endpoint);
+    return { provider, displayName, endpointHost: new URL(endpoint).hostname, costStatus, models, enabled: true };
   }
 
   async create(actor: string, body: any, ip = '') {
-    const { provider, policy } = this.assertProvider(body?.provider);
+    const { provider, policy } = await this.assertProvider(body?.provider);
     const displayName = clean(body?.displayName || body?.name, 120);
     const model = clean(body?.defaultModel || body?.model, 120);
     const apiKey = String(body?.apiKey || '').trim();
@@ -103,6 +371,9 @@ export class AiProviderCredentialsService {
     if (reason.length < 3) throw errors.validation('دلیل ثبت کلید الزامی است.');
     if (!displayName) throw errors.validation('نام نمایشی کلید الزامی است.');
     if (!MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ مدل معتبر نیست.');
+    if (Array.isArray((policy as any).models) && !(policy as any).models.includes(model)) {
+      throw errors.validation('مدل انتخاب‌شده در فهرست مدل‌های ثبت‌شدهٔ این سرویس‌دهنده نیست.');
+    }
     if (!apiKey || apiKey.length > MAX_SECRET_LENGTH) throw errors.validation('کلید API معتبر نیست.');
     // Storing a key does not enable it. Activation is a separate, audited action.
     if (!policy.known) throw errors.forbidden();
@@ -147,7 +418,7 @@ export class AiProviderCredentialsService {
     if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
     const provider = String(row.provider_key);
     const model = String(row.default_model || '');
-    this.assertProviderAllowed(provider);
+    await this.assertProviderAllowed(provider);
     const adapter = this.registry.resolve(provider);
     if (!adapter || !model) throw errors.validation('ارائه‌دهنده یا مدل ذخیره‌شده معتبر نیست.');
     let apiKey: string;
@@ -218,7 +489,7 @@ export class AiProviderCredentialsService {
       const row = rows[0];
       if (!row) throw errors.notFound('کلید ارائه‌دهنده پیدا نشد.');
       const provider = String(row.provider_key);
-      this.assertProviderAllowed(provider);
+      await this.assertProviderAllowed(provider);
       if (row.status !== 'verified' || row.last_test_status !== 'success') {
         throw errors.conflict('پیش از فعال‌سازی، اتصال این کلید را با موفقیت آزمایش کنید.');
       }

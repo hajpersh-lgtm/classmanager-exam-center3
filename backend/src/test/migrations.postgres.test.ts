@@ -153,7 +153,21 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(approvalConstraintBeforeRollback.length, 1);
     assert.ok(approvalConstraintBeforeRollback[0].definition.includes('approved'), 'approval migration allows the approved item state');
 
-    // 4z. Roll back teacher approval state before the underlying batch schema.
+    // 4z. Provider cost consent (#56) was added after the teacher-approval
+    // migration (#55). Roll it back first so the next rollback targets #55.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const providerCostConsentArtifacts = await dataSource.query(
+      `SELECT table_name AS name FROM information_schema.tables
+         WHERE table_schema = 'public'
+           AND table_name IN ('ai_provider_cost_consents', 'ai_provider_catalog')`
+    );
+    assert.deepEqual(
+      providerCostConsentArtifacts.map((row: any) => row.name),
+      [],
+      'provider-cost-consent rollback removes its two tables'
+    );
+
+    // The teacher-approval migration (#55) is now the latest migration.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const approvalConstraint = await dataSource.query(
       `SELECT pg_get_constraintdef(oid) AS definition
@@ -472,15 +486,16 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The fourteen migrations rolled back above are the newest fourteen in the
-    // registry: task spend budgets, circuit breakers, AI task routing, per-provider
+    // The seventeen migrations rolled back above are the newest seventeen in
+    // the registry: provider cost consent, teacher approval, exam-wide AI grading
+    // batches, task spend budgets, circuit breakers, AI task routing, per-provider
     // credential activation, assignment window, proctoring, navigation progress,
     // answer confirmation, question registry, CMQ integrity, source documents,
     // review policy, credential storage and content revision.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-16),
-      're-applying restores the exam-wide AI grading batch approval, exam-wide AI grading batch, task-spend-budget, circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
+      migrationNames.slice(-17),
+      're-applying restores provider cost consent, teacher approval, exam-wide AI grading batches, task-spend-budget, circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(

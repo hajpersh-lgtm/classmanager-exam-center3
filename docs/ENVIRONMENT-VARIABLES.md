@@ -181,6 +181,24 @@ proof.
 Read `docs/AI-GATEWAY.md` before enabling a provider: the Gemini API is not available in Iran
 and its terms restrict apps directed at minors.
 
+## AI provider cost opt-in (optional)
+
+Non-free and unknown-cost providers are denied by default. Allow one provider at a time
+by setting its exact, case-sensitive server environment variable to `yes`:
+
+| Provider | Variable |
+| --- | --- |
+| Groq | `AI_PROVIDER_ALLOW_GROQ` |
+| Gemini | `AI_PROVIDER_ALLOW_GEMINI` |
+| OpenAI | `AI_PROVIDER_ALLOW_OPENAI` |
+| OpenRouter | `AI_PROVIDER_ALLOW_OPENROUTER` |
+| DeepSeek | `AI_PROVIDER_ALLOW_DEEPSEEK` |
+
+For example, set only `AI_PROVIDER_ALLOW_GROQ=yes` to allow Groq. This does not
+authorize any other provider. The legacy broad `AI_CONTENT_ALLOW_PAID_PROVIDER`
+variable is ignored. Restart the application after changing server environment values.
+Provider billing and quota still depend on the selected model and the provider account.
+
 ## Content Studio credential encryption (optional)
 
 | Variable | Default | Behaviour when empty |

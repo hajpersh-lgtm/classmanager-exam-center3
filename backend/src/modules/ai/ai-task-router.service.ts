@@ -2,7 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
-import { classifyProvider } from '../content-studio/content-studio-provider-policy';
 import { AiConfig } from './ai.config';
 import { AiProvider } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
@@ -135,26 +134,25 @@ export class AiTaskRouterService {
       throw errors.validation('حالت دستی حداقل به یک مقصد اصلی نیاز دارد و حداکثر ۱۰ مقصد مجاز است.');
     }
     const seen = new Set<string>();
-    const targets: AiTaskRouteTarget[] = rawTargets.map((item: any) => {
+    const targets: AiTaskRouteTarget[] = [];
+    for (const item of rawTargets) {
       const provider = clean(item?.provider, 60).toLowerCase();
       const model = clean(item?.model, 120);
-      if (!PROVIDER_PATTERN.test(provider) || !this.registry.resolve(provider)) {
-        throw errors.validation('یکی از ارائه‌دهندگان انتخاب‌شده پشتیبانی نمی‌شود.');
+      if (!PROVIDER_PATTERN.test(provider)) {
+        throw errors.validation('یکی از شناسه‌های ارائه‌دهنده معتبر نیست.');
       }
       if (model && !MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ یکی از مدل‌ها معتبر نیست.');
-      const policy = classifyProvider(provider);
-      if (!policy.allowed) {
-        throw errors.forbidden(
-          policy.requiresOptIn
-            ? 'این ارائه‌دهنده هزینه یا سهمیهٔ نامشخص دارد؛ ابتدا اجازهٔ سمت سرور را فعال کنید.'
-            : 'استفاده از این ارائه‌دهنده مجاز نیست.'
-        );
+      if (!(await this.credentials.isProviderAllowed(provider)) || !this.registry.resolve(provider)) {
+        throw errors.forbidden('ارائه‌دهنده پشتیبانی نمی‌شود، غیرفعال است یا تأیید هزینه ندارد.');
+      }
+      if (model && !(await this.credentials.isModelAllowed(provider, model))) {
+        throw errors.validation('مدل انتخاب‌شده در فهرست مدل‌های ثبت‌شدهٔ این سرویس‌دهنده نیست.');
       }
       const key = provider + ':' + model;
       if (seen.has(key)) throw errors.validation('یک مقصد تکراری در فهرست مدل‌ها وجود دارد.');
       seen.add(key);
-      return { provider, ...(model ? { model } : {}) };
-    });
+      targets.push({ provider, ...(model ? { model } : {}) });
+    }
     const reason = clean(body?.reason, 500);
     if (reason.length < 3) throw errors.validation('دلیل تغییر مسیریابی الزامی است.');
     const policy: AiTaskRoutePolicy = {
@@ -212,9 +210,11 @@ export class AiTaskRouterService {
     // current server-configured provider. A new task never silently sends data
     // to every key that happens to be stored in the credential vault.
     if (!rows.length) {
-      const legacy = this.registry.resolve(legacyConfig.provider);
-      const legacyPolicy = classifyProvider(legacyConfig.provider);
-      const candidates = legacy && legacyPolicy.allowed && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
+      const legacyAllowed = legacyConfig.provider
+        ? await this.credentials.isProviderAllowed(legacyConfig.provider)
+        : false;
+      const legacy = legacyAllowed ? this.registry.resolve(legacyConfig.provider) : null;
+      const candidates = legacy && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
         ? [{ provider: legacy, config: { ...legacyConfig } }]
         : [];
       return {
@@ -271,15 +271,16 @@ export class AiTaskRouterService {
       const targetKey = providerId + ':' + (target.model || '');
       if (seen.has(targetKey)) continue;
       seen.add(targetKey);
+      if (!(await this.credentials.isProviderAllowed(providerId))) continue;
       const adapter = this.registry.resolve(providerId);
-      const providerPolicy = classifyProvider(providerId);
-      if (!adapter || !providerPolicy.allowed) continue;
+      if (!adapter) continue;
 
       const stored = await this.credentials.active(providerId);
       const usesLegacy = legacyConfig.provider === providerId;
       const apiKey = stored?.apiKey || (usesLegacy ? legacyConfig.apiKey : '');
       const model = target.model || stored?.model || (usesLegacy ? legacyConfig.model : '');
       if (!model || (adapter.requiresApiKey && !apiKey)) continue;
+      if (!(await this.credentials.isModelAllowed(providerId, model))) continue;
       candidates.push({
         provider: adapter,
         credentialId: stored?.id,

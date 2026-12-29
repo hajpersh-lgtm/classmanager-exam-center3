@@ -300,7 +300,11 @@
 
   function freshRightId(pairIds, used) {
     let id = U.uid('r');
-    while (pairIds.has(id) || used.has(id)) id = U.uid('r');
+    // Keep the right-column token opaque even under substring-based consumers:
+    // generated pair ids are short (p1, p2, ...), and may coincidentally occur
+    // inside the timestamp/random portion of a generated right id.
+    const echoesPairId = (candidate) => Array.from(pairIds).some((pairId) => candidate.includes(pairId));
+    while (pairIds.has(id) || used.has(id) || echoesPairId(id)) id = U.uid('r');
     return id;
   }
 

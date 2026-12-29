@@ -1,4 +1,5 @@
 import { ApiError, errors } from '../../common/errors';
+import { providerOptInEnvironmentName } from './content-studio-provider-policy';
 
 /** License statuses for an educational source (section 3 of the spec). */
 export const LICENSE_STATUSES = [
@@ -368,17 +369,20 @@ export const studioErrors = {
       'کلید ذخیره‌شدهٔ این API قابل رمزگشایی نیست؛ کلید را جایگزین کنید.',
       409
     ),
-  providerNotAllowed: (provider: string, reason: string) =>
-    studioError(
+  providerNotAllowed: (provider: string, reason: string) => {
+    const optInName = providerOptInEnvironmentName(provider);
+    const optInHint = optInName ? `${optInName}=yes` : 'مجوز مستقل ارائه‌دهنده';
+    return studioError(
       'CONTENT_STUDIO_PROVIDER_NOT_ALLOWED',
       reason === 'paid_not_allowed'
-        ? `ارائه‌دهندهٔ پولی ${provider} بدون تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) فعال یا قابل استفاده نیست.`
+        ? `ارائه‌دهندهٔ پولی ${provider} بدون تأیید صریح روی سرور (${optInHint}) فعال یا قابل استفاده نیست.`
         : reason === 'cost_not_confirmed'
-          ? `وضعیت هزینهٔ ارائه‌دهندهٔ ${provider} تأیید نشده است و به‌صورت پیش‌فرض رایگان فرض نمی‌شود؛ استفادهٔ آن فقط با تأیید صریح مالک محصول روی سرور (AI_CONTENT_ALLOW_PAID_PROVIDER=yes) ممکن است.`
+          ? `وضعیت هزینهٔ ارائه‌دهندهٔ ${provider} تأیید نشده است و به‌صورت پیش‌فرض رایگان فرض نمی‌شود؛ استفادهٔ آن فقط با تأیید صریح روی سرور (${optInHint}) ممکن است.`
           : `ارائه‌دهندهٔ ${provider} در فهرست ارائه‌دهندگان مجاز سرور نیست.`,
       403,
       { provider, reason }
-    ),
+    );
+  },
   validationBlocked: (issues: unknown[]) =>
     studioError(
       'CONTENT_STUDIO_VALIDATION_BLOCKED',

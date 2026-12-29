@@ -7,7 +7,6 @@ import { isUuid } from '../../common/uuid';
 import { Principal } from '../../common/principal';
 import { AiGatewayService } from '../ai/ai-gateway.service';
 import { AiTaskRouteResolution } from '../ai/ai-task-router.service';
-import { classifyProvider } from './content-studio-provider-policy';
 import { ContentStudioQuotaService } from './content-studio-quota.service';
 import {
   ContentStudioSourcesService,
@@ -274,9 +273,15 @@ export class ContentStudioGenerationService {
   }> {
     const route = await this.aiGateway.resolveTaskRoute('cmq.question_generation');
     const eligible: typeof route.candidates = [];
+    const policies = new Map<string, Awaited<ReturnType<AiGatewayService['providerPolicy']>>>();
     let firstError: unknown = null;
     for (const candidate of route.candidates) {
-      const policy = classifyProvider(candidate.provider.id);
+      // The central router has already enforced database consent and the
+      // task allowlist. Resolve the same effective policy here so custom
+      // providers are classified as external instead of being rejected as
+      // unknown by the legacy environment-only Content Studio catalog.
+      const policy = await this.aiGateway.providerPolicy(candidate.provider.id);
+      policies.set(candidate.provider.id, policy);
       if (!policy.allowed || policy.kind === 'unknown') continue;
       try {
         await this.sources.assertSourcesUsable(sourceIds, {
@@ -293,8 +298,8 @@ export class ContentStudioGenerationService {
       throw errors.forbidden('هیچ ارائه‌دهندهٔ مجازی برای مجوز منابع این درخواست در مسیر وظیفهٔ تولید سؤال وجود ندارد.');
     }
 
-    const providerKind = classifyProvider(eligible[0].provider.id).kind;
-    const candidates = eligible.filter((candidate) => classifyProvider(candidate.provider.id).kind === providerKind);
+    const providerKind = policies.get(eligible[0].provider.id)!.kind;
+    const candidates = eligible.filter((candidate) => policies.get(candidate.provider.id)?.kind === providerKind);
     const resolvedRoute: AiTaskRouteResolution = {
       ...route,
       candidates,

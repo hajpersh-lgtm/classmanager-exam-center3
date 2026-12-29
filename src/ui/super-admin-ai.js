@@ -186,7 +186,7 @@
     const providerRows = data.providers || [];
     const providerLabel = (id) => {
       const row = providerRows.find((item) => item.provider === id);
-      return row ? id + (row.configured ? ' · فعال' : ' · بدون کلید فعال') : id;
+      return row ? (row.displayName || id) + ' (' + id + ')' + (row.configured ? ' · فعال' : ' · بدون کلید فعال') : id;
     };
     const cards = (data.tasks || []).map((task) => {
       const policy = task.policy || {};
@@ -259,8 +259,9 @@
     ));
     host.appendChild(h('div', { class: 'grid-2' }, ...providerRows.map((item) =>
       h('div', { class: 'card' },
-        h('div', { class: 'card-head' }, h('strong', { text: item.provider }), D.badge(item.configured ? 'کلید فعال دارد' : 'کلید فعال ندارد', item.configured ? 'green' : 'gray')),
-        h('p', { class: 'small muted', text: item.costLabel + (item.requiresOptIn && !item.optInEnabled ? '؛ نیازمند اجازهٔ سمت سرور' : '') })
+        h('div', { class: 'card-head' }, h('strong', { text: item.displayName || item.provider }),
+            h('span', { class: 'small muted', dir: 'ltr', text: item.provider }), D.badge(item.configured ? 'کلید فعال دارد' : 'کلید فعال ندارد', item.configured ? 'green' : 'gray')),
+        h('p', { class: 'small muted', text: item.costLabel + (item.requiresOptIn && !item.optInEnabled ? '؛ نیازمند تأیید هزینه در پنل مدیر کل' : '') })
       )
     )));
     host.appendChild(h('div', { class: 'grid-2' }, ...cards));
@@ -269,6 +270,7 @@
   // ----------------------------------------------------------- provider keys
 
   async function renderProviders(host) {
+    host.classList.add('ai-provider-workspace');
     host.textContent = '';
     host.appendChild(h('div', { class: 'loading', text: 'در حال خواندن ارائه‌دهندگان…' }));
     let data;
@@ -282,11 +284,23 @@
 
     const providerOptions = (data.providers || []).map((item) => ({
       value: item.provider,
-      label: item.provider + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند اجازهٔ سرور' : '')
+      label: (item.displayName || item.provider) + (item.custom ? ' · سفارشی' : '') + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند تأیید مدیر' : '')
     }));
     const provider = D.select(providerOptions, providerOptions[0] && providerOptions[0].value);
     const displayName = D.input({ placeholder: 'مثلاً Groq اصلی' });
     const model = D.input({ placeholder: 'شناسه دقیق مدل، مثل qwen/qwen3-27b', dir: 'ltr' });
+    const selectedProvider = () => (data.providers || []).find((item) => item.provider === provider.value);
+    const syncModelCatalog = () => {
+      const item = selectedProvider();
+      if (item && Array.isArray(item.models) && item.models.length) {
+        model.placeholder = item.models.join('، ');
+        if (!item.models.includes(model.value)) model.value = item.models[0];
+      } else {
+        model.placeholder = 'شناسه دقیق مدل ارائه‌دهنده';
+      }
+    };
+    provider.addEventListener('change', syncModelCatalog);
+    syncModelCatalog();
     const apiKey = D.input({ type: 'password', autocomplete: 'off', placeholder: 'کلید API؛ فقط همین‌جا وارد شود' });
     const save = D.button('ثبت کلید رمزنگاری‌شده', { variant: 'primary', icon: 'lock' });
     save.addEventListener('click', () =>
@@ -314,42 +328,157 @@
     );
 
     const rows = data.credentials || [];
-    const table = D.dataTable({
-      columns: [
-        { title: 'ارائه‌دهنده', render: (row) => h('span', { dir: 'ltr', text: row.provider }) },
-        { title: 'نام', render: (row) => row.displayName || '—' },
-        { title: 'مدل پیش‌فرض', render: (row) => h('span', { dir: 'ltr', text: row.defaultModel || '—' }) },
-        { title: 'کلید', render: (row) => h('span', { dir: 'ltr', text: row.secretHint || '••••' }) },
-        { title: 'وضعیت', render: (row) => D.badge(row.isActive ? 'فعال' : row.lastTestStatus === 'success' ? 'آزمایش موفق' : 'نیازمند آزمایش', row.isActive ? 'green' : row.lastTestStatus === 'success' ? 'blue' : 'gray') },
-        { title: 'عملیات', render: (row) => h('div', { class: 'inline' },
-          D.button('آزمایش', { size: 'sm', variant: 'ghost', onclick: () => credentialAction(row, 'test', host) }),
-          !row.isActive && row.lastTestStatus === 'success'
-            ? D.button('فعال‌سازی', { size: 'sm', variant: 'primary', onclick: () => credentialAction(row, 'activate', host) })
-            : null,
-          !row.isActive
-            ? D.button('حذف', { size: 'sm', variant: 'ghost', color: 'danger', onclick: () => credentialAction(row, 'delete', host) })
-            : null
-        ) }
-      ],
-      rows
-    });
+    const credentialCards = rows.length ? rows.map((row) => {
+      const status = row.isActive
+        ? D.badge('فعال و آمادهٔ استفاده', 'green')
+        : row.lastTestStatus === 'success'
+          ? D.badge('آزمایش موفق · آمادهٔ فعال‌سازی', 'blue')
+          : D.badge('نیازمند آزمایش', 'gray');
+      return h('article', { class: 'ai-credential-card' },
+        h('div', { class: 'ai-credential-main' },
+          h('div', { class: 'ai-credential-avatar', 'aria-hidden': 'true', text: String(row.provider || 'AI').slice(0, 2).toUpperCase() }),
+          h('div', { class: 'ai-credential-info' },
+            h('div', { class: 'ai-credential-title' },
+              h('strong', { text: row.displayName || row.provider }),
+              D.badge(row.provider, 'violet')
+            ),
+            h('div', { class: 'small muted', dir: 'ltr', text: row.defaultModel || 'مدل پیش‌فرض ثبت نشده' }),
+            h('div', { class: 'small muted', dir: 'ltr', text: row.secretHint || '••••••••' })
+          )
+        ),
+        h('div', { class: 'ai-credential-side' },
+          status,
+          h('div', { class: 'ai-credential-actions' },
+            D.button('آزمایش اتصال', { size: 'sm', variant: 'ghost', icon: 'activity', onclick: () => credentialAction(row, 'test', host) }),
+            !row.isActive && row.lastTestStatus === 'success'
+              ? D.button('فعال‌سازی', { size: 'sm', variant: 'primary', icon: 'check', onclick: () => credentialAction(row, 'activate', host) })
+              : null,
+            !row.isActive
+              ? D.button('حذف', { size: 'sm', variant: 'ghost', color: 'danger', icon: 'trash-2', onclick: () => credentialAction(row, 'delete', host) })
+              : null
+          )
+        )
+      );
+    }) : [D.emptyState('هنوز کلیدی ثبت نشده است.', 'برای شروع، کلید یک ارائه‌دهنده را در فرم بالا ثبت کنید. پس از آزمایش موفق می‌توانید آن را فعال کنید.')];
 
     host.textContent = '';
-    host.appendChild(h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h3', { text: 'افزودن ارائه‌دهنده' })),
-      h('p', { class: 'small muted', text: 'برای هر ارائه‌دهنده یک کلید فعال نگه داشته می‌شود. کلید تازه ابتدا غیرفعال است و پس از تست موفق می‌توانید آن را فعال کنید.' }),
+    host.appendChild(h('section', { class: 'ai-provider-intro' },
+      h('div', null,
+        h('span', { class: 'ai-admin-eyebrow', text: 'PROVIDER CONNECTIONS' }),
+        h('h2', { text: 'اتصال سرویس‌های هوش مصنوعی' }),
+        h('p', { class: 'small muted', text: 'کلیدها به‌صورت رمزنگاری‌شده در سرور نگهداری می‌شوند. ابتدا اتصال را آزمایش کنید و فقط پس از موفقیت، کلید را فعال کنید.' })
+      ),
+      D.badge(fa(rows.length) + ' کلید ثبت‌شده', rows.length ? 'violet' : 'gray')
+    ));
+    const costControls = h('section', { class: 'ai-cost-consent-grid' },
+      ...providerOptions.map((option) => {
+        const item = (data.providers || []).find((entry) => entry.provider === option.value);
+        if (!item || !item.requiresOptIn) return null;
+        const allowed = item.optInEnabled === true;
+        const action = D.button(allowed ? 'لغو تأیید هزینه' : 'تأیید آگاهانهٔ هزینه', {
+          size: 'sm',
+          variant: allowed ? 'ghost' : 'primary',
+          icon: allowed ? 'shield-off' : 'shield-check',
+          onclick: () => {
+            secureAction({
+              scope: 'ai.credentials',
+              title: allowed ? 'لغو تأیید هزینهٔ ارائه‌دهنده' : 'تأیید هزینهٔ ارائه‌دهنده',
+              message: allowed
+                ? 'با لغو تأیید، این ارائه‌دهنده دیگر برای مسیریابی هوش مصنوعی قابل استفاده نخواهد بود.'
+                : 'با تأیید، مدیر کل می‌پذیرد که هزینه، سهمیه و شرایط صورتحساب این ارائه‌دهنده را بررسی کرده است. این کار به‌تنهایی کلید را فعال نمی‌کند.',
+              path: '/admin/ai/providers/' + encodeURIComponent(item.provider) + '/cost-consent',
+              method: 'put',
+              body: { consented: !allowed },
+              confirmText: allowed ? 'لغو تأیید' : 'تأیید هزینه',
+              successMessage: allowed ? 'تأیید هزینه لغو شد.' : 'تأیید هزینه در سامانه ثبت شد.'
+            }).then((result) => { if (result) renderProviders(host); });
+          }
+        });
+        return h('article', { class: 'card ai-cost-consent-card' },
+          h('div', { class: 'ai-cost-consent-head' },
+            h('strong', { text: item.provider }),
+            D.badge(allowed ? 'تأییدشده در سامانه' : 'نیازمند تأیید', allowed ? 'green' : 'orange')
+          ),
+          h('p', { class: 'small muted', text: item.costLabel + ' · وابسته به مدل، حساب و سهمیهٔ ارائه‌دهنده' }),
+          item.custom ? h('p', { class: 'small muted', dir: 'ltr', text: (item.models || []).join(' · ') }) : null,
+          item.custom ? h('p', { class: 'small muted', dir: 'ltr', text: (item.endpointHost || 'HTTPS endpoint') + ' · OpenAI-compatible API' }) : null,
+          item.consentedAt ? h('p', { class: 'small muted', text: 'آخرین تأیید: ' + timestamp(item.consentedAt) }) : null,
+          action
+        );
+      }).filter(Boolean)
+    );
+    host.appendChild(costControls);
+    const customKey = D.input({ placeholder: 'شناسه یکتا مثل together یا mistral', dir: 'ltr' });
+    const customName = D.input({ placeholder: 'نام نمایشی سرویس‌دهنده' });
+    const customEndpoint = D.input({ placeholder: 'https://api.example.com/v1/chat/completions', dir: 'ltr' });
+    const customModels = D.textarea({ rows: 4, placeholder: 'model-id-1\\nmodel-id-2', dir: 'ltr' });
+    const customCost = D.select([
+      { value: 'unknown', label: 'هزینه یا سهمیه نامشخص' },
+      { value: 'paid', label: 'هزینه‌دار' }
+    ], 'unknown');
+    const customSave = D.button('ثبت / به‌روزرسانی سرویس‌دهنده', { variant: 'primary', icon: 'plus' });
+    customSave.addEventListener('click', () =>
+      ctx().withBusy(customSave, async () => {
+        const result = await secureAction({
+          scope: 'ai.credentials',
+          title: 'ثبت سرویس‌دهندهٔ OpenAI-compatible',
+          message: 'فقط APIهای سازگار با Chat Completions پشتیبانی می‌شوند. نشانی HTTPS عمومی بررسی می‌شود؛ شبکه‌های داخلی، IPهای مستقیم و مسیرهای ناامن رد می‌شوند. اگر شناسهٔ موجود را به‌روزرسانی کنی، تأیید هزینه لغو و کلیدهای قبلی غیرفعال می‌شوند و باید دوباره آزمایش شوند.',
+          path: '/admin/ai/providers',
+          method: 'post',
+          body: {
+            provider: customKey.value.trim().toLowerCase(),
+            displayName: customName.value.trim(),
+            endpointUrl: customEndpoint.value.trim(),
+            models: customModels.value.split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+            costStatus: customCost.value
+          },
+          confirmText: 'ثبت سرویس‌دهنده',
+          successMessage: 'سرویس‌دهنده ثبت شد؛ حالا تأیید هزینه و کلید آن را جداگانه تنظیم کنید.'
+        });
+        if (result) renderProviders(host);
+      })
+    );
+    host.appendChild(h('div', { class: 'card ai-provider-form-card ai-custom-provider-card' },
+      h('div', { class: 'card-head' },
+        h('div', { class: 'ai-section-icon', text: '＋' }),
+        h('div', null,
+          h('h3', { text: 'افزودن یا به‌روزرسانی سرویس‌دهنده' }),
+          h('p', { class: 'small muted', text: 'برای APIهای سازگار با OpenAI؛ بدون افزودن متغیر محیطی یا انتشار کد برای هر سرویس‌دهنده.' })
+        )
+      ),
       h('div', { class: 'grid-2' },
-        D.field('ارائه‌دهنده', provider),
-        D.field('نام نمایشی', displayName),
-        D.field('مدل پیش‌فرض', model),
+        D.field('شناسهٔ داخلی', customKey),
+        D.field('نام نمایشی', customName),
+        D.field('نشانی کامل Chat Completions', customEndpoint),
+        D.field('طبقه‌بندی هزینه', customCost)
+      ),
+      D.field('شناسهٔ مدل‌ها (هر مدل در یک خط)', customModels),
+      h('div', { class: 'ai-form-footer' },
+        h('span', { class: 'small muted', text: 'مدل‌ها بعداً در مسیریابی هر وظیفه قابل انتخاب‌اند.' }),
+        customSave
+      )
+    ));
+    host.appendChild(h('div', { class: 'card ai-provider-form-card' },
+      h('div', { class: 'card-head' },
+        h('div', { class: 'ai-section-icon', text: '+' }),
+        h('div', null, h('h3', { text: 'افزودن اتصال جدید' }), h('p', { class: 'small muted', text: 'اطلاعات اتصال را یک‌بار وارد کنید؛ برای هر ارائه‌دهنده کلید مستقل داشته باشید.' }))
+      ),
+      h('div', { class: 'grid-2' },
+        D.field('سرویس‌دهنده', provider),
+        D.field('نام دلخواه برای شناسایی', displayName),
+        D.field('شناسهٔ مدل پیش‌فرض', model),
         D.field('کلید API', apiKey)
       ),
-      save
+      h('div', { class: 'ai-form-footer' },
+        h('span', { class: 'small muted', text: 'کلید شما در رابط کاربری دوباره نمایش داده نمی‌شود.' }),
+        save
+      )
     ));
-    host.appendChild(h('div', { class: 'card' },
-      h('div', { class: 'card-head' }, h('h3', { text: 'کلیدهای ذخیره‌شده' })),
-      table,
-      h('p', { class: 'small muted', text: 'کلیدهای فعال و غیرفعال به‌صورت جداگانه مدیریت می‌شوند. برای جایگزینی یک کلید فعال، ابتدا کلید جدید را تست و فعال کنید؛ سپس کلید قبلی را حذف کنید.' })
+    host.appendChild(h('section', { class: 'ai-credentials-section' },
+      h('div', { class: 'ai-section-heading' },
+        h('div', null, h('h3', { text: 'اتصال‌های ذخیره‌شده' }), h('p', { class: 'small muted', text: 'وضعیت و دسترسی هر اتصال را مدیریت کنید.' }))
+      ),
+      h('div', { class: 'ai-credential-list' }, ...credentialCards)
     ));
   }
 
@@ -975,8 +1104,9 @@
   // ------------------------------------------------------------------- page
 
   async function render(body) {
-    const host = h('div');
-    const statusHost = h('div');
+    body.classList.add('ai-admin-page');
+    const host = h('div', { class: 'ai-admin-content' });
+    const statusHost = h('div', { class: 'ai-admin-status' });
     const usageButton = D.button('مصرف و هزینه', { variant: 'secondary', icon: 'chart', onclick: () => show('usage') });
     const quotaButton = D.button('سهمیه‌ها', { variant: 'ghost', icon: 'users', onclick: () => show('quotas') });
     const routingButton = D.button('مسیریابی وظایف', { variant: 'ghost', icon: 'git-branch', onclick: () => show('routing') });
@@ -1000,15 +1130,19 @@
       else renderProviders(host);
     }
 
+    const nav = h('nav', { class: 'ai-admin-nav', 'aria-label': 'بخش‌های مرکز هوش مصنوعی' },
+      usageButton, routingButton, providersButton, costButton, observabilityButton, quotaButton
+    );
     ctx().setView(body, [
-      ctx().pageHead('مرکز هوش مصنوعی Xdars', 'مدیریت ارائه‌دهندگان، مسیریابی وظایف، مصرف، هزینه و سهمیه‌های سامانه.', [
-        usageButton,
-        routingButton,
-        providersButton,
-        costButton,
-        observabilityButton,
-        quotaButton
-      ]),
+      h('section', { class: 'ai-admin-hero' },
+        h('div', { class: 'ai-admin-hero-copy' },
+          h('span', { class: 'ai-admin-eyebrow', text: 'XDARS · AI CONTROL CENTER' }),
+          h('h1', { text: 'مرکز هوش مصنوعی' }),
+          h('p', { text: 'همهٔ ارائه‌دهندگان، مدل‌ها، مسیریابی و هزینه‌ها در یک فضای مدیریتی.' })
+        ),
+        h('div', { class: 'ai-admin-hero-mark', 'aria-hidden': 'true' }, h('span', { text: 'AI' }))
+      ),
+      nav,
       statusHost,
       host
     ]);

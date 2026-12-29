@@ -8,6 +8,43 @@ import {
 import { getAiTaskDefinition, listAiTaskDefinitions } from '../modules/ai/ai-task.registry';
 import { AiTaskRouterService } from '../modules/ai/ai-task-router.service';
 import { AiProviderRegistry } from '../modules/ai/providers/registry';
+import { classifyProvider } from '../modules/content-studio/content-studio-provider-policy';
+
+
+test('provider cost opt-in is isolated and the legacy global flag grants no access', () => {
+  const variables = [
+    'AI_CONTENT_ALLOW_PAID_PROVIDER',
+    'AI_PROVIDER_ALLOW_GROQ',
+    'AI_PROVIDER_ALLOW_GEMINI',
+    'AI_PROVIDER_ALLOW_OPENAI',
+    'AI_PROVIDER_ALLOW_OPENROUTER',
+    'AI_PROVIDER_ALLOW_DEEPSEEK'
+  ];
+  const previous = new Map(variables.map((name) => [name, process.env[name]]));
+  try {
+    for (const name of variables) delete process.env[name];
+    process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+    assert.equal(classifyProvider('groq').allowed, false);
+    assert.equal(classifyProvider('gemini').allowed, false);
+    assert.equal(classifyProvider('openai').allowed, false);
+
+    process.env.AI_PROVIDER_ALLOW_GROQ = 'yes';
+    assert.equal(classifyProvider('groq').allowed, true);
+    assert.equal(classifyProvider('groq').optInEnabled, true);
+    assert.equal(classifyProvider('gemini').allowed, false);
+    assert.equal(classifyProvider('openai').allowed, false);
+    assert.equal(classifyProvider('openrouter').allowed, false);
+    assert.equal(classifyProvider('deepseek').allowed, false);
+    assert.equal(classifyProvider('unknown-provider').allowed, false);
+    assert.equal(classifyProvider('mock').allowed, true);
+  } finally {
+    for (const name of variables) {
+      const value = previous.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
 
 test('the task catalog is server-owned and marks sensitive educational outputs for human approval', () => {
   const keys = listAiTaskDefinitions().map((item) => item.key);
@@ -67,7 +104,7 @@ test('preflight route resolution defers circuit-breaker probe acquisition', asyn
   const router = new AiTaskRouterService(
     { query: async () => [] } as any,
     registry,
-    { active: async () => null } as any,
+    { active: async () => null, isProviderAllowed: async () => true, isModelAllowed: async () => true } as any,
     { record: async () => undefined } as any,
     breaker as any
   );
@@ -84,11 +121,12 @@ test('preflight route resolution defers circuit-breaker probe acquisition', asyn
   assert.equal(breakerCalls, 0, 'preflight must not acquire a half-open lease');
 });
 
-test('legacy task routing still requires server opt-in for paid or unknown-cost providers', async () => {
+test('legacy task routing requires explicit database cost consent for paid or unknown-cost providers', async () => {
   const openai: any = { id: 'openai', requiresApiKey: true };
   const registry = new AiProviderRegistry([openai]);
   const dataSource: any = { query: async () => [] };
-  const credentials: any = { active: async () => null };
+  let consent = false;
+  const credentials: any = { active: async () => null, isProviderAllowed: async () => consent };
   const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
   const legacy: any = {
     provider: 'openai',
@@ -97,19 +135,12 @@ test('legacy task routing still requires server opt-in for paid or unknown-cost 
     timeoutMs: 20_000,
     providerSettings: {}
   };
-  const previous = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-  try {
-    delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-    const denied = await router.resolve('teacher.assistant', legacy);
-    assert.deepEqual(denied?.candidates, []);
+  const denied = await router.resolve('teacher.assistant', legacy);
+  assert.deepEqual(denied?.candidates, []);
 
-    process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
-    const allowed = await router.resolve('teacher.assistant', legacy);
-    assert.deepEqual(allowed?.candidates.map((item) => item.provider.id), ['openai']);
-  } finally {
-    if (previous === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previous;
-  }
+  consent = true;
+  const allowed = await router.resolve('teacher.assistant', legacy);
+  assert.deepEqual(allowed?.candidates.map((item) => item.provider.id), ['openai']);
 });
 
 test('automatic routing never borrows globally active credentials outside the task allowlist', async () => {
@@ -173,6 +204,8 @@ test('an active but unusable credential never falls back to a legacy environment
       : []
   };
   const credentials: any = {
+    isProviderAllowed: async () => true,
+    isModelAllowed: async () => true,
     active: async () => { throw new Error('active credential is not decryptable'); }
   };
   const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
@@ -215,20 +248,22 @@ test('automatic routing uses only the providers explicitly allowlisted for that 
       { provider: 'gemini', isActive: true, defaultModel: 'alpha-model' },
       { provider: 'groq', isActive: true, defaultModel: 'beta-model' }
     ] }),
+    isProviderAllowed: async (provider: string) => provider === 'groq',
+    isModelAllowed: async () => true,
     active: async (provider: string) => provider === 'groq'
       ? { id: 'beta-key', provider: 'groq', model: 'beta-model', apiKey: 'beta-secret' }
       : { id: 'alpha-key', provider: 'gemini', model: 'alpha-model', apiKey: 'alpha-secret' }
   };
   const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
   const legacy: any = { provider: '', model: '', apiKey: '', timeoutMs: 20_000, providerSettings: {} };
-  const previousOptIn = process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-  process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = 'yes';
+  const previousOptIn = process.env.AI_PROVIDER_ALLOW_GROQ;
+  process.env.AI_PROVIDER_ALLOW_GROQ = 'yes';
   let route: any;
   try {
     route = await router.resolve('exam.grading', legacy);
   } finally {
-    if (previousOptIn === undefined) delete process.env.AI_CONTENT_ALLOW_PAID_PROVIDER;
-    else process.env.AI_CONTENT_ALLOW_PAID_PROVIDER = previousOptIn;
+    if (previousOptIn === undefined) delete process.env.AI_PROVIDER_ALLOW_GROQ;
+    else process.env.AI_PROVIDER_ALLOW_GROQ = previousOptIn;
   }
 
   assert.equal(routeRead, true);
