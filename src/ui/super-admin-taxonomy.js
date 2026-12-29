@@ -54,8 +54,7 @@
       }
       const confirm = D.button('غیرفعال کن', {
         variant: 'danger',
-        onclick: () =>
-          ctx().withBusy(confirm, async () => {
+        onclick: ctx().withBusy(confirm, async () => {
             errorHost.textContent = '';
             const note = reason.value.trim();
             if (note.length < 3) {
@@ -125,8 +124,7 @@
     });
 
     const submit = D.button(options.submitLabel || 'ذخیره', {
-      onclick: () =>
-        ctx().withBusy(submit, async () => {
+      onclick: ctx().withBusy(submit, async () => {
           errorHost.textContent = '';
           const payload = {};
           options.fields.forEach((field) => {
