@@ -393,6 +393,56 @@
       }).filter(Boolean)
     );
     host.appendChild(costControls);
+    const customKey = D.input({ placeholder: 'شناسه یکتا مثل together یا mistral', dir: 'ltr' });
+    const customName = D.input({ placeholder: 'نام نمایشی سرویس‌دهنده' });
+    const customEndpoint = D.input({ placeholder: 'https://api.example.com/v1/chat/completions', dir: 'ltr' });
+    const customModels = D.textarea({ rows: 4, placeholder: 'model-id-1\\nmodel-id-2', dir: 'ltr' });
+    const customCost = D.select([
+      { value: 'unknown', label: 'هزینه یا سهمیه نامشخص' },
+      { value: 'paid', label: 'هزینه‌دار' }
+    ], 'unknown');
+    const customSave = D.button('ثبت سرویس‌دهنده', { variant: 'primary', icon: 'plus' });
+    customSave.addEventListener('click', () =>
+      ctx().withBusy(customSave, async () => {
+        const result = await secureAction({
+          scope: 'ai.credentials',
+          title: 'ثبت سرویس‌دهندهٔ OpenAI-compatible',
+          message: 'فقط APIهای سازگار با Chat Completions پشتیبانی می‌شوند. نشانی HTTPS عمومی بررسی می‌شود؛ شبکه‌های داخلی، IPهای مستقیم و مسیرهای ناامن رد می‌شوند. کلید و تأیید هزینه جداگانه ثبت می‌شوند.',
+          path: '/admin/ai/providers',
+          method: 'post',
+          body: {
+            provider: customKey.value.trim().toLowerCase(),
+            displayName: customName.value.trim(),
+            endpointUrl: customEndpoint.value.trim(),
+            models: customModels.value.split(/\\r?\\n/).map((value) => value.trim()).filter(Boolean),
+            costStatus: customCost.value
+          },
+          confirmText: 'ثبت سرویس‌دهنده',
+          successMessage: 'سرویس‌دهنده ثبت شد؛ حالا تأیید هزینه و کلید آن را جداگانه تنظیم کنید.'
+        });
+        if (result) renderProviders(host);
+      })
+    );
+    host.appendChild(h('div', { class: 'card ai-provider-form-card ai-custom-provider-card' },
+      h('div', { class: 'card-head' },
+        h('div', { class: 'ai-section-icon', text: '＋' }),
+        h('div', null,
+          h('h3', { text: 'افزودن سرویس‌دهندهٔ جدید' }),
+          h('p', { class: 'small muted', text: 'برای APIهای سازگار با OpenAI؛ بدون افزودن متغیر محیطی یا انتشار کد برای هر سرویس‌دهنده.' })
+        )
+      ),
+      h('div', { class: 'grid-2' },
+        D.field('شناسهٔ داخلی', customKey),
+        D.field('نام نمایشی', customName),
+        D.field('نشانی کامل Chat Completions', customEndpoint),
+        D.field('طبقه‌بندی هزینه', customCost)
+      ),
+      D.field('شناسهٔ مدل‌ها (هر مدل در یک خط)', customModels),
+      h('div', { class: 'ai-form-footer' },
+        h('span', { class: 'small muted', text: 'مدل‌ها بعداً در مسیریابی هر وظیفه قابل انتخاب‌اند.' }),
+        customSave
+      )
+    ));
     host.appendChild(h('div', { class: 'card ai-provider-form-card' },
       h('div', { class: 'card-head' },
         h('div', { class: 'ai-section-icon', text: '+' }),
