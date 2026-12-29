@@ -226,7 +226,10 @@ jobs:
     name: Backend tests (PostgreSQL ${{ matrix.postgres }}, Node.js 24)
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false
+      # On PRs, stop the expensive PostgreSQL 16 full suite if the fast
+      # PostgreSQL 18 migration-compatibility proof fails. Main/nightly keeps
+      # both matrix results for diagnosis.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         postgres: ['16', '18']
     services:
