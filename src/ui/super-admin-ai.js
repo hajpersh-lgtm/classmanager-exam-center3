@@ -260,7 +260,7 @@
     host.appendChild(h('div', { class: 'grid-2' }, ...providerRows.map((item) =>
       h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('strong', { text: item.provider }), D.badge(item.configured ? 'کلید فعال دارد' : 'کلید فعال ندارد', item.configured ? 'green' : 'gray')),
-        h('p', { class: 'small muted', text: item.costLabel + (item.requiresOptIn && !item.optInEnabled ? '؛ نیازمند اجازهٔ سمت سرور' : '') })
+        h('p', { class: 'small muted', text: item.costLabel + (item.requiresOptIn && !item.optInEnabled ? '؛ نیازمند تأیید هزینه در پنل مدیر کل' : '') })
       )
     )));
     host.appendChild(h('div', { class: 'grid-2' }, ...cards));
