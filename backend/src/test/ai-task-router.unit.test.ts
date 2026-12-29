@@ -121,7 +121,7 @@ test('preflight route resolution defers circuit-breaker probe acquisition', asyn
   assert.equal(breakerCalls, 0, 'preflight must not acquire a half-open lease');
 });
 
-test('legacy task routing still requires server opt-in for paid or unknown-cost providers', async () => {
+test('legacy task routing requires explicit database cost consent for paid or unknown-cost providers', async () => {
   const openai: any = { id: 'openai', requiresApiKey: true };
   const registry = new AiProviderRegistry([openai]);
   const dataSource: any = { query: async () => [] };
