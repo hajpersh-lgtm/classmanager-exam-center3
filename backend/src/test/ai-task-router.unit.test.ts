@@ -104,7 +104,7 @@ test('preflight route resolution defers circuit-breaker probe acquisition', asyn
   const router = new AiTaskRouterService(
     { query: async () => [] } as any,
     registry,
-    { active: async () => null, isProviderAllowed: async () => true } as any,
+    { active: async () => null, isProviderAllowed: async () => true, isModelAllowed: async () => true } as any,
     { record: async () => undefined } as any,
     breaker as any
   );
@@ -205,6 +205,7 @@ test('an active but unusable credential never falls back to a legacy environment
   };
   const credentials: any = {
     isProviderAllowed: async () => true,
+    isModelAllowed: async () => true,
     active: async () => { throw new Error('active credential is not decryptable'); }
   };
   const router = new AiTaskRouterService(dataSource, registry, credentials, { record: async () => undefined } as any);
@@ -248,6 +249,7 @@ test('automatic routing uses only the providers explicitly allowlisted for that 
       { provider: 'groq', isActive: true, defaultModel: 'beta-model' }
     ] }),
     isProviderAllowed: async (provider: string) => provider === 'groq',
+    isModelAllowed: async () => true,
     active: async (provider: string) => provider === 'groq'
       ? { id: 'beta-key', provider: 'groq', model: 'beta-model', apiKey: 'beta-secret' }
       : { id: 'alpha-key', provider: 'gemini', model: 'alpha-model', apiKey: 'alpha-secret' }
