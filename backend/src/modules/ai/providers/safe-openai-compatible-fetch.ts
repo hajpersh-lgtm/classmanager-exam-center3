@@ -30,7 +30,7 @@ function blockedAddress(address: string): boolean {
   return value === '::' || value === '::1' ||
     value.startsWith('fc') || value.startsWith('fd') ||
     /^fe[89ab]/.test(value) || value.startsWith('ff') ||
-    value.startsWith('2001:db8:');
+    value.startsWith('2001:db8:') || value.startsWith('2002:') || value.startsWith('64:ff9b:');
 }
 
 async function resolvePublicEndpoint(value: string): Promise<{ url: URL; address: string; family: number }> {
