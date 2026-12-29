@@ -168,6 +168,7 @@ export class AiProviderCredentialsService {
   }
 
   async list() {
+    await this.refreshProviderRegistry();
     const rows = await this.dataSource.query(
       `SELECT id, display_name AS "displayName", provider_key AS provider,
               default_model AS "defaultModel", secret_hint AS "secretHint",
@@ -184,26 +185,91 @@ export class AiProviderCredentialsService {
       'SELECT provider_key, consented, consented_by, consented_at, reason FROM ai_provider_cost_consents'
     ));
     const consents = new Map(consentRows.map((row: any) => [String(row.provider_key), row]));
-    return {
-      providers: this.registry.ids().filter((id) => classifyProvider(id).known).sort().map((provider) => {
-        const policy = classifyProvider(provider);
-        const consent: any = consents.get(provider);
-        const costConsent = !policy.requiresOptIn || consent?.consented === true;
-        return {
-          provider,
-          kind: policy.kind,
-          costStatus: policy.costStatus,
-          costLabel: policy.costLabel,
-          requiresOptIn: policy.requiresOptIn,
-          optInEnabled: costConsent,
-          allowed: costConsent,
-          consentedAt: consent?.consented_at || null,
-          consentReason: consent?.reason || null,
-          configured: active.has(provider)
-        };
-      }),
-      credentials: rows
-    };
+    const builtIns = this.registry.ids().filter((id) => classifyProvider(id).known).sort().map((provider) => {
+      const policy = classifyProvider(provider);
+      const consent: any = consents.get(provider);
+      const costConsent = !policy.requiresOptIn || consent?.consented === true;
+      return {
+        provider,
+        displayName: provider,
+        custom: false,
+        kind: policy.kind,
+        costStatus: policy.costStatus,
+        costLabel: policy.costLabel,
+        requiresOptIn: policy.requiresOptIn,
+        optInEnabled: costConsent,
+        allowed: costConsent,
+        consentedAt: consent?.consented_at || null,
+        consentReason: consent?.reason || null,
+        configured: active.has(provider)
+      };
+    });
+    const customRows = rowsOf(await this.dataSource.query(
+      'SELECT provider_key, display_name, cost_status, enabled, models FROM ai_provider_catalog ORDER BY display_name ASC'
+    ));
+    const customProviders = customRows.map((item: any) => {
+      const consent: any = consents.get(String(item.provider_key));
+      const allowed = item.enabled === true && consent?.consented === true;
+      return {
+        provider: String(item.provider_key),
+        displayName: String(item.display_name),
+        custom: true,
+        kind: 'external',
+        costStatus: item.cost_status,
+        costLabel: item.cost_status === 'paid' ? 'هزینه‌دار' : 'هزینه نامشخص / مشروط',
+        requiresOptIn: true,
+        optInEnabled: consent?.consented === true,
+        allowed,
+        enabled: item.enabled === true,
+        models: Array.isArray(item.models) ? item.models : [],
+        consentedAt: consent?.consented_at || null,
+        consentReason: consent?.reason || null,
+        configured: active.has(String(item.provider_key))
+      };
+    });
+    return { providers: [...builtIns, ...customProviders], credentials: rows };
+  }
+
+  async createCustomProvider(actor: string, body: any, ip = '') {
+    const provider = clean(body?.provider, 60).toLowerCase();
+    const displayName = clean(body?.displayName, 120);
+    const rawEndpoint = clean(body?.endpointUrl, 500);
+    const costStatus = body?.costStatus === 'paid' ? 'paid' : 'unknown';
+    const rawModels = Array.isArray(body?.models)
+      ? body.models
+      : String(body?.models || '').split(/\\r?\\n/);
+    const models = [...new Set(rawModels.map((value: unknown) => clean(value, 120)).filter((value: string) => MODEL_PATTERN.test(value)))].slice(0, 100);
+    if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider) || classifyProvider(provider).known || this.registry.resolve(provider)) {
+      throw errors.validation('شناسهٔ ارائه‌دهنده نامعتبر است یا قبلاً ثبت شده است.');
+    }
+    if (!displayName || !models.length || rawModels.length > 100) {
+      throw errors.validation('نام نمایشی و دست‌کم یک شناسهٔ مدل معتبر لازم است؛ حداکثر ۱۰۰ مدل مجاز است.');
+    }
+    let endpoint: string;
+    try {
+      endpoint = await validateSafeProviderEndpoint(rawEndpoint);
+    } catch {
+      throw errors.validation('نشانی باید HTTPS عمومی، بدون پورت غیرمعمول و خارج از شبکه‌های داخلی باشد.');
+    }
+    await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO ai_provider_catalog
+           (provider_key, display_name, adapter_type, endpoint_url, cost_status, enabled, models, created_by)
+         VALUES ($1, $2, 'openai_compatible', $3, $4, true, $5::jsonb, $6)`,
+        [provider, displayName, endpoint, costStatus, JSON.stringify(models), actor]
+      );
+      await this.audit.record({
+        actorUserId: actor,
+        action: 'ai.provider_catalog.created',
+        entity: 'ai_provider_catalog',
+        entityId: provider,
+        metadata: { provider, displayName, adapterType: 'openai_compatible', endpointHost: new URL(endpoint).hostname, costStatus, models, reason: clean(body?.reason, 500) },
+        ip
+      }, tx);
+    });
+    this.registry.register(new OpenAiCompatibleProvider(provider, endpoint, safeOpenAiCompatibleFetch as OpenAiCompatibleFetch));
+    this.customProviderIds.add(provider);
+    return { provider, displayName, endpointHost: new URL(endpoint).hostname, costStatus, models, enabled: true };
   }
 
   async create(actor: string, body: any, ip = '') {
