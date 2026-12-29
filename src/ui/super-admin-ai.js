@@ -125,7 +125,13 @@
       const confirm = D.button(options.confirmText || 'ثبت', {
         variant: options.variant || 'primary'
       });
-      confirm.addEventListener('click', ctx().withBusy(confirm, async () => {
+      let confirmBusy = false;
+      confirm.addEventListener('click', async (event) => {
+        if (event) event.preventDefault();
+        if (confirmBusy) return;
+        confirmBusy = true;
+        D.setBusy(confirm, true);
+        try {
             errorHost.textContent = '';
             const note = reason.value.trim();
             if (note.length < 3) {
@@ -151,7 +157,11 @@
             } catch (error) {
               errorHost.appendChild(ctx().errorBox((error && error.message) || 'عملیات انجام نشد.'));
             }
-          }));
+        } finally {
+          confirmBusy = false;
+          D.setBusy(confirm, false);
+        }
+      });
       const m = D.modal({
         title: options.title || 'تأیید عملیات حساس',
         subtitle: 'این تغییر در سرور اعمال و در گزارش حسابرسی ثبت می‌شود.',
