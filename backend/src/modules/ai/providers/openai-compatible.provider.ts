@@ -70,8 +70,17 @@ function mapHttpError(status: number, payload: ProviderErrorPayload | null): AiP
   const type = String(payload?.error?.type || '').toLowerCase();
   const code = String(payload?.error?.code || '').toLowerCase();
 
-  if (status === 401 || status === 403 || /invalid.*(api.?key|credential)|incorrect.*api.?key/.test(message)) {
+  if (status === 401 || /invalid.*(api.?key|credential)|incorrect.*api.?key/.test(message)) {
     return new AiProviderError('AI_INVALID_CREDENTIALS');
+  }
+  if (status === 403) {
+    // Keep authentication failures distinct from provider policy/network access
+    // restrictions. Provider messages are inspected only for classification;
+    // raw upstream text is never returned to the admin UI or persisted.
+    if (/(region|country|location|geographic|geo.?restrict|not available in|unsupported.*(region|country)|ip address)/.test(message)) {
+      return new AiProviderError('AI_PROVIDER_REGION_RESTRICTED');
+    }
+    return new AiProviderError('AI_PROVIDER_ACCESS_DENIED');
   }
   if (status === 408 || status === 504) return new AiProviderError('AI_TIMEOUT');
   if (status === 429) {
