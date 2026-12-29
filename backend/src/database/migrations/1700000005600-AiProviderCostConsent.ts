@@ -1,6 +1,6 @@
 import { MigrationInterface, QueryRunner } from 'typeorm';
 
-/** Schema version 56 — persist explicit per-provider cost consent in the product. */
+/** Schema version 56 — persist provider cost consent and administrator-managed compatible providers. */
 export class AiProviderCostConsent1700000005600 implements MigrationInterface {
   name = 'AiProviderCostConsent1700000005600';
 
@@ -37,14 +37,7 @@ export class AiProviderCostConsent1700000005600 implements MigrationInterface {
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now(),
         CONSTRAINT ai_provider_catalog_key_chk
-          CHECK (provider_key ~ '^[a-z0-9][a-z0-9_-]{1,59}  }
-
-  public async down(q: QueryRunner): Promise<void> {
-    await q.query('DROP TABLE IF EXISTS ai_provider_catalog');
-    await q.query('DROP TABLE IF EXISTS ai_provider_cost_consents');
-  }
-}
-),
+          CHECK (provider_key ~ '^[a-z0-9][a-z0-9_-]{1,59}$'),
         CONSTRAINT ai_provider_catalog_adapter_chk
           CHECK (adapter_type = 'openai_compatible'),
         CONSTRAINT ai_provider_catalog_cost_chk
@@ -56,6 +49,7 @@ export class AiProviderCostConsent1700000005600 implements MigrationInterface {
   }
 
   public async down(q: QueryRunner): Promise<void> {
+    await q.query('DROP TABLE IF EXISTS ai_provider_catalog');
     await q.query('DROP TABLE IF EXISTS ai_provider_cost_consents');
   }
 }
