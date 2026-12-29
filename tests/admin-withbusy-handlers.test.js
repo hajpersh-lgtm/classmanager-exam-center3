@@ -11,7 +11,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 
 const guardedModules = [
-  ['src/ui/super-admin-ai.js', 1],
+  ['src/ui/super-admin-ai.js', 6],
   ['src/ui/super-admin-platform.js', 1],
   ['src/ui/super-admin-sessions.js', 1],
   ['src/ui/super-admin-taxonomy.js', 2]
@@ -27,6 +27,11 @@ test('sensitive admin confirmation buttons bind the withBusy handler', () => {
       source,
       /onclick:\s*\(\)\s*=>\s*ctx\(\)\.withBusy\(/,
       relativePath + ' must not discard the handler returned by withBusy'
+    );
+    assert.doesNotMatch(
+      source,
+      /addEventListener\('click',\s*\(\)\s*=>\s*ctx\(\)\.withBusy\(/,
+      relativePath + ' must bind the handler returned by withBusy directly'
     );
     const handlers = source.match(/addEventListener\('click',\s*ctx\(\)\.withBusy\(/g) || [];
     assert.equal(handlers.length, expectedCount, relativePath + ' must bind each sensitive confirm handler directly');
