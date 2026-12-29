@@ -218,7 +218,7 @@ jobs:
   backend:
     # Two isolated test-file processes shorten the full PostgreSQL matrix run;
     # retain a hard ceiling in case a database test or child process stalls.
-    timeout-minutes: 45
+    timeout-minutes: 20
     # PRs run the complete backend suite once on PG 16, then run the
     # database/migration compatibility proofs on PG 18. Pushes to main and the
     # nightly schedule run the complete suite on both supported majors.
