@@ -151,9 +151,19 @@
               const result = method === 'delete'
                 ? await client().del(options.path, requestOptions, requestBody)
                 : await client()[method](options.path, requestBody, requestOptions);
+              const succeeded = typeof options.successWhen === 'function'
+                ? options.successWhen(result)
+                : true;
               finish(result);
               m.close();
-              D.toast(options.successMessage || 'تغییر ثبت شد.', 'success');
+              if (succeeded) {
+                D.toast(options.successMessage || 'تغییر ثبت شد.', 'success');
+              } else {
+                const failureMessage = typeof options.failureMessage === 'function'
+                  ? options.failureMessage(result)
+                  : options.failureMessage;
+                D.toast(failureMessage || 'عملیات در ارائه‌دهنده ناموفق بود.', 'error');
+              }
             } catch (error) {
               errorHost.appendChild(ctx().errorBox((error && error.message) || 'عملیات انجام نشد.'));
             }
@@ -276,6 +286,24 @@
 
   // ----------------------------------------------------------- provider keys
 
+  const PROVIDER_TEST_ERROR_LABELS = Object.freeze({
+    AI_INVALID_CREDENTIALS: 'کلید API گروک نامعتبر است یا مجوز دسترسی ندارد.',
+    AI_PROVIDER_REJECTED: 'ارائه‌دهنده درخواست را رد کرد؛ شناسهٔ مدل یا پارامتر درخواست را بررسی کنید.',
+    AI_RATE_LIMITED: 'محدودیت نرخ درخواست ارائه‌دهنده؛ کمی بعد دوباره آزمایش کنید.',
+    AI_PROVIDER_QUOTA_EXHAUSTED: 'سهمیه یا اعتبار حساب ارائه‌دهنده کافی نیست.',
+    AI_TIMEOUT: 'پاسخ ارائه‌دهنده در مهلت مقرر دریافت نشد.',
+    AI_UNAVAILABLE: 'سرویس ارائه‌دهنده در دسترس نبود.',
+    AI_INVALID_RESPONSE: 'پاسخ ارائه‌دهنده خالی یا نامعتبر بود.',
+    AI_CONTENT_BLOCKED: 'پاسخ آزمایشی به‌دلیل سیاست محتوایی مسدود شد.'
+  });
+
+  function credentialTestErrorLabel(errorCode) {
+    const code = String(errorCode || '').trim().toUpperCase();
+    if (!code) return 'آزمایش اتصال ناموفق بود؛ کد خطا ثبت نشده است.';
+    const label = PROVIDER_TEST_ERROR_LABELS[code];
+    return label ? label + ' (' + code + ')' : 'آزمایش اتصال ناموفق بود؛ کد خطا: ' + code;
+  }
+
   async function renderProviders(host) {
     host.classList.add('ai-provider-workspace');
     host.textContent = '';
@@ -338,7 +366,9 @@
         ? D.badge('فعال و آمادهٔ استفاده', 'green')
         : row.lastTestStatus === 'success'
           ? D.badge('آزمایش موفق · آمادهٔ فعال‌سازی', 'blue')
-          : D.badge('نیازمند آزمایش', 'gray');
+          : row.lastTestStatus === 'failed'
+            ? D.badge('آزمایش ناموفق', 'red')
+            : D.badge('نیازمند آزمایش', 'gray');
       return h('article', { class: 'ai-credential-card' },
         h('div', { class: 'ai-credential-main' },
           h('div', { class: 'ai-credential-avatar', 'aria-hidden': 'true', text: String(row.provider || 'AI').slice(0, 2).toUpperCase() }),
@@ -348,7 +378,10 @@
               D.badge(row.provider, 'violet')
             ),
             h('div', { class: 'small muted', dir: 'ltr', text: row.defaultModel || 'مدل پیش‌فرض ثبت نشده' }),
-            h('div', { class: 'small muted', dir: 'ltr', text: row.secretHint || '••••••••' })
+            h('div', { class: 'small muted', dir: 'ltr', text: row.secretHint || '••••••••' }),
+            row.lastTestStatus === 'failed' && row.lastTestError
+              ? h('div', { class: 'small muted', text: credentialTestErrorLabel(row.lastTestError) })
+              : null
           )
         ),
         h('div', { class: 'ai-credential-side' },
@@ -499,7 +532,11 @@
       path: labels[2],
       method: labels[3],
       confirmText: labels[0],
-      successMessage: labels[5]
+      successMessage: labels[5],
+      successWhen: action === 'test' ? (result) => result?.success === true : undefined,
+      failureMessage: action === 'test'
+        ? (result) => credentialTestErrorLabel(result?.errorCode)
+        : undefined
     }).then((result) => {
       if (result) renderProviders(host);
     });
