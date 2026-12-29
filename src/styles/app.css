@@ -3390,3 +3390,7 @@ input.runner-answer { min-height: 48px; }
 .ai-cost-consent-head{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%}
 .ai-cost-consent-card .btn{margin-top:auto}
 @media(max-width:600px){.ai-cost-consent-grid{grid-template-columns:1fr}.ai-cost-consent-card{padding:14px}}
+
+
+.ai-custom-provider-card{border-color:#dcd4f6;background:linear-gradient(135deg,#fff 0%,#faf7ff 60%,#fff5fb 100%)}
+.ai-cost-consent-card [dir="ltr"]{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
