@@ -287,7 +287,7 @@
   // ----------------------------------------------------------- provider keys
 
   const PROVIDER_TEST_ERROR_LABELS = Object.freeze({
-    AI_INVALID_CREDENTIALS: 'کلید API گروک نامعتبر است یا مجوز دسترسی ندارد.',
+    AI_INVALID_CREDENTIALS: 'کلید API ارائه‌دهنده نامعتبر است یا مجوز دسترسی ندارد.',
     AI_PROVIDER_REJECTED: 'ارائه‌دهنده درخواست را رد کرد؛ شناسهٔ مدل یا پارامتر درخواست را بررسی کنید.',
     AI_RATE_LIMITED: 'محدودیت نرخ درخواست ارائه‌دهنده؛ کمی بعد دوباره آزمایش کنید.',
     AI_PROVIDER_QUOTA_EXHAUSTED: 'سهمیه یا اعتبار حساب ارائه‌دهنده کافی نیست.',
