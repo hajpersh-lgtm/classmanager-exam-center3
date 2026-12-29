@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { errors } from '../../common/errors';
 import { AuditService } from '../audit/audit.service';
-import { classifyProvider } from '../content-studio/content-studio-provider-policy';
+import { classifyProvider, ProviderClassification, PROVIDER_COST_LABELS } from '../content-studio/content-studio-provider-policy';
 import {
   decryptCredentialSecret,
   encryptCredentialSecret,
@@ -98,6 +98,47 @@ export class AiProviderCredentialsService {
       models: Array.isArray(custom.models) ? custom.models : []
     };
     return { provider, adapter, policy };
+  }
+
+  /**
+   * Effective policy for routed features. Built-in and custom providers use
+   * the same database-backed consent decision; unknown custom IDs remain
+   * denied unless an enabled catalog row exists.
+   */
+  async providerPolicy(providerValue: string): Promise<ProviderClassification> {
+    const provider = clean(providerValue, 60).toLowerCase();
+    const builtIn = classifyProvider(provider);
+    if (builtIn.known) {
+      const allowed = await this.isProviderAllowed(provider);
+      return {
+        ...builtIn,
+        optInEnabled: builtIn.requiresOptIn ? allowed : true,
+        paidAllowed: allowed,
+        allowed
+      };
+    }
+
+    const rows = rowsOf(await this.dataSource.query(
+      'SELECT cost_status, enabled FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+      [provider]
+    ));
+    const row = rows[0];
+    if (!row) return builtIn;
+
+    const costStatus = row.cost_status === 'paid' ? 'paid' : 'unknown';
+    const allowed = row.enabled === true && await this.isProviderAllowed(provider);
+    return {
+      provider,
+      known: true,
+      kind: 'external',
+      isPaid: costStatus === 'paid',
+      costStatus,
+      costLabel: PROVIDER_COST_LABELS[costStatus],
+      requiresOptIn: true,
+      optInEnabled: allowed,
+      paidAllowed: allowed,
+      allowed
+    };
   }
 
   async isProviderAllowed(providerValue: string): Promise<boolean> {
