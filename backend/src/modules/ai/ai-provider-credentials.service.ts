@@ -256,7 +256,7 @@ export class AiProviderCredentialsService {
     const costStatus = body?.costStatus === 'paid' ? 'paid' : 'unknown';
     const rawModels = Array.isArray(body?.models)
       ? body.models
-      : String(body?.models || '').split(/\\r?\\n/);
+      : String(body?.models || '').split(/\r?\n/);
     const models = [...new Set(rawModels.map((value: unknown) => clean(value, 120)).filter((value: string) => MODEL_PATTERN.test(value)))].slice(0, 100);
     if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider) || classifyProvider(provider).known) {
       throw errors.validation('شناسهٔ ارائه‌دهنده نامعتبر است یا قبلاً ثبت شده است.');
