@@ -491,7 +491,7 @@ const USAGE = `usage: approved-migration-runner.mjs --approval <manifestDigest> 
   --report-dir <dir>       default: $CMEC_MIGRATION_REPORT_DIR or
                            ${DEFAULT_STAGING_ROOT}/migrations
   --max-backup-age-hours N default: 24
-  --dry-run                verify, plan and take the lock; change nothing
+  --dry-run                verify and plan under a lock; no schema or ledger writes
   --json                   print the report JSON instead of the summary
 
 Refuses a database other than ${TARGET_DATABASE}, a backup that does not verify, a
@@ -711,6 +711,12 @@ export async function runApprovedMigration(options) {
     delete process.env.CMEC_REPO_ROOT;
     const { buildDataSource } = await import(pathToFileURL(path.join(dir, 'backend/dist/database/data-source.js')).href);
 
+    // A dry-run ends before the audit ledger is created or written. It has
+    // already verified the signed tree, target, backup, lock and migration plan;
+    // the session-level advisory lock is released by the finally block below.
+    // The signed report is written locally, but the database remains unchanged.
+    if (argv['dry-run']) return finish('dry_run', null, 0);
+
     /* 10. record the run before touching the schema -------------------- */
     await ensureLedger(client);
     const inserted = await client.query(
@@ -736,10 +742,6 @@ export async function runApprovedMigration(options) {
     runId = inserted.rows[0].id;
     payload.runId = runId;
 
-    if (argv['dry-run']) {
-      await client.query('UPDATE release_migration_runs SET status = $2, finished_at = now() WHERE id = $1', [runId, 'dry_run']);
-      return finish('dry_run', null, 0);
-    }
     if (plan.pending.length === 0) {
       await client.query('UPDATE release_migration_runs SET status = $2, finished_at = now() WHERE id = $1', [runId, 'up_to_date']);
       return finish('up_to_date', null, 0);
