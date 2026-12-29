@@ -137,12 +137,12 @@ export class AiTaskRouterService {
     const targets: AiTaskRouteTarget[] = rawTargets.map((item: any) => {
       const provider = clean(item?.provider, 60).toLowerCase();
       const model = clean(item?.model, 120);
-      if (!PROVIDER_PATTERN.test(provider) || !this.registry.resolve(provider)) {
-        throw errors.validation('یکی از ارائه‌دهندگان انتخاب‌شده پشتیبانی نمی‌شود.');
+      if (!PROVIDER_PATTERN.test(provider)) {
+        throw errors.validation('یکی از شناسه‌های ارائه‌دهنده معتبر نیست.');
       }
       if (model && !MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ یکی از مدل‌ها معتبر نیست.');
-      if (!(await this.credentials.isProviderAllowed(provider))) {
-        throw errors.forbidden('هزینه یا سهمیهٔ این ارائه‌دهنده هنوز در پنل مدیر کل تأیید نشده است.');
+      if (!(await this.credentials.isProviderAllowed(provider)) || !this.registry.resolve(provider)) {
+        throw errors.forbidden('ارائه‌دهنده پشتیبانی نمی‌شود، غیرفعال است یا تأیید هزینه ندارد.');
       }
       const key = provider + ':' + model;
       if (seen.has(key)) throw errors.validation('یک مقصد تکراری در فهرست مدل‌ها وجود دارد.');
@@ -206,9 +206,11 @@ export class AiTaskRouterService {
     // current server-configured provider. A new task never silently sends data
     // to every key that happens to be stored in the credential vault.
     if (!rows.length) {
-      const legacy = this.registry.resolve(legacyConfig.provider);
-      const legacyAllowed = legacy ? await this.credentials.isProviderAllowed(legacyConfig.provider) : false;
-      const candidates = legacy && legacyAllowed && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
+      const legacyAllowed = legacyConfig.provider
+        ? await this.credentials.isProviderAllowed(legacyConfig.provider)
+        : false;
+      const legacy = legacyAllowed ? this.registry.resolve(legacyConfig.provider) : null;
+      const candidates = legacy && legacyConfig.model && (!legacy.requiresApiKey || !!legacyConfig.apiKey)
         ? [{ provider: legacy, config: { ...legacyConfig } }]
         : [];
       return {
@@ -265,8 +267,9 @@ export class AiTaskRouterService {
       const targetKey = providerId + ':' + (target.model || '');
       if (seen.has(targetKey)) continue;
       seen.add(targetKey);
+      if (!(await this.credentials.isProviderAllowed(providerId))) continue;
       const adapter = this.registry.resolve(providerId);
-      if (!adapter || !(await this.credentials.isProviderAllowed(providerId))) continue;
+      if (!adapter) continue;
 
       const stored = await this.credentials.active(providerId);
       const usesLegacy = legacyConfig.provider === providerId;
