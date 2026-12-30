@@ -1,7 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AiProviderCredentialsService } from '../modules/ai/ai-provider-credentials.service';
+import { AiProviderCredentialsService, isValidAiModelIdentifier } from '../modules/ai/ai-provider-credentials.service';
 import { createDefaultProviderRegistry } from '../modules/ai/providers/registry';
+
+
+test('namespaced Cloudflare Workers AI model IDs pass strict model validation', () => {
+  assert.equal(isValidAiModelIdentifier('@cf/zai-org/glm-4.7-flash'), true);
+  assert.equal(isValidAiModelIdentifier('@cf/google/gemma-4-26b-a4b-it'), true);
+  assert.equal(isValidAiModelIdentifier('gpt-4o-mini'), true);
+  assert.equal(isValidAiModelIdentifier('@'), false);
+  assert.equal(isValidAiModelIdentifier('@@cf/zai-org/glm-4.7-flash'), false);
+  assert.equal(isValidAiModelIdentifier('@cf/zai-org/glm 4.7 flash'), false);
+});
 
 test('provider cost consent is database-backed, audited, and revocable', async () => {
   let consented = false;
