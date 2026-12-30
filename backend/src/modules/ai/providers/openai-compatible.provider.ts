@@ -158,7 +158,7 @@ function buildRequestBody(request: AiProviderRequest): Record<string, unknown> {
   // leaving message.content empty. Cloudflare documents these controls for
   // reasoning-capable Workers AI models; keep the quick probe and chat output
   // focused on user-visible text.
-  if (model === CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL) {
+  if (request.model === CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL) {
     body.reasoning_effort = null;
     body.chat_template_kwargs = { enable_thinking: false };
   }
