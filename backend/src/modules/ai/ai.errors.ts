@@ -20,7 +20,13 @@ export const aiErrors = {
   rateLimited: () =>
     new ApiError('AI_RATE_LIMITED', 'سرویس هوش مصنوعی موقتاً درخواست‌ها را محدود کرده است.', HttpStatus.TOO_MANY_REQUESTS),
   providerQuotaExhausted: () =>
-    new ApiError('AI_PROVIDER_QUOTA_EXHAUSTED', 'سهمیه سرویس هوش مصنوعی تمام شده است.', HttpStatus.TOO_MANY_REQUESTS),
+    new ApiError('AI_PROVIDER_QUOTA_EXHAUSTED', 'سهمیهٔ روزانهٔ رایگان Cloudflare تمام شده است؛ درخواست دیگری ارسال نشد. سهمیهٔ حساب یا پلن را بررسی کنید.', HttpStatus.TOO_MANY_REQUESTS),
+  providerCapacityExceeded: () =>
+    new ApiError('AI_PROVIDER_CAPACITY_EXCEEDED', 'ظرفیت فعلی Cloudflare موقتاً پر است؛ چند لحظه بعد دوباره تلاش کنید.', HttpStatus.SERVICE_UNAVAILABLE),
+  providerModelNotFound: () =>
+    new ApiError('AI_PROVIDER_MODEL_NOT_FOUND', 'مدل در Cloudflare پیدا نشد یا از دسترس خارج شده است.', HttpStatus.BAD_GATEWAY),
+  providerPaidModel: () =>
+    new ApiError('AI_PROVIDER_PAID_MODEL', 'این مدل به پلن پولی Cloudflare نیاز دارد؛ مدل رایگان دیگری انتخاب کنید.', HttpStatus.PAYMENT_REQUIRED),
   teacherQuotaExhausted: (details?: unknown) =>
     new ApiError(
       'AI_TEACHER_QUOTA_EXHAUSTED',
@@ -48,6 +54,9 @@ export const REFUNDABLE_AI_ERROR_CODES = [
   'AI_TIMEOUT',
   'AI_RATE_LIMITED',
   'AI_PROVIDER_QUOTA_EXHAUSTED',
+  'AI_PROVIDER_CAPACITY_EXCEEDED',
+  'AI_PROVIDER_MODEL_NOT_FOUND',
+  'AI_PROVIDER_PAID_MODEL',
   'AI_PROVIDER_REJECTED',
   'AI_INVALID_RESPONSE'
 ] as const;
@@ -67,6 +76,12 @@ export function aiErrorForProviderCode(code: AiProviderErrorCode | string): ApiE
       return aiErrors.rateLimited();
     case 'AI_PROVIDER_QUOTA_EXHAUSTED':
       return aiErrors.providerQuotaExhausted();
+    case 'AI_PROVIDER_CAPACITY_EXCEEDED':
+      return aiErrors.providerCapacityExceeded();
+    case 'AI_PROVIDER_MODEL_NOT_FOUND':
+      return aiErrors.providerModelNotFound();
+    case 'AI_PROVIDER_PAID_MODEL':
+      return aiErrors.providerPaidModel();
     case 'AI_PROVIDER_REJECTED':
     case 'AI_PROVIDER_ACCESS_DENIED':
     case 'AI_PROVIDER_REGION_RESTRICTED':

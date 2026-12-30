@@ -156,6 +156,19 @@ export class AiAdminController {
     return this.spendBudget.setBudget(principal.userId, taskKey, dto, ipOf(req));
   }
 
+  @Post('providers/cloudflare/setup')
+  async setupCloudflareWorkersAi(
+    @CurrentPrincipal() principal: Principal,
+    @Headers('x-admin-reauth') reauthToken: string,
+    @Body() dto: any,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    await this.admin.requirePermission(principal.userId, PERMISSIONS.SETTINGS_MANAGE);
+    await this.reauth.verify(principal.userId, REAUTH_SCOPES.AI_CREDENTIALS, reauthToken);
+    return this.providerCredentials.setupCloudflareWorkersAi(principal.userId, dto, ipOf(req));
+  }
+
   @Post('providers')
   async createProvider(
     @CurrentPrincipal() principal: Principal,

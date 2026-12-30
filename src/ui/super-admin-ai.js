@@ -113,7 +113,8 @@
    */
   function secureAction(options) {
     return new Promise((resolve) => {
-      const reason = D.textarea({ placeholder: 'دلیل این تغییر (در گزارش حسابرسی ثبت می‌شود)' });
+      const requireReason = options.requireReason !== false && options.scope !== 'ai.credentials';
+      const reason = requireReason ? D.textarea({ placeholder: 'دلیل این تغییر (در گزارش حسابرسی ثبت می‌شود)' }) : null;
       const password = D.input({ type: 'password', autocomplete: 'current-password' });
       const errorHost = h('div');
       let settled = false;
@@ -133,8 +134,8 @@
         D.setBusy(confirm, true);
         try {
             errorHost.textContent = '';
-            const note = reason.value.trim();
-            if (note.length < 3) {
+            const note = reason ? reason.value.trim() : '';
+            if (reason && note.length < 3) {
               errorHost.appendChild(ctx().errorBox('دلیل این عملیات را بنویسید (حداقل ۳ نویسه).'));
               return;
             }
@@ -145,7 +146,7 @@
             try {
               const grant = await client().post('/admin/reauth', { password: password.value, scope: options.scope || REAUTH_SCOPE });
               const payload = typeof options.body === 'function' ? options.body() : options.body || {};
-              const requestBody = { ...payload, reason: note };
+              const requestBody = reason ? { ...payload, reason: note } : payload;
               const requestOptions = { headers: { 'x-admin-reauth': grant && grant.token } };
               const method = options.method || 'post';
               const result = method === 'delete'
@@ -181,7 +182,7 @@
       D.append(m.body, [
         options.message ? h('div', { class: 'notice notice-warn' }, h('span', { text: options.message })) : null,
         options.controls || null,
-        D.field('دلیل (الزامی)', reason),
+        reason ? D.field('دلیل (الزامی)', reason) : null,
         D.field('گذرواژهٔ فعلی مدیر کل', password),
         errorHost
       ]);
@@ -231,6 +232,7 @@
               : { provider: line.slice(0, separator).trim().toLowerCase(), model: line.slice(separator + 1).trim() };
           });
           const result = await secureAction({
+            requireReason: false,
             scope: 'ai.routing',
             title: 'تغییر مسیریابی «' + task.label + '»',
             message: 'این فهرست برای همین وظیفه، فهرست مجاز ارائه‌دهندگان/مدل‌هاست. در حالت خودکار، مسیریاب فقط از همین فهرست و بر پایهٔ سلامت و سرعت انتخاب می‌کند؛ در حالت دستی، ترتیب فهرست دقیقاً رعایت می‌شود. اگر فهرست خودکار خالی باشد، فقط ارائه‌دهندهٔ قدیمیِ تنظیم‌شده روی سرور قابل استفاده است.',
@@ -292,7 +294,10 @@
     AI_PROVIDER_REGION_RESTRICTED: 'ارائه‌دهنده دسترسی از موقعیت جغرافیایی یا IP سرور را محدود کرده است؛ این خطا از کلید API نیست.',
     AI_PROVIDER_REJECTED: 'ارائه‌دهنده درخواست را رد کرد؛ شناسهٔ مدل یا پارامتر درخواست را بررسی کنید.',
     AI_RATE_LIMITED: 'محدودیت نرخ درخواست ارائه‌دهنده؛ کمی بعد دوباره آزمایش کنید.',
-    AI_PROVIDER_QUOTA_EXHAUSTED: 'سهمیه یا اعتبار حساب ارائه‌دهنده کافی نیست.',
+    AI_PROVIDER_QUOTA_EXHAUSTED: 'سهمیهٔ رایگان روزانهٔ Cloudflare تمام شده است؛ درخواست متوقف شد.',
+    AI_PROVIDER_CAPACITY_EXCEEDED: 'ظرفیت Cloudflare موقتاً پر است؛ چند لحظه بعد دوباره تلاش کنید.',
+    AI_PROVIDER_MODEL_NOT_FOUND: 'مدل Cloudflare پیدا نشد؛ مدل پیش‌فرض یا دسترسی حساب را بررسی کنید.',
+    AI_PROVIDER_PAID_MODEL: 'این مدل در Cloudflare به پلن پولی نیاز دارد؛ مدل رایگان انتخاب کنید.',
     AI_TIMEOUT: 'پاسخ ارائه‌دهنده در مهلت مقرر دریافت نشد.',
     AI_UNAVAILABLE: 'سرویس ارائه‌دهنده در دسترس نبود.',
     AI_INVALID_RESPONSE: 'پاسخ ارائه‌دهنده خالی یا نامعتبر بود.',
@@ -323,7 +328,8 @@
       value: item.provider,
       label: (item.displayName || item.provider) + (item.custom ? ' · سفارشی' : '') + (item.requiresOptIn && !item.optInEnabled ? ' · نیازمند تأیید مدیر' : '')
     }));
-    const provider = D.select(providerOptions, providerOptions[0] && providerOptions[0].value);
+    const standardProviderOptions = providerOptions.filter((item) => item.value !== 'cloudflare_workers_ai');
+    const provider = D.select(standardProviderOptions, standardProviderOptions[0] && standardProviderOptions[0].value);
     const displayName = D.input({ placeholder: 'مثلاً Groq اصلی' });
     const model = D.input({ placeholder: 'شناسه دقیق مدل، مثل qwen/qwen3-27b', dir: 'ltr' });
     const selectedProvider = () => (data.providers || []).find((item) => item.provider === provider.value);
@@ -410,6 +416,67 @@
       ),
       D.badge(fa(rows.length) + ' کلید ثبت‌شده', rows.length ? 'violet' : 'gray')
     ));
+    const cloudflare = (data.providers || []).find((item) => item.provider === 'cloudflare_workers_ai');
+    const cloudflareAccountId = cloudflare && cloudflare.accountId ? cloudflare.accountId : '';
+    const cloudflareAccountInput = D.input({
+      placeholder: 'شناسهٔ حساب Cloudflare (فقط بار اول)',
+      value: cloudflareAccountId,
+      dir: 'ltr'
+    });
+    const cloudflareTokenInput = D.input({
+      type: 'password',
+      autocomplete: 'off',
+      placeholder: 'توکن API با دسترسی Workers AI'
+    });
+    const cloudflareSetup = D.button('تست و راه‌اندازی Cloudflare', { variant: 'primary', icon: 'cloud' });
+    cloudflareSetup.addEventListener('click', ctx().withBusy(cloudflareSetup, async () => {
+      if (!cloudflareTokenInput.value.trim()) {
+        D.toast('توکن Cloudflare را وارد کنید.', 'error');
+        return;
+      }
+      if (!cloudflareAccountId && !/^[a-f0-9]{32}$/i.test(cloudflareAccountInput.value.trim())) {
+        D.toast('شناسهٔ حساب Cloudflare باید ۳۲ نویسهٔ هگزادسیمال باشد.', 'error');
+        return;
+      }
+      const result = await secureAction({
+        requireReason: false,
+        scope: 'ai.credentials',
+        title: 'اتصال Cloudflare Workers AI',
+        message: 'Xdars ابتدا با مدل GLM-4.7-Flash یک درخواست واقعی می‌فرستد. فقط در صورت موفقیت، توکن رمزنگاری و اتصال فعال می‌شود. سهمیهٔ رایگان محدود به ۱۰٬۰۰۰ Neurons در روز است؛ در حساب Paid ممکن است مصرف اضافه هزینه داشته باشد. با این راه‌اندازی، شرایط سهمیه و صورتحساب برای این ارائه‌دهنده تأیید می‌شود.',
+        path: '/admin/ai/providers/cloudflare/setup',
+        method: 'post',
+        body: () => ({
+          accountId: cloudflareAccountId || cloudflareAccountInput.value.trim(),
+          apiKey: cloudflareTokenInput.value
+        }),
+        confirmText: 'تست و فعال‌سازی',
+        successWhen: (value) => value && value.success === true,
+        successMessage: 'Cloudflare با درخواست واقعی آزمایش و فعال شد.',
+        failureMessage: (value) => value && value.errorMessage ? value.errorMessage : credentialTestErrorLabel(value && value.errorCode)
+      });
+      if (result && result.success === true) renderProviders(host);
+      else if (result && result.success === false) cloudflareTokenInput.value = '';
+    }));
+    host.appendChild(h('div', { class: 'card ai-provider-form-card ai-cloudflare-quick-setup' },
+      h('div', { class: 'card-head' },
+        h('div', { class: 'ai-section-icon', text: '☁' }),
+        h('div', null,
+          h('h3', { text: 'راه‌اندازی سریع Cloudflare Workers AI' }),
+          h('p', { class: 'small muted', text: 'مدل، نشانی API و تنظیمات اتصال خودکار تکمیل می‌شوند؛ نیازی به ساخت ارائه‌دهندهٔ سفارشی نیست.' })
+        ),
+        cloudflare && cloudflare.configured ? D.badge('اتصال فعال', 'green') : D.badge('راه‌اندازی آماده', 'violet')
+      ),
+      cloudflareAccountId
+        ? h('p', { class: 'small muted', dir: 'ltr', text: 'Account ID ذخیره‌شده: ' + cloudflareAccountId })
+        : D.field('شناسهٔ حساب Cloudflare (فقط بار اول)', cloudflareAccountInput),
+      D.field('توکن API با دسترسی Workers AI', cloudflareTokenInput),
+      h('p', { class: 'small muted', dir: 'ltr', text: 'Model: @cf/zai-org/glm-4.7-flash' }),
+      h('div', { class: 'ai-form-footer' },
+        h('span', { class: 'small muted', text: 'تست واقعی، ذخیرهٔ رمزنگاری‌شده و فعال‌سازی در یک مرحله.' }),
+        cloudflareSetup
+      )
+    ));
+
     const costControls = h('section', { class: 'ai-cost-consent-grid' },
       ...providerOptions.map((option) => {
         const item = (data.providers || []).find((entry) => entry.provider === option.value);

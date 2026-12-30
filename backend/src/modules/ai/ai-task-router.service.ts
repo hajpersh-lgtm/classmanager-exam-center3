@@ -5,7 +5,7 @@ import { AuditService } from '../audit/audit.service';
 import { AiConfig } from './ai.config';
 import { AiProvider } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
-import { AiProviderCredentialsService } from './ai-provider-credentials.service';
+import { AiProviderCredentialsService, isValidAiModelIdentifier } from './ai-provider-credentials.service';
 import { AiProviderCircuitBreakerService } from './ai-provider-circuit-breaker.service';
 import { getAiTaskDefinition, listAiTaskDefinitions } from './ai-task.registry';
 
@@ -42,7 +42,6 @@ export interface AiTaskRouteResolution {
   circuitBreakerDeferred?: boolean;
 }
 
-const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const PROVIDER_PATTERN = /^[a-z0-9][a-z0-9_-]{1,59}$/;
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {
@@ -89,7 +88,9 @@ export function normalizeAiTaskRoutePolicy(taskKey: string, value: unknown): AiT
 }
 
 export function isRetryableAiProviderFailure(code: string): boolean {
-  return ['AI_TIMEOUT', 'AI_UNAVAILABLE', 'AI_RATE_LIMITED', 'AI_PROVIDER_QUOTA_EXHAUSTED', 'AI_INVALID_RESPONSE'].includes(code);
+  // Exhausted provider quota is a hard stop: do not fallback and risk
+  // unexpected billing. Capacity pressure is transient and can be retried.
+  return ['AI_TIMEOUT', 'AI_UNAVAILABLE', 'AI_RATE_LIMITED', 'AI_PROVIDER_CAPACITY_EXCEEDED', 'AI_INVALID_RESPONSE'].includes(code);
 }
 
 @Injectable()
@@ -141,7 +142,7 @@ export class AiTaskRouterService {
       if (!PROVIDER_PATTERN.test(provider)) {
         throw errors.validation('یکی از شناسه‌های ارائه‌دهنده معتبر نیست.');
       }
-      if (model && !MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ یکی از مدل‌ها معتبر نیست.');
+      if (model && !isValidAiModelIdentifier(model)) throw errors.validation('شناسهٔ یکی از مدل‌ها معتبر نیست.');
       if (!(await this.credentials.isProviderAllowed(provider)) || !this.registry.resolve(provider)) {
         throw errors.forbidden('ارائه‌دهنده پشتیبانی نمی‌شود، غیرفعال است یا تأیید هزینه ندارد.');
       }
@@ -153,8 +154,7 @@ export class AiTaskRouterService {
       seen.add(key);
       targets.push({ provider, ...(model ? { model } : {}) });
     }
-    const reason = clean(body?.reason, 500);
-    if (reason.length < 3) throw errors.validation('دلیل تغییر مسیریابی الزامی است.');
+    const reason = clean(body?.reason, 500) || 'تغییر تنظیمات مسیریابی از مرکز هوش مصنوعی';
     const policy: AiTaskRoutePolicy = {
       mode,
       targets,

@@ -11,6 +11,15 @@ import {
  * contract. Provider URLs are selected from this trusted allow-list; neither
  * the request body nor the database can supply an arbitrary URL.
  */
+export const CLOUDFLARE_WORKERS_AI_PROVIDER_ID = 'cloudflare_workers_ai';
+export const CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL = '@cf/zai-org/glm-4.7-flash';
+
+export function cloudflareWorkersAiEndpoint(accountId: string): string {
+  const normalized = String(accountId || '').trim().toLowerCase();
+  if (!/^[a-f0-9]{32}$/.test(normalized)) throw new Error('Invalid Cloudflare account ID');
+  return 'https://api.cloudflare.com/client/v4/accounts/' + normalized + '/ai/v1/chat/completions';
+}
+
 export const OPENAI_COMPATIBLE_ENDPOINTS: Readonly<Record<string, string>> = Object.freeze({
   groq: 'https://api.groq.com/openai/v1/chat/completions',
   openai: 'https://api.openai.com/v1/chat/completions',
@@ -35,11 +44,8 @@ export type OpenAiCompatibleFetch = (
 ) => Promise<OpenAiCompatibleFetchResponse>;
 
 interface ProviderErrorPayload {
-  error?: {
-    message?: string;
-    type?: string;
-    code?: string | number;
-  };
+  error?: { message?: string; type?: string; code?: string | number };
+  errors?: Array<{ message?: string; code?: string | number }>;
 }
 
 function finiteNumber(value: unknown): number | undefined {
@@ -66,9 +72,20 @@ function parseJsonText(value: string): unknown {
 }
 
 function mapHttpError(status: number, payload: ProviderErrorPayload | null): AiProviderError {
-  const message = String(payload?.error?.message || '').toLowerCase();
+  const upstreamErrors = Array.isArray(payload?.errors) ? payload.errors : [];
+  const upstreamCodes = [payload?.error?.code, ...upstreamErrors.map((item) => item?.code)]
+    .filter((value) => value !== undefined && value !== null).map((value) => String(value).trim());
+  const message = [payload?.error?.message, ...upstreamErrors.map((item) => item?.message)]
+    .filter((value) => typeof value === 'string' && value.trim()).join(' ').toLowerCase();
   const type = String(payload?.error?.type || '').toLowerCase();
-  const code = String(payload?.error?.code || '').toLowerCase();
+  const code = upstreamCodes.join(' ').toLowerCase();
+
+  // Workers AI returns numeric codes inside an `errors` array.
+  if (upstreamCodes.includes('3036') || /daily free allocation|daily quota.*exhausted/.test(message)) return new AiProviderError('AI_PROVIDER_QUOTA_EXHAUSTED');
+  if (upstreamCodes.includes('3040')) return new AiProviderError('AI_PROVIDER_CAPACITY_EXCEEDED');
+  if (upstreamCodes.includes('5035')) return new AiProviderError('AI_PROVIDER_PAID_MODEL');
+  if (['5007', '3042', '5028'].some((value) => upstreamCodes.includes(value))) return new AiProviderError('AI_PROVIDER_MODEL_NOT_FOUND');
+  if (['5018', '3041', '5016', '3023'].some((value) => upstreamCodes.includes(value))) return new AiProviderError('AI_PROVIDER_ACCESS_DENIED');
 
   if (status === 401 || /invalid.*(api.?key|credential)|incorrect.*api.?key/.test(message)) {
     return new AiProviderError('AI_INVALID_CREDENTIALS');
