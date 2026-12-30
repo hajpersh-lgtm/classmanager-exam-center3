@@ -48,6 +48,8 @@ export interface AiProvider {
 
 export type AiProviderErrorCode =
   | 'AI_INVALID_CREDENTIALS'
+  | 'AI_PROVIDER_ACCESS_DENIED'
+  | 'AI_PROVIDER_REGION_RESTRICTED'
   | 'AI_UNAVAILABLE'
   | 'AI_TIMEOUT'
   | 'AI_RATE_LIMITED'

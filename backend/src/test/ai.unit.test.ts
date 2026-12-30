@@ -220,6 +220,41 @@ test('task routing does not fall back after invalid credentials', async () => {
   assert.equal(refunds.length, 1);
 });
 
+test('task routing does not fall back after provider access denial or geographic restriction', async () => {
+  for (const providerCode of ['AI_PROVIDER_ACCESS_DENIED', 'AI_PROVIDER_REGION_RESTRICTED']) {
+    const alpha = new StubProvider('alpha', async () => {
+      throw new AiProviderError(providerCode as any);
+    });
+    const beta = new StubProvider('beta', async () => ({ text: 'must not run' }));
+    const route = {
+      taskKey: 'teacher.assistant',
+      mode: 'manual',
+      requiresJson: false,
+      allowFallback: true,
+      maxAttempts: 2,
+      candidates: [
+        { provider: alpha, config: { provider: 'alpha', model: 'model-a', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } },
+        { provider: beta, config: { provider: 'beta', model: 'model-b', apiKey: SECRET, timeoutMs: 2000, providerSettings: {}, dailyRequestLimit: 10 } }
+      ]
+    };
+    const { gateway, refunds } = harness([alpha, beta], { taskRouter: { resolve: async () => route } });
+
+    await withEnv({ AI_PROVIDER: 'alpha', AI_MODEL: 'model-a', AI_API_KEY: SECRET }, async () => {
+      await assert.rejects(
+        () => gateway.generateTask(teacher, 'teacher.assistant', {
+          feature: 'test.provider-access',
+          prompt: 'anonymized',
+          dataMinimized: true
+        }),
+        (error: any) => error.code === 'AI_PROVIDER_REJECTED'
+      );
+    });
+    assert.equal(alpha.calls, 1, providerCode);
+    assert.equal(beta.calls, 0, `${providerCode}: access failures must not trigger fallback`);
+    assert.equal(refunds.length, 1, `${providerCode}: reserve must be refunded`);
+  }
+});
+
 test('task routing does not fall back after a provider rejects its request configuration', async () => {
   const alpha = new StubProvider('alpha', async () => {
     throw new AiProviderError('AI_PROVIDER_REJECTED');
@@ -358,6 +393,8 @@ test('provider failures are normalized and never leak upstream detail', async ()
     ['AI_TIMEOUT', 'AI_TIMEOUT'],
     ['AI_RATE_LIMITED', 'AI_RATE_LIMITED'],
     ['AI_PROVIDER_QUOTA_EXHAUSTED', 'AI_PROVIDER_QUOTA_EXHAUSTED'],
+    ['AI_PROVIDER_ACCESS_DENIED', 'AI_PROVIDER_REJECTED'],
+    ['AI_PROVIDER_REGION_RESTRICTED', 'AI_PROVIDER_REJECTED'],
     ['AI_INVALID_RESPONSE', 'AI_INVALID_RESPONSE']
   ];
 
@@ -509,6 +546,7 @@ test('every provider failure is recorded and refunds the reserved slot once', as
     'AI_TIMEOUT',
     'AI_RATE_LIMITED',
     'AI_PROVIDER_QUOTA_EXHAUSTED',
+    'AI_PROVIDER_REJECTED',
     'AI_INVALID_RESPONSE'
   ];
 

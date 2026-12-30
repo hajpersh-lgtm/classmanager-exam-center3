@@ -68,6 +68,8 @@ export function aiErrorForProviderCode(code: AiProviderErrorCode | string): ApiE
     case 'AI_PROVIDER_QUOTA_EXHAUSTED':
       return aiErrors.providerQuotaExhausted();
     case 'AI_PROVIDER_REJECTED':
+    case 'AI_PROVIDER_ACCESS_DENIED':
+    case 'AI_PROVIDER_REGION_RESTRICTED':
       return aiErrors.providerRejected();
     case 'AI_CONTENT_BLOCKED':
       return aiErrors.contentBlocked();

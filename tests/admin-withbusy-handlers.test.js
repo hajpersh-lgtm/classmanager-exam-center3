@@ -62,6 +62,8 @@ test('AI provider credential tests distinguish HTTP success from provider succes
   assert.ok(source.includes("row.lastTestStatus === 'failed'"));
   assert.ok(source.includes("credentialTestErrorLabel(row.lastTestError)"));
   assert.ok(source.includes('AI_INVALID_CREDENTIALS'));
+  assert.ok(source.includes('AI_PROVIDER_ACCESS_DENIED'));
+  assert.ok(source.includes('AI_PROVIDER_REGION_RESTRICTED'));
   assert.ok(source.includes('AI_PROVIDER_REJECTED'));
   assert.ok(source.includes('AI_RATE_LIMITED'));
 });

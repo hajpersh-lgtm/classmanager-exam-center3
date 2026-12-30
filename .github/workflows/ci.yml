@@ -20,6 +20,13 @@ on:
   schedule:
     - cron: '17 2 * * *'
 
+# A new commit supersedes CI for the previous commit on the same PR. Without
+# this, every push leaves an expensive full PostgreSQL matrix running beside
+# the latest revision and can exhaust the repository's hosted-runner capacity.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   frontend:
     name: Frontend tests

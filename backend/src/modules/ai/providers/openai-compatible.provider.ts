@@ -70,8 +70,25 @@ function mapHttpError(status: number, payload: ProviderErrorPayload | null): AiP
   const type = String(payload?.error?.type || '').toLowerCase();
   const code = String(payload?.error?.code || '').toLowerCase();
 
-  if (status === 401 || status === 403 || /invalid.*(api.?key|credential)|incorrect.*api.?key/.test(message)) {
+  if (status === 401 || /invalid.*(api.?key|credential)|incorrect.*api.?key/.test(message)) {
     return new AiProviderError('AI_INVALID_CREDENTIALS');
+  }
+  if (status === 403) {
+    // Provider error codes/types can carry the restriction reason even when
+    // the human-readable message is generic. Inspect all three only for
+    // classification; never return or persist upstream text.
+    const providerHint = [type, code, message].join(' ');
+    // Provider type/code values commonly use snake_case; normalize separators so
+    // values such as `country_restricted` are matched as explicit geo evidence.
+    const normalizedProviderHint = providerHint.replace(/[_-]+/g, ' ');
+    const geographicTarget = /\b(?:country|countries|region|regions|territory|territories)\b/.test(normalizedProviderHint);
+    const geographicRestriction = /\b(?:restrict(?:ed|ion)?|block(?:ed)?|den(?:y|ied|ial)|not allowed|not permitted|unsupported|unavailable|not available|prohibited)\b/.test(normalizedProviderHint);
+    const explicitGeographicPolicy = /\b(?:geograph(?:ic|ical|y)|geolocation|geo\s?restrict(?:ed|ion)?|location\s?based)\b/.test(normalizedProviderHint);
+    const requesterLocationRestriction = /\b(?:from|in)\s+(?:your|this|the)\s+location\b/.test(normalizedProviderHint);
+    if (geographicRestriction && (geographicTarget || explicitGeographicPolicy || requesterLocationRestriction)) {
+      return new AiProviderError('AI_PROVIDER_REGION_RESTRICTED');
+    }
+    return new AiProviderError('AI_PROVIDER_ACCESS_DENIED');
   }
   if (status === 408 || status === 504) return new AiProviderError('AI_TIMEOUT');
   if (status === 429) {
