@@ -74,10 +74,11 @@ function mapHttpError(status: number, payload: ProviderErrorPayload | null): AiP
     return new AiProviderError('AI_INVALID_CREDENTIALS');
   }
   if (status === 403) {
-    // Keep authentication failures distinct from provider policy/network access
-    // restrictions. Provider messages are inspected only for classification;
-    // raw upstream text is never returned to the admin UI or persisted.
-    if (/(region|country|location|geographic|geo.?restrict|not available in|unsupported.*(region|country)|ip address)/.test(message)) {
+    // Provider error codes/types can carry the restriction reason even when
+    // the human-readable message is generic. Inspect all three only for
+    // classification; never return or persist upstream text.
+    const providerHint = [type, code, message].join(' ');
+    if (/(region|country|location|geographic|geo.?restrict|not available in|unsupported.*(region|country)|ip address)/.test(providerHint)) {
       return new AiProviderError('AI_PROVIDER_REGION_RESTRICTED');
     }
     return new AiProviderError('AI_PROVIDER_ACCESS_DENIED');
