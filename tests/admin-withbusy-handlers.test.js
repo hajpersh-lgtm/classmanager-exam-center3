@@ -11,7 +11,7 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 
 const guardedModules = [
-  ['src/ui/super-admin-ai.js', 5],
+  ['src/ui/super-admin-ai.js', 6],
   ['src/ui/super-admin-platform.js', 1],
   ['src/ui/super-admin-sessions.js', 1],
   ['src/ui/super-admin-taxonomy.js', 2]
@@ -66,4 +66,11 @@ test('AI provider credential tests distinguish HTTP success from provider succes
   assert.ok(source.includes('AI_PROVIDER_REGION_RESTRICTED'));
   assert.ok(source.includes('AI_PROVIDER_REJECTED'));
   assert.ok(source.includes('AI_RATE_LIMITED'));
+  assert.ok(source.includes('AI_PROVIDER_CAPACITY_EXCEEDED'));
+  assert.ok(source.includes('AI_PROVIDER_MODEL_NOT_FOUND'));
+  assert.ok(source.includes('AI_PROVIDER_PAID_MODEL'));
+  assert.ok(source.includes("cloudflareSetup.addEventListener('click', ctx().withBusy("));
+  assert.ok(source.includes("'/admin/ai/providers/cloudflare/setup'"));
+  assert.ok(source.includes("options.scope !== 'ai.credentials'"));
+  assert.ok(source.includes('تست و فعال‌سازی'));
 });
