@@ -10,7 +10,7 @@ import {
 } from '../content-studio/content-studio-credential-crypto';
 import { AiProviderError } from './providers/ai-provider';
 import { AiProviderRegistry } from './providers/registry';
-import { OpenAiCompatibleProvider, OpenAiCompatibleFetch } from './providers/openai-compatible.provider';
+import { CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL, CLOUDFLARE_WORKERS_AI_PROVIDER_ID, cloudflareWorkersAiEndpoint, OpenAiCompatibleProvider, OpenAiCompatibleFetch } from './providers/openai-compatible.provider';
 import { safeOpenAiCompatibleFetch, validateSafeProviderEndpoint } from './providers/safe-openai-compatible-fetch';
 
 export const AI_GATEWAY_CREDENTIAL_SCOPE = 'ai_gateway';
@@ -27,6 +27,29 @@ function rowsOf(result: any): any[] {
 
 function clean(value: unknown, max: number): string {
   return String(value == null ? '' : value).trim().slice(0, max);
+}
+
+function cloudflareAccountIdFromEndpoint(value: unknown): string {
+  const match = String(value || '').match(/^https:\/\/api\.cloudflare\.com\/client\/v4\/accounts\/([a-f0-9]{32})\/ai\/v1\/chat\/completions\/?$/i);
+  return match ? match[1].toLowerCase() : '';
+}
+
+function providerTestErrorMessage(code: string): string {
+  const messages: Record<string, string> = {
+    AI_INVALID_CREDENTIALS: 'توکن Cloudflare معتبر نیست؛ توکن Workers AI و مجوز اجرای مدل را بررسی کنید.',
+    AI_PROVIDER_ACCESS_DENIED: 'توکن شناسایی شد اما به حساب یا مدل دسترسی ندارد؛ شناسهٔ حساب و مجوز Workers AI را بررسی کنید.',
+    AI_PROVIDER_REGION_RESTRICTED: 'دسترسی از IP یا موقعیت سرور محدود شده است؛ این خطا از توکن یا شناسهٔ مدل نیست.',
+    AI_PROVIDER_MODEL_NOT_FOUND: 'مدل پیش‌فرض در Cloudflare پیدا نشد یا شناسهٔ مدل معتبر نیست.',
+    AI_PROVIDER_PAID_MODEL: 'این مدل به پلن پولی Cloudflare نیاز دارد؛ مدل رایگان دیگری انتخاب کنید.',
+    AI_PROVIDER_QUOTA_EXHAUSTED: 'سهمیهٔ رایگان روزانهٔ Cloudflare تمام شده است؛ اتصال ذخیره نشد.',
+    AI_PROVIDER_CAPACITY_EXCEEDED: 'ظرفیت موقت Cloudflare کافی نیست؛ چند لحظه بعد دوباره تلاش کنید.',
+    AI_PROVIDER_REJECTED: 'Cloudflare درخواست را رد کرد؛ مدل یا محدودیت‌های حساب را بررسی کنید.',
+    AI_RATE_LIMITED: 'Cloudflare موقتاً تعداد درخواست‌ها را محدود کرده است؛ کمی بعد دوباره تلاش کنید.',
+    AI_TIMEOUT: 'Cloudflare در مهلت مقرر پاسخ نداد؛ اتصال شبکهٔ سرور را بررسی کنید.',
+    AI_UNAVAILABLE: 'Cloudflare از سرور Xdars در دسترس نبود؛ وضعیت شبکه یا سرویس را بررسی کنید.',
+    AI_INVALID_RESPONSE: 'پاسخ Cloudflare خالی یا نامعتبر بود؛ اتصال ذخیره نشد.'
+  };
+  return messages[code] || 'آزمایش Cloudflare ناموفق بود؛ اتصال ذخیره نشد. کد خطا: ' + code;
 }
 
 export interface ActiveAiCredential {
@@ -198,9 +221,8 @@ export class AiProviderCredentialsService {
     ));
     const custom = customRows[0];
     const consented = consentedValue === true;
-    const reason = clean(reasonValue, 500);
+    const reason = clean(reasonValue, 500) || (consented ? 'تأیید شرایط مصرف از مرکز هوش مصنوعی' : 'لغو تأیید مصرف از مرکز هوش مصنوعی');
     if ((!policy.known && !custom) || !this.registry.resolve(provider) || custom?.enabled === false) throw errors.validation('ارائه‌دهنده پشتیبانی نمی‌شود یا غیرفعال است.');
-    if (reason.length < 3) throw errors.validation('دلیل تأیید یا لغو تأیید هزینه الزامی است.');
     if (!policy.requiresOptIn && !custom && !consented) throw errors.conflict('ارائه‌دهندهٔ داخلی رایگان نیازی به این تأیید ندارد.');
     await this.dataSource.transaction(async (tx) => {
       await tx.query(
@@ -272,8 +294,10 @@ export class AiProviderCredentialsService {
       const allowed = item.enabled === true && consent?.consented === true && !!this.registry.resolve(String(item.provider_key));
       return {
         provider: String(item.provider_key),
-        displayName: String(item.display_name),
-        custom: true,
+        displayName: String(item.provider_key) === CLOUDFLARE_WORKERS_AI_PROVIDER_ID ? 'Cloudflare Workers AI' : String(item.display_name),
+        custom: String(item.provider_key) !== CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+        preset: String(item.provider_key) === CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+        accountId: String(item.provider_key) === CLOUDFLARE_WORKERS_AI_PROVIDER_ID ? cloudflareAccountIdFromEndpoint(item.endpoint_url) || null : null,
         kind: 'external',
         costStatus: item.cost_status,
         costLabel: item.cost_status === 'paid' ? 'هزینه‌دار' : 'هزینه نامشخص / مشروط',
@@ -291,11 +315,183 @@ export class AiProviderCredentialsService {
     return { providers: [...builtIns, ...customProviders], credentials: rows };
   }
 
+
+  /**
+   * One-step Cloudflare setup. Test the actual default model before persisting
+   * anything; a failed credential never replaces a working connection.
+   */
+  async setupCloudflareWorkersAi(actor: string, body: any, ip = '') {
+    const apiKey = String(body?.apiKey || '').trim();
+    const suppliedAccountId = clean(body?.accountId, 64).toLowerCase();
+    if (!apiKey || apiKey.length > MAX_SECRET_LENGTH) throw errors.validation('توکن Cloudflare معتبر نیست.');
+
+    let accountId = suppliedAccountId;
+    if (!accountId) {
+      const existing = rowsOf(await this.dataSource.query(
+        'SELECT endpoint_url FROM ai_provider_catalog WHERE provider_key = $1 LIMIT 1',
+        [CLOUDFLARE_WORKERS_AI_PROVIDER_ID]
+      ));
+      accountId = cloudflareAccountIdFromEndpoint(existing[0]?.endpoint_url);
+    }
+    if (!/^[a-f0-9]{32}$/.test(accountId)) {
+      throw errors.validation('شناسهٔ حساب Cloudflare را وارد کنید؛ این شناسه فقط بار اول لازم است.');
+    }
+
+    let endpoint: string;
+    try {
+      endpoint = await validateSafeProviderEndpoint(cloudflareWorkersAiEndpoint(accountId));
+    } catch {
+      throw errors.validation('نشانی رسمی Cloudflare قابل اعتبارسنجی نیست؛ اتصال DNS و HTTPS سرور را بررسی کنید.');
+    }
+
+    const adapter = new OpenAiCompatibleProvider(
+      CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+      endpoint,
+      safeOpenAiCompatibleFetch as OpenAiCompatibleFetch
+    );
+    const controller = new AbortController();
+    const timeoutMs = 20_000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const started = Date.now();
+    let errorCode: string | null = null;
+    try {
+      const probe = await adapter.generate({
+        model: CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL,
+        apiKey,
+        system: 'You are a connectivity check for the Xdars AI gateway.',
+        prompt: 'Reply with exactly OK.',
+        json: false,
+        maxTokens: 8,
+        timeoutMs,
+        settings: {},
+        signal: controller.signal
+      });
+      if (!probe.text.trim()) errorCode = 'AI_INVALID_RESPONSE';
+    } catch (error) {
+      errorCode = error instanceof AiProviderError ? error.code : controller.signal.aborted ? 'AI_TIMEOUT' : 'AI_UNAVAILABLE';
+    } finally {
+      clearTimeout(timer);
+    }
+
+    if (errorCode) {
+      await this.audit.record({
+        actorUserId: actor,
+        action: 'ai.cloudflare_workers_ai.setup_failed',
+        entity: 'ai_provider_catalog',
+        entityId: CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+        metadata: {
+          provider: CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+          model: CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL,
+          success: false,
+          errorCode,
+          latencyMs: Date.now() - started
+        },
+        ip
+      });
+      return {
+        success: false,
+        provider: CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+        errorCode,
+        errorMessage: providerTestErrorMessage(errorCode)
+      };
+    }
+
+    let encrypted: { ciphertext: string; keyVersion: string };
+    try {
+      encrypted = encryptCredentialSecret(apiKey);
+    } catch {
+      throw errors.conflict('کلید رمزنگاری اعتبارنامه‌های هوش مصنوعی روی سرور آماده نیست؛ چیزی ذخیره نشد.');
+    }
+    const hint = secretHint(apiKey);
+    const result = await this.dataSource.transaction(async (tx) => {
+      await tx.query(
+        `INSERT INTO ai_provider_catalog
+           (provider_key, display_name, adapter_type, endpoint_url, cost_status, enabled, models, created_by)
+         VALUES ($1, 'Cloudflare Workers AI', 'openai_compatible', $2, 'unknown', true, $3::jsonb, $4)
+         ON CONFLICT (provider_key) DO UPDATE SET
+           display_name = EXCLUDED.display_name,
+           adapter_type = EXCLUDED.adapter_type,
+           endpoint_url = EXCLUDED.endpoint_url,
+           cost_status = 'unknown', enabled = true, models = EXCLUDED.models, updated_at = now()`,
+        [CLOUDFLARE_WORKERS_AI_PROVIDER_ID, endpoint, JSON.stringify([CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL]), actor]
+      );
+      await tx.query(
+        `UPDATE ai_content_provider_credentials
+            SET is_active = false, updated_at = now()
+          WHERE scope = $1 AND provider_key = $2 AND is_active = true AND deleted_at IS NULL`,
+        [AI_GATEWAY_CREDENTIAL_SCOPE, CLOUDFLARE_WORKERS_AI_PROVIDER_ID]
+      );
+      const rows = rowsOf(await tx.query(
+        `INSERT INTO ai_content_provider_credentials
+           (scope, display_name, provider_key, default_model, encrypted_secret,
+            secret_key_version, secret_hint, status, is_active, last_tested_at,
+            last_test_status, last_test_error, activated_at, created_by)
+         VALUES ($1, 'Cloudflare Workers AI', $2, $3, $4, $5, $6, 'verified', true,
+                 now(), 'success', NULL, now(), $7)
+         RETURNING id`,
+        [AI_GATEWAY_CREDENTIAL_SCOPE, CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+          CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL, encrypted.ciphertext, encrypted.keyVersion, hint, actor]
+      ));
+      const credentialId = String(rows?.[0]?.id || '');
+      if (!credentialId) throw errors.conflict('آزمایش موفق بود اما ذخیرهٔ کلید انجام نشد؛ دوباره تلاش کنید.');
+
+      await tx.query(
+        `INSERT INTO ai_provider_cost_consents
+           (provider_key, consented, consented_by, consented_at, reason, updated_at)
+         VALUES ($1, true, $2, now(), $3, now())
+         ON CONFLICT (provider_key) DO UPDATE SET
+           consented = true, consented_by = EXCLUDED.consented_by,
+           consented_at = now(), reason = EXCLUDED.reason, updated_at = now()`,
+        [CLOUDFLARE_WORKERS_AI_PROVIDER_ID, actor,
+          'تأیید شرایط سهمیه و صورتحساب هنگام راه‌اندازی یکپارچه Cloudflare Workers AI']
+      );
+      await this.audit.record({
+        actorUserId: actor,
+        action: 'ai.cloudflare_workers_ai.setup_completed',
+        entity: 'ai_provider_credential',
+        entityId: credentialId,
+        metadata: {
+          provider: CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+          model: CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL,
+          accountId,
+          secretHint: hint,
+          success: true,
+          latencyMs: Date.now() - started,
+          costStatus: 'unknown',
+          consented: true
+        },
+        ip
+      }, tx);
+      return { credentialId };
+    });
+
+    this.registry.register(new OpenAiCompatibleProvider(
+      CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+      endpoint,
+      safeOpenAiCompatibleFetch as OpenAiCompatibleFetch
+    ));
+    this.customProviderEndpoints.set(CLOUDFLARE_WORKERS_AI_PROVIDER_ID, endpoint);
+    return {
+      success: true,
+      provider: CLOUDFLARE_WORKERS_AI_PROVIDER_ID,
+      displayName: 'Cloudflare Workers AI',
+      accountId,
+      model: CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL,
+      credentialId: result.credentialId,
+      secretHint: hint,
+      isActive: true,
+      latencyMs: Date.now() - started
+    };
+  }
+
   async createCustomProvider(actor: string, body: any, ip = '') {
     const provider = clean(body?.provider, 60).toLowerCase();
     const displayName = clean(body?.displayName, 120);
     const rawEndpoint = clean(body?.endpointUrl, 500);
-    const reason = clean(body?.reason, 500);
+    const reason = clean(body?.reason, 500) || 'ثبت سرویس‌دهنده از مرکز هوش مصنوعی';
+    if (provider === CLOUDFLARE_WORKERS_AI_PROVIDER_ID) {
+      throw errors.validation('برای Cloudflare از راه‌اندازی سریع استفاده کنید؛ مدل و نشانی API خودکار تنظیم می‌شوند.');
+    }
     const costStatus = body?.costStatus === 'paid' ? 'paid' : 'unknown';
     const rawModels = Array.isArray(body?.models)
       ? body.models
@@ -307,7 +503,6 @@ export class AiProviderCredentialsService {
     if (!displayName || !models.length || rawModels.length > 100) {
       throw errors.validation('نام نمایشی و دست‌کم یک شناسهٔ مدل معتبر لازم است؛ حداکثر ۱۰۰ مدل مجاز است.');
     }
-    if (reason.length < 3) throw errors.validation('دلیل ثبت سرویس‌دهنده الزامی است.');
     let endpoint: string;
     try {
       endpoint = await validateSafeProviderEndpoint(rawEndpoint);
@@ -369,8 +564,7 @@ export class AiProviderCredentialsService {
     const displayName = clean(body?.displayName || body?.name, 120);
     const model = clean(body?.defaultModel || body?.model, 120);
     const apiKey = String(body?.apiKey || '').trim();
-    const reason = clean(body?.reason, 500);
-    if (reason.length < 3) throw errors.validation('دلیل ثبت کلید الزامی است.');
+    const reason = clean(body?.reason, 500) || 'ثبت کلید از مرکز هوش مصنوعی';
     if (!displayName) throw errors.validation('نام نمایشی کلید الزامی است.');
     if (!isValidAiModelIdentifier(model)) throw errors.validation('شناسهٔ مدل معتبر نیست.');
     if (Array.isArray((policy as any).models) && !(policy as any).models.includes(model)) {
@@ -409,8 +603,7 @@ export class AiProviderCredentialsService {
   }
 
   async test(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
-    const reason = clean(reasonValue, 500);
-    if (reason.length < 3) throw errors.validation('دلیل آزمایش کلید الزامی است.');
+    const reason = clean(reasonValue, 500) || 'آزمایش اتصال از مرکز هوش مصنوعی';
     const rows = rowsOf(await this.dataSource.query(
       `SELECT * FROM ai_content_provider_credentials
         WHERE id = $1 AND scope = $2 AND deleted_at IS NULL LIMIT 1`,
@@ -477,8 +670,7 @@ export class AiProviderCredentialsService {
   }
 
   async activate(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
-    const reason = clean(reasonValue, 500);
-    if (reason.length < 3) throw errors.validation('دلیل فعال‌سازی کلید الزامی است.');
+    const reason = clean(reasonValue, 500) || 'فعال‌سازی کلید پس از آزمایش موفق از مرکز هوش مصنوعی';
     return this.dataSource.transaction(async (tx) => {
       await tx.query('SELECT pg_advisory_xact_lock($1)', [0x41494757]);
       const rows = rowsOf(await tx.query(
@@ -522,8 +714,7 @@ export class AiProviderCredentialsService {
   }
 
   async remove(actor: string, credentialId: string, ip = '', reasonValue: unknown = '') {
-    const reason = clean(reasonValue, 500);
-    if (reason.length < 3) throw errors.validation('دلیل حذف کلید الزامی است.');
+    const reason = clean(reasonValue, 500) || 'حذف کلید از مرکز هوش مصنوعی';
     return this.dataSource.transaction(async (tx) => {
       const rows = rowsOf(await tx.query(
         `SELECT provider_key, is_active FROM ai_content_provider_credentials

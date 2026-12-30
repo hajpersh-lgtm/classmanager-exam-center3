@@ -7,7 +7,10 @@ import {
   OpenAiCompatibleFetch,
   OpenAiCompatibleFetchResponse,
   OpenAiProvider,
-  OpenRouterProvider
+  OpenRouterProvider,
+  OpenAiCompatibleProvider,
+  CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL,
+  cloudflareWorkersAiEndpoint
 } from '../modules/ai/providers/openai-compatible.provider';
 
 const SECRET = 'groq-secret-never-return-this-7f2a';
@@ -200,4 +203,57 @@ test('request timeout aborts the provider call', async () => {
     (error: any) => error instanceof AiProviderError && error.code === 'AI_TIMEOUT'
   );
   assert.equal(aborted, true);
+});
+
+
+test('Cloudflare Workers AI uses the official account endpoint and namespaced default model', async () => {
+  const accountId = '0123456789abcdef0123456789abcdef';
+  const endpoint = cloudflareWorkersAiEndpoint(accountId);
+  const captured = capture(reply(200, {
+    choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 }
+  }));
+  const provider = new OpenAiCompatibleProvider('cloudflare_workers_ai', endpoint, captured.fetchImpl);
+  const result = await provider.generate(request({
+    model: CLOUDFLARE_WORKERS_AI_DEFAULT_MODEL,
+    json: false
+  }));
+
+  assert.equal(endpoint, 'https://api.cloudflare.com/client/v4/accounts/' + accountId + '/ai/v1/chat/completions');
+  assert.equal(captured.calls[0].url, endpoint);
+  assert.equal(captured.calls[0].init.headers.authorization, 'Bearer ' + SECRET);
+  assert.equal(JSON.parse(captured.calls[0].init.body).model, '@cf/zai-org/glm-4.7-flash');
+  assert.equal(result.text, 'OK');
+  assert.equal(result.usage?.totalTokens, 4);
+  assert.throws(() => cloudflareWorkersAiEndpoint('not-an-account-id'));
+});
+
+test('Cloudflare Workers AI numeric error codes map to actionable non-leaking provider failures', async () => {
+  const cases: Array<[number, number, string]> = [
+    [429, 3036, 'AI_PROVIDER_QUOTA_EXHAUSTED'],
+    [429, 3040, 'AI_PROVIDER_CAPACITY_EXCEEDED'],
+    [403, 5035, 'AI_PROVIDER_PAID_MODEL'],
+    [404, 5007, 'AI_PROVIDER_MODEL_NOT_FOUND'],
+    [404, 3042, 'AI_PROVIDER_MODEL_NOT_FOUND'],
+    [403, 5018, 'AI_PROVIDER_ACCESS_DENIED']
+  ];
+
+  for (const [status, upstreamCode, expectedCode] of cases) {
+    const provider = new OpenAiCompatibleProvider(
+      'cloudflare_workers_ai',
+      'https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions',
+      async () => reply(status, {
+        success: false,
+        errors: [{ code: upstreamCode, message: 'upstream detail with possible secret ' + SECRET }]
+      })
+    );
+    await assert.rejects(
+      () => provider.generate(request({ json: false })),
+      (error: any) => {
+        assert.equal(error.code, expectedCode, 'Cloudflare code ' + upstreamCode);
+        assert.equal(String(error.message).includes(SECRET), false);
+        return true;
+      }
+    );
+  }
 });

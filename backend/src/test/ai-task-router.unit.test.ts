@@ -271,11 +271,37 @@ test('automatic routing uses only the providers explicitly allowlisted for that 
   assert.deepEqual(route?.candidates.map((item) => item.config.model), ['beta-approved']);
 });
 
-test('fallback is restricted to retryable provider failures', () => {
-  for (const code of ['AI_TIMEOUT', 'AI_UNAVAILABLE', 'AI_RATE_LIMITED', 'AI_PROVIDER_QUOTA_EXHAUSTED', 'AI_INVALID_RESPONSE']) {
+test('fallback retries transient capacity failures but never retries an exhausted provider quota', () => {
+  for (const code of ['AI_TIMEOUT', 'AI_UNAVAILABLE', 'AI_RATE_LIMITED', 'AI_PROVIDER_CAPACITY_EXCEEDED', 'AI_INVALID_RESPONSE']) {
     assert.equal(isRetryableAiProviderFailure(code), true, code);
   }
-  for (const code of ['AI_INVALID_CREDENTIALS', 'AI_PROVIDER_ACCESS_DENIED', 'AI_PROVIDER_REGION_RESTRICTED', 'AI_PROVIDER_REJECTED', 'AI_CONTENT_BLOCKED', 'FORBIDDEN', 'AI_TEACHER_QUOTA_EXHAUSTED', 'VALIDATION_FAILED']) {
+  for (const code of ['AI_PROVIDER_QUOTA_EXHAUSTED', 'AI_PROVIDER_MODEL_NOT_FOUND', 'AI_PROVIDER_PAID_MODEL', 'AI_INVALID_CREDENTIALS', 'AI_PROVIDER_ACCESS_DENIED', 'AI_PROVIDER_REGION_RESTRICTED', 'AI_PROVIDER_REJECTED', 'AI_CONTENT_BLOCKED', 'FORBIDDEN', 'AI_TEACHER_QUOTA_EXHAUSTED', 'VALIDATION_FAILED']) {
     assert.equal(isRetryableAiProviderFailure(code), false, code);
   }
+});
+
+
+test('task routing accepts Cloudflare namespaced model IDs after provider consent', async () => {
+  const cloudflare: any = { id: 'cloudflare_workers_ai', requiresApiKey: true };
+  const registry = new AiProviderRegistry([cloudflare]);
+  let savedPolicy: any = null;
+  const dataSource: any = {
+    transaction: async (work: any) => work({
+      query: async (_sql: string, params: any[]) => { savedPolicy = JSON.parse(params[1]); return []; }
+    })
+  };
+  const credentials: any = {
+    isProviderAllowed: async (provider: string) => provider === 'cloudflare_workers_ai',
+    isModelAllowed: async (provider: string, model: string) =>
+      provider === 'cloudflare_workers_ai' && model === '@cf/zai-org/glm-4.7-flash'
+  };
+  const router = new AiTaskRouterService(
+    dataSource, registry, credentials, { record: async () => undefined } as any
+  );
+  const result = await router.save('admin-id', 'teacher.assistant', {
+    mode: 'manual',
+    targets: [{ provider: 'cloudflare_workers_ai', model: '@cf/zai-org/glm-4.7-flash' }]
+  });
+  assert.equal(result.policy.targets[0].model, '@cf/zai-org/glm-4.7-flash');
+  assert.equal(savedPolicy.targets[0].model, '@cf/zai-org/glm-4.7-flash');
 });
