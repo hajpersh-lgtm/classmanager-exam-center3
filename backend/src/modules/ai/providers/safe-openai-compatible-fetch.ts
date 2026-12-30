@@ -99,6 +99,11 @@ export async function safeOpenAiCompatibleFetch(
       headers: init.headers,
       signal: init.signal,
       servername: resolved.url.hostname,
+      // The endpoint has already been DNS-validated and pinned to one public IP.
+      // Disable Node's address-family auto-selection: it forces custom lookup
+      // callbacks into the multi-address ("all: true") signature, while this
+      // transport intentionally returns one pinned address.
+      autoSelectFamily: false,
       lookup: ((_hostname: string, _options: any, callback: any) => {
         callback(null, resolved.address, resolved.family);
       }) as any
