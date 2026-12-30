@@ -345,14 +345,29 @@ test('Production KaTeX loads JS, stylesheet and fonts in real Chromium under the
   } finally {
     if (client) client.close();
     if (browser && browser.exitCode === null) {
+      const waitForBrowserExit = async (timeoutMs) => {
+        if (browser.exitCode !== null) return true;
+        return Promise.race([
+          new Promise((resolve) => browser.once('exit', () => resolve(true))),
+          delay(timeoutMs).then(() => false)
+        ]);
+      };
+
       browser.kill('SIGTERM');
-      await Promise.race([
-        new Promise((resolve) => browser.once('exit', resolve)),
-        delay(3000)
-      ]);
-      if (browser.exitCode === null) browser.kill('SIGKILL');
+      let browserExited = await waitForBrowserExit(3000);
+      if (!browserExited && browser.exitCode === null) {
+        browser.kill('SIGKILL');
+        browserExited = await waitForBrowserExit(5000);
+      }
+      if (!browserExited && browser.exitCode === null) {
+        if (server.listening) await new Promise((resolve) => server.close(resolve));
+        throw new Error('Chrome did not exit after SIGTERM/SIGKILL; leaving its profile directory untouched');
+      }
     }
     if (server.listening) await new Promise((resolve) => server.close(resolve));
-    fs.rmSync(profile, { recursive: true, force: true });
+    // Chromium can finish filesystem cleanup just after its exit event.
+    // Retry transient ENOTEMPTY/EBUSY errors instead of failing an otherwise
+    // successful browser assertion during temporary-profile removal.
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
