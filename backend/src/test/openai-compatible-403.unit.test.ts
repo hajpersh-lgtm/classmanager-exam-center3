@@ -76,3 +76,7 @@ test('Groq HTTP 403 can classify a geographic restriction from structured provid
     { type: 'access_denied', code: 'country_restricted' }
   );
 });
+
+test('Groq HTTP 403 with an unrelated location field is not mistaken for a geographic restriction', async () => {
+  await expectProviderCode(403, 'The resource location field is missing', 'AI_PROVIDER_ACCESS_DENIED');
+});
