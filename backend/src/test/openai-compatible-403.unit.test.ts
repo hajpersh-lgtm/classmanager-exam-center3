@@ -17,16 +17,25 @@ function request(): AiProviderRequest {
   };
 }
 
-function reply(status: number, message: string): OpenAiCompatibleFetchResponse {
+function reply(
+  status: number,
+  message: string,
+  metadata: { type?: string; code?: string } = {}
+): OpenAiCompatibleFetchResponse {
   return {
     ok: false,
     status,
-    json: async () => ({ error: { message } })
+    json: async () => ({ error: { message, ...metadata } })
   };
 }
 
-async function expectProviderCode(status: number, message: string, expected: string): Promise<void> {
-  const provider = new GroqProvider(async () => reply(status, message));
+async function expectProviderCode(
+  status: number,
+  message: string,
+  expected: string,
+  metadata: { type?: string; code?: string } = {}
+): Promise<void> {
+  const provider = new GroqProvider(async () => reply(status, message, metadata));
   await assert.rejects(
     () => provider.generate(request()),
     (error: unknown) => {
@@ -57,4 +66,13 @@ test('Groq HTTP 403 without a geographic restriction is classified as access den
 
 test('Groq HTTP 400 model rejection stays distinct from 403 access restrictions', async () => {
   await expectProviderCode(400, 'model not found: openai/unknown-model', 'AI_PROVIDER_REJECTED');
+});
+
+test('Groq HTTP 403 can classify a geographic restriction from structured provider codes', async () => {
+  await expectProviderCode(
+    403,
+    'Request is forbidden by provider policy',
+    'AI_PROVIDER_REGION_RESTRICTED',
+    { type: 'access_denied', code: 'country_restricted' }
+  );
 });
