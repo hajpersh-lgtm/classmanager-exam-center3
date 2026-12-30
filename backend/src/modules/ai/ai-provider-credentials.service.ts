@@ -361,7 +361,9 @@ export class AiProviderCredentialsService {
         system: 'You are a connectivity check for the Xdars AI gateway.',
         prompt: 'Reply with exactly OK.',
         json: false,
-        maxTokens: 8,
+        // This is a reasoning-capable model; its adapter disables thinking
+        // for this simple connectivity probe and reserves enough output for OK.
+        maxTokens: 16,
         timeoutMs,
         settings: {},
         signal: controller.signal
