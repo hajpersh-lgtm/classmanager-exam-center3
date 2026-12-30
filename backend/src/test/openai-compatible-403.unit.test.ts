@@ -80,3 +80,15 @@ test('Groq HTTP 403 can classify a geographic restriction from structured provid
 test('Groq HTTP 403 with an unrelated location field is not mistaken for a geographic restriction', async () => {
   await expectProviderCode(403, 'The resource location field is missing', 'AI_PROVIDER_ACCESS_DENIED');
 });
+
+test('Groq HTTP 403 for a generic IP allowlist denial remains access denied', async () => {
+  await expectProviderCode(403, 'The IP address 203.0.113.10 is not on the allowlist', 'AI_PROVIDER_ACCESS_DENIED');
+});
+
+test('Groq HTTP 403 for a model permission remains access denied without geographic evidence', async () => {
+  await expectProviderCode(
+    403,
+    'Model openai/gpt-oss-120b is not available in this project due to permission settings',
+    'AI_PROVIDER_ACCESS_DENIED'
+  );
+});

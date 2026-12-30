@@ -78,7 +78,11 @@ function mapHttpError(status: number, payload: ProviderErrorPayload | null): AiP
     // the human-readable message is generic. Inspect all three only for
     // classification; never return or persist upstream text.
     const providerHint = [type, code, message].join(' ');
-    if (/(?:country|region).{0,24}(?:restricted|blocked|denied|not allowed|unsupported|unavailable)|(?:restricted|blocked|denied|not allowed|unsupported|unavailable).{0,24}(?:country|region)|geographic|geo.?restrict|not available in|unsupported.*(?:region|country)|ip.?address|ip.?restricted|location.?based/.test(providerHint)) {
+    const geographicTarget = /\b(?:country|countries|region|regions|territory|territories)\b/.test(providerHint);
+    const geographicRestriction = /\b(?:restrict(?:ed|ion)?|block(?:ed)?|den(?:y|ied|ial)|not allowed|not permitted|unsupported|unavailable|not available|prohibited)\b/.test(providerHint);
+    const explicitGeographicPolicy = /\b(?:geograph(?:ic|ical|y)|geolocation|geo[-_\s]?restrict(?:ed|ion)?|location[-_\s]?based)\b/.test(providerHint);
+    const requesterLocationRestriction = /\b(?:from|in)\s+(?:your|this|the)\s+location\b/.test(providerHint);
+    if (geographicRestriction && (geographicTarget || explicitGeographicPolicy || requesterLocationRestriction)) {
       return new AiProviderError('AI_PROVIDER_REGION_RESTRICTED');
     }
     return new AiProviderError('AI_PROVIDER_ACCESS_DENIED');
