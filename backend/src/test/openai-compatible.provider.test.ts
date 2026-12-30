@@ -222,7 +222,10 @@ test('Cloudflare Workers AI uses the official account endpoint and namespaced de
   assert.equal(endpoint, 'https://api.cloudflare.com/client/v4/accounts/' + accountId + '/ai/v1/chat/completions');
   assert.equal(captured.calls[0].url, endpoint);
   assert.equal(captured.calls[0].init.headers.authorization, 'Bearer ' + SECRET);
-  assert.equal(JSON.parse(captured.calls[0].init.body).model, '@cf/zai-org/glm-4.7-flash');
+  const body = JSON.parse(captured.calls[0].init.body);
+  assert.equal(body.model, '@cf/zai-org/glm-4.7-flash');
+  assert.equal(body.reasoning_effort, null);
+  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
   assert.equal(result.text, 'OK');
   assert.equal(result.usage?.totalTokens, 4);
   assert.throws(() => cloudflareWorkersAiEndpoint('not-an-account-id'));
