@@ -15,7 +15,9 @@ import { safeOpenAiCompatibleFetch, validateSafeProviderEndpoint } from './provi
 
 export const AI_GATEWAY_CREDENTIAL_SCOPE = 'ai_gateway';
 const MAX_SECRET_LENGTH = 4096;
-const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
+export function isValidAiModelIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && /^@?[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(value);
+}
 
 function rowsOf(result: any): any[] {
   if (!Array.isArray(result)) return [];
@@ -298,7 +300,7 @@ export class AiProviderCredentialsService {
     const rawModels = Array.isArray(body?.models)
       ? body.models
       : String(body?.models || '').split(/\r?\n/);
-    const models = [...new Set(rawModels.map((value: unknown) => clean(value, 120)).filter((value: string) => MODEL_PATTERN.test(value)))].slice(0, 100);
+    const models = [...new Set(rawModels.map((value: unknown) => clean(value, 120)).filter((value: string) => isValidAiModelIdentifier(value)))].slice(0, 100);
     if (!/^[a-z0-9][a-z0-9_-]{1,59}$/.test(provider) || classifyProvider(provider).known) {
       throw errors.validation('شناسهٔ ارائه‌دهنده نامعتبر است یا قبلاً ثبت شده است.');
     }
@@ -370,7 +372,7 @@ export class AiProviderCredentialsService {
     const reason = clean(body?.reason, 500);
     if (reason.length < 3) throw errors.validation('دلیل ثبت کلید الزامی است.');
     if (!displayName) throw errors.validation('نام نمایشی کلید الزامی است.');
-    if (!MODEL_PATTERN.test(model)) throw errors.validation('شناسهٔ مدل معتبر نیست.');
+    if (!isValidAiModelIdentifier(model)) throw errors.validation('شناسهٔ مدل معتبر نیست.');
     if (Array.isArray((policy as any).models) && !(policy as any).models.includes(model)) {
       throw errors.validation('مدل انتخاب‌شده در فهرست مدل‌های ثبت‌شدهٔ این سرویس‌دهنده نیست.');
     }
