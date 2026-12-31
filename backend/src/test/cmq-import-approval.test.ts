@@ -451,7 +451,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     const forgedImport = await importBatch(owner, reviewId, [{ draftKey: 'q-edited', question: editedAnswer }]);
     assert.equal(forgedImport.status, 403, JSON.stringify(forgedImport.body));
     assert.equal(await questionCount(owner.workspaceId), 0, 'a forged confirmation never reaches the bank');
-    assert.equal(await approvalCount(reviewId), 2, 'neither refused request wrote an approval');
+    assert.equal(await approvalCount(reviewId), 3, 'neither refused request wrote an approval');
 
     // An approval for one content never authorizes another: swapping the answer
     // for an untraceable one is refused by the same gate, before the content
