@@ -372,7 +372,33 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(shortApproval.status, 422, JSON.stringify(shortApproval.body));
     assert.match(JSON.stringify(shortApproval.body), /پاسخ کوتاه/, 'the server rejects short answer at approval');
 
-    // An answer whose origin is unknown can not pass this mode at all — not
+    // An answer whose origin is unknown can not pass this mode at all — not    // Fill-in-the-blank is auto-gradable only when the exact key is one or
+    // two words. The server independently refuses a three-word key even if a
+    // direct API client bypasses the copied prompt and browser checks.
+    const shortFill = cmqQuestion({
+      type: 'fill',
+      text: 'مسجد به فرمان ______ ساخته شد.',
+      options: [],
+      correct: null,
+      acceptedAnswers: ['شاه عباس'],
+      cmq: { ...cmqQuestion().cmq, originalType: 'fill_blank', questionId: 'q-fill-short' }
+    });
+    const shortFillApproval = await approve(owner, reviewId, 'q-fill-short', shortFill, 5);
+    assert.equal(shortFillApproval.status, 201, JSON.stringify(shortFillApproval.body));
+
+    const longFill = cmqQuestion({
+      type: 'fill',
+      text: 'مسجد به فرمان ______ ساخته شد.',
+      options: [],
+      correct: null,
+      acceptedAnswers: ['شاه عباس صفوی'],
+      cmq: { ...cmqQuestion().cmq, originalType: 'fill_blank', questionId: 'q-fill-long' }
+    });
+    const longFillApproval = await approve(owner, reviewId, 'q-fill-long', longFill, 6);
+    assert.equal(longFillApproval.status, 422, JSON.stringify(longFillApproval.body));
+    assert.match(JSON.stringify(longFillApproval.body), /حداکثر یک یا دو واژه/);
+
+
     // through a client-side checkbox, and not because a teacher approved the
     // question. The gate reads the server's own sanitized block, so the refusal
     // is the same for a direct API request that never touched the review screen.
