@@ -245,13 +245,13 @@
     // Every navigation rebuilds the whole shell, so the sidebar's own scroll
     // offset is carried across the rebuild: picking an item at the bottom of the
     // menu never throws the list back to its first row.
-    const navScroll = (root.document.querySelector('.sidebar .nav') || {}).scrollTop || 0;
+    const navScroll = (root.document.querySelector('.sidebar') || {}).scrollTop || 0;
     ctx().setView(host, [
       h('div', { class: 'app-shell' + (isCollapsed() ? ' nav-collapsed' : '') }, sidebar(), h('div', { class: 'main' }, topbar(view), body)),
       mobileNav(),
       drawer()
     ]);
-    const freshNav = root.document.querySelector('.sidebar .nav');
+    const freshNav = root.document.querySelector('.sidebar');
     if (freshNav && navScroll) freshNav.scrollTop = navScroll;
     root.document.body.classList.remove('nav-open');
     body.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
