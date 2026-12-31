@@ -200,8 +200,7 @@ export class ContentStudioSourcesService {
     if (buffer.length > MAX_PDF_BYTES) throw errors.validation('حجم فایل PDF بیش از حد مجاز (۲۰ مگابایت) است.');
     try {
       this.pdf.inspectUpload(buffer);
-    } catch (error) {
-      const code = error instanceof Error ? error.message : 'PDF_INVALID';
+    } catch {
       throw errors.validation('فایل انتخاب‌شده یک PDF معتبر نیست یا ساختار آن خراب است.');
     }
     const fileName = cleanText(body?.fileName || 'book.pdf', 255).replace(/[\\/]/g, '_') || 'book.pdf';
