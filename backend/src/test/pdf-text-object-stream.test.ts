@@ -38,7 +38,7 @@ function objectStreamPdf(): Buffer {
     'trailer',
     '<< /Root 1 0 R >>',
     '%%EOF'
-  ].join('\\n');
+  ].join('\n');
   return Buffer.from(pdf, 'latin1');
 }
 
