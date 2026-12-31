@@ -1,21 +1,35 @@
 'use strict';
 /*
- * The class exam poster's picture model and geometry.
+ * The class exam poster's three layers.
  *
  * The sheet is drawn on a canvas, so what can be checked without a browser is
- * the part the drawing depends on: which exams reach the picture, the Persian
- * date and time each row shows, that a class with many exams gets one taller
- * sheet instead of a second image, that a long school name shrinks to fit its
- * column instead of losing its tail, and that the brand on the sheet is type
- * only — no logo image is ever drawn on it.
+ * the part the drawing depends on:
+ *
+ *   - the art layer paints a page and never a word (a background image may
+ *     carry illustration, never a name, a date or a sample exam), and it ships
+ *     no artwork yet — the current look is the sheet's own white page;
+ *   - the content layer draws the variable facts: class, grade, teacher, school;
+ *   - the exam layer draws one row per exam, for any number of exams, with the
+ *     block growing and no row dropped, clipped or overlapping;
+ *   - a dropped-in artwork file only sets a theme's `art`: the sheet takes the
+ *     image's height and keeps the typed content inside its safe area, without
+ *     any change to the engine;
+ *   - the file that leaves the browser is a PNG.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { CM } = require('./support/harness');
 
+require('../src/ui/exam-poster-kit.js');
+require('../src/ui/exam-poster-background.js');
+require('../src/ui/exam-poster-content.js');
+require('../src/ui/exam-poster-exams.js');
 require('../src/ui/exam-poster.js');
 
 const poster = CM.examPoster;
+const art = CM.examPosterBackground;
+const content = CM.examPosterContent;
+const exams = CM.examPosterExams;
 
 /** A canvas context that measures text the way a font of that size would. */
 function fakeContext() {
@@ -48,8 +62,8 @@ function fakeContext() {
 }
 
 /**
- * A canvas context that records what the sheet actually draws: the strings, and
- * any image — the poster must never place one.
+ * A canvas context that records what a layer actually draws: the strings, and
+ * any image — the art layer is allowed one image and no text at all.
  */
 function recordingContext() {
   const texts = [];
@@ -89,8 +103,8 @@ function recordingContext() {
     fillText(value) {
       texts.push(String(value));
     },
-    drawImage() {
-      images.push(true);
+    drawImage(image, x, y, width, height) {
+      images.push({ image, x, y, width, height });
     },
     measureText(value) {
       const size = Number((/(\d+(?:\.\d+)?)px/.exec(ctx.font) || [0, 0])[1]) || 10;
@@ -118,6 +132,20 @@ const payload = {
   ]
 };
 
+/** A class with `count` exams, all titled. */
+function payloadWithExams(count) {
+  const list = [];
+  for (let i = 0; i < count; i += 1) {
+    list.push({
+      title: 'آزمون شمارهٔ ' + (i + 1) + ' — فصل ' + (i + 1),
+      startsAt: '2027-01-02T09:00:00.000Z',
+      endsAt: '2027-01-02T09:45:00.000Z',
+      durationMinutes: 45
+    });
+  }
+  return Object.assign({}, payload, { exams: list });
+}
+
 test('the model keeps the titled exams and shows each one in Persian', () => {
   const m = poster.model(payload);
   assert.equal(m.teacherName, 'مریم کریمی');
@@ -130,7 +158,6 @@ test('the model keeps the titled exams and shows each one in Persian', () => {
   const [first, second] = m.exams;
   assert.match(first.date, /[۰-۹]/, 'the date is Jalali in Persian digits');
   assert.match(first.start, /^[۰-۹]{2}:[۰-۹]{2}$/);
-  assert.equal(first.end, second.end === first.end ? first.end : first.end);
   assert.equal(first.duration, 45);
   assert.equal(second.duration, 30);
 });
@@ -145,21 +172,127 @@ test('a missing payload part stays missing instead of being guessed', () => {
   assert.deepEqual(poster.model({}).exams, []);
 });
 
+test('the poster is three independent layers, each with its own contract', () => {
+  assert.equal(typeof art.paint, 'function', 'the art layer paints the page');
+  assert.equal(typeof art.register, 'function', 'a finished art direction can be registered');
+  assert.equal(typeof art.safeBox, 'function');
+  assert.equal(typeof content.measureHeader, 'function', 'the content layer measures itself');
+  assert.equal(typeof content.drawHeader, 'function');
+  assert.equal(typeof exams.measure, 'function', 'the exam layer measures itself');
+  assert.equal(typeof exams.rowTop, 'function');
+  assert.equal(poster.background, art);
+  assert.equal(poster.content, content);
+  assert.equal(poster.exams, exams);
+
+  // Each layer draws only its own facts: the content layer knows no exam, the
+  // exam layer knows no class.
+  const m = poster.model(payload);
+  const plan = poster.layout(m);
+
+  const header = recordingContext();
+  content.drawHeader(header.ctx, m, { x: plan.box.x, y: plan.headerTop, width: plan.box.width, height: plan.headerH });
+  assert.ok(header.texts.includes(m.className), 'the content layer draws the class');
+  assert.ok(header.texts.includes(m.teacherName), 'the content layer draws the teacher');
+  assert.ok(header.texts.includes(m.schoolName), 'the content layer draws the school');
+  for (const exam of m.exams) {
+    assert.ok(!header.texts.includes(exam.title), 'the content layer never draws an exam: ' + exam.title);
+  }
+
+  const list = recordingContext();
+  exams.draw(list.ctx, m, { x: plan.box.x, y: plan.examsTop, width: plan.box.width, height: plan.examsH });
+  for (const exam of m.exams) {
+    assert.ok(list.texts.includes(exam.title), 'the exam layer draws every exam title: ' + exam.title);
+  }
+  assert.ok(!list.texts.includes(m.className), 'the exam layer never draws the class');
+  assert.equal(list.images.length, 0, 'the exam layer draws no image');
+});
+
+test('the art layer paints no text and ships no artwork yet', () => {
+  const theme = art.resolve();
+  assert.equal(theme.art, null, 'the current look is not a stand-in picture for the final artwork');
+
+  const m = poster.model(payload);
+  const plan = poster.layout(m);
+  const { ctx, texts, images } = recordingContext();
+  art.paint(ctx, { width: plan.width, height: plan.height, box: plan.box, theme });
+
+  assert.deepEqual(texts, [], 'a background may carry illustration, never a name, a date or a sample exam');
+  assert.equal(images.length, 0, 'no image is drawn while no artwork file exists');
+});
+
+test('dropping in an artwork file sets the theme, not the engine', async () => {
+  const theme = art.register({
+    id: 'test-artwork',
+    art: { src: 'data:image/png;base64,', width: 1080, height: 1920 },
+    safeArea: { top: 420, right: 72, bottom: 260, left: 72 },
+    fill: '#ffffff',
+    paint() {}
+  });
+  // The file itself: the browser would have loaded it in `prepare`.
+  theme.image = { width: 1080, height: 1920 };
+
+  const m = poster.model(payload);
+  const plan = poster.layout(m, { theme });
+
+  assert.equal(plan.box.x, 72);
+  assert.equal(plan.box.y, 420);
+  assert.equal(plan.box.width, 1080 - 72 * 2);
+  assert.ok(plan.height >= 1920, 'the sheet is never shorter than its artwork');
+  assert.ok(plan.headerTop >= 420, 'the typed content starts inside the safe area');
+  assert.equal(plan.footerTop + plan.footerH + plan.box.bottom, plan.height, 'the signature closes the sheet');
+
+  const { ctx, texts, images } = recordingContext();
+  art.paint(ctx, { width: plan.width, height: plan.height, box: plan.box, theme });
+  assert.equal(images.length, 1, 'the artwork file is drawn once, behind everything');
+  assert.deepEqual(texts, [], 'the artwork is background only');
+
+  // The same payload on the default theme still draws the current sheet.
+  const plain = poster.layout(m);
+  assert.equal(plain.box.x, 64);
+  assert.equal(plain.box.y, 12);
+});
+
 test('more exams make one taller sheet, never a second image', () => {
   const few = poster.layout(poster.model(payload));
-  const manyExams = [];
-  for (let i = 0; i < 14; i += 1) {
-    manyExams.push({ title: 'آزمون شمارهٔ ' + (i + 1), startsAt: '2027-01-02T09:00:00.000Z', durationMinutes: 30 });
-  }
-  const many = poster.layout(poster.model(Object.assign({}, payload, { exams: manyExams })));
+  const many = poster.layout(poster.model(payloadWithExams(14)));
   assert.equal(many.width, poster.WIDTH);
   assert.ok(many.height > few.height, 'the sheet grows with the number of exams');
-  assert.equal(many.compact, true, 'a long list switches to the compact card');
+  assert.equal(many.compact, true, 'a long list switches to the compact row');
   assert.equal(few.compact, false);
-  // Every card has room: the last card ends above the footer rule.
-  const lastBottom = many.cardsTop + manyExams.length * many.cardH + (manyExams.length - 1) * many.gap;
-  assert.ok(lastBottom < many.footerTop, 'no card is drawn under the footer');
+  // Every row has room: the last row ends above the footer rule.
+  const lastBottom = many.cardsTop + 14 * many.cardH + 13 * many.gap;
+  assert.ok(lastBottom < many.footerTop, 'no row is drawn under the footer');
   assert.ok(many.footerTop + many.footerH <= many.height, 'the footer is inside the sheet');
+});
+
+test('any number of exams keeps one row each, with no overlap and no clipping', () => {
+  for (let count = 1; count <= 40; count += 1) {
+    const m = poster.model(payloadWithExams(count));
+    assert.equal(m.exams.length, count, 'no exam is dropped from the model at ' + count);
+    const plan = poster.layout(m);
+    const area = { x: plan.box.x, y: plan.examsTop, width: plan.box.width, height: plan.examsH };
+    const info = exams.measure(m);
+
+    assert.equal(info.rows, count);
+    assert.equal(area.height, info.headH + count * info.rowHeight, 'the block is exactly its head plus its rows');
+    assert.ok(plan.footerTop >= area.y + area.height, 'the block ends above the footer at ' + count);
+
+    for (let index = 0; index < count; index += 1) {
+      const top = exams.rowTop(area, index, count);
+      const bottom = top + info.rowHeight;
+      assert.ok(bottom <= area.y + area.height, 'row ' + index + ' stays inside the block at ' + count);
+      if (index > 0) {
+        const previousBottom = exams.rowTop(area, index - 1, count) + info.rowHeight;
+        assert.ok(top >= previousBottom, 'row ' + index + ' never overlaps the row above it at ' + count);
+      }
+    }
+
+    const { ctx, texts } = recordingContext();
+    exams.draw(ctx, m, area);
+    for (const exam of m.exams) {
+      assert.ok(texts.includes(exam.title), 'every title is drawn at ' + count + ': ' + exam.title);
+    }
+  }
 });
 
 test('a long school name shrinks to fit its column instead of being cut', () => {
@@ -171,9 +304,27 @@ test('a long school name shrinks to fit its column instead of being cut', () => 
   assert.ok(ctx.measureText(fitted.text).width <= 225, 'the drawn value fits its box');
 });
 
-test('the poster file name is Latin letters with a Jalali stamp', () => {
-  const name = poster.fileName(poster.model(payload));
-  assert.match(name, /^xdars-exam-poster-\d{4}-\d{2}-\d{2}\.png$/, 'no Gregorian slice and no Persian letters in the name');
+test('a long class and school name is drawn, never dropped', () => {
+  const longName = 'دبیرستان نمونهٔ فرزانگان دورهٔ دوم متوسطهٔ ناحیهٔ چهار تهران';
+  const m = poster.model(
+    Object.assign({}, payload, {
+      className: 'ششم الف — ریاضی و علوم تجربی با گرایش پژوهش',
+      schoolName: longName
+    })
+  );
+  const plan = poster.layout(m);
+  const { ctx, texts } = recordingContext();
+  content.drawHeader(ctx, m, { x: plan.box.x, y: plan.headerTop, width: plan.box.width, height: plan.headerH });
+
+  const drawnClass = texts.filter((line) => line.startsWith('ششم الف'));
+  assert.equal(drawnClass.length, 1, 'the long class name is drawn once, never dropped');
+  const drawnSchool = texts.filter((line) => line !== m.teacherName && line.includes('دبیرستان'));
+  assert.equal(drawnSchool.length, 1, 'the school is drawn once');
+  assert.ok(
+    drawnSchool[0] === longName || drawnSchool[0].endsWith('…'),
+    'a name too long for its column shrinks, and is trimmed only at the smallest size'
+  );
+  assert.ok(texts.includes(m.teacherName), 'the teacher is unaffected by the long school name');
 });
 
 test('the sheet carries the typographic brand and never draws a logo image', () => {
@@ -191,6 +342,47 @@ test('the sheet carries the typographic brand and never draws a logo image', () 
   assert.ok(texts.includes('پایهٔ ششم'), 'the grade is drawn beside the class');
   assert.ok(texts.includes(m.teacherName), 'the teacher is drawn');
   assert.ok(texts.includes(m.schoolName), 'the school is drawn');
+});
+
+test('rendering a payload produces a PNG of the planned size', async () => {
+  const m = poster.model(payload);
+  const plan = poster.layout(m);
+  const recorded = recordingContext();
+  const blobTypes = [];
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext() {
+      return recorded.ctx;
+    },
+    toBlob(callback, type) {
+      blobTypes.push(type);
+      callback({ type, size: 1 });
+    }
+  };
+
+  const drawn = await poster.render(payload, { canvas });
+  assert.equal(drawn, canvas);
+  assert.equal(canvas.width, plan.width);
+  assert.equal(canvas.height, plan.height);
+  for (const exam of m.exams) {
+    assert.ok(recorded.texts.includes(exam.title), 'the rendered sheet holds every exam: ' + exam.title);
+  }
+  assert.ok(recorded.texts.includes(m.schoolName));
+
+  const blob = await poster.toBlob(canvas);
+  assert.deepEqual(blobTypes, ['image/png'], 'the file is a PNG');
+  assert.equal(blob.type, 'image/png');
+});
+
+test('a class with no valid exam never renders an empty poster', async () => {
+  await assert.rejects(() => poster.render({ exams: [] }), /آزمون/);
+  await assert.rejects(() => poster.render({ exams: [{ startsAt: '2027-01-02T09:00:00.000Z' }] }), /آزمون/);
+});
+
+test('the poster file name is Latin letters with a Jalali stamp', () => {
+  const name = poster.fileName(poster.model(payload));
+  assert.match(name, /^xdars-exam-poster-\d{4}-\d{2}-\d{2}\.png$/, 'no Gregorian slice and no Persian letters in the name');
 });
 
 test('a value that cannot fit even at the smallest size is trimmed', () => {
