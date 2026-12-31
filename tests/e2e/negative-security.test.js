@@ -51,6 +51,11 @@ test('negative and security boundaries — over the running API', async (t) => {
   const teacherA = await H.teacherFixture(context, { name: 'E2E Security A' });
   const teacherB = await H.teacherFixture(context, { name: 'E2E Security B' });
 
+  // Subtest 1 proves the cookie/CSRF contract by creating one more class for
+  // teacherA, so the platform's one-class default is raised for that fixture
+  // account (the admin's permission, not a test-only bypass).
+  await H.allowMultipleClasses(context, teacherA);
+
   const classA = await H.createClass(teacherA, 'کلاس امنیت الف');
   context.track('classes', classA.id);
   const classB = await H.createClass(teacherB, 'کلاس امنیت ب');

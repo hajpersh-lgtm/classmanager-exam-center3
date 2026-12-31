@@ -28,7 +28,7 @@ task rule forbids adding Playwright. The suite therefore drives the API. A
 browser-level suite is still a genuine gap — see §6.
 
 The suite uses only `node:test`, `node:assert`, `fetch` (Node 24) and the
-backend's own `pg` dependency for the three fixture steps in §4. No new
+backend's own `pg` dependency for the four fixture steps in §4. No new
 dependency was added anywhere.
 
 ---
@@ -148,10 +148,10 @@ minute, or run the suites one at a time while iterating.
 
 ---
 
-## 4. Fixtures: the three SQL steps, and why each one exists
+## 4. Fixtures: the four SQL steps, and why each one exists
 
 Everything is created through the application's own HTTP routes. Direct SQL is
-used for exactly three fixture steps, each because no HTTP route may do it:
+used for exactly four fixture steps, each because no HTTP route may do it:
 
 1. **Approve the teacher.** `POST /auth/teacher/register` parks a new teacher as
    `pending` (default `registration.policy` is `approval`) and refuses the
@@ -179,6 +179,19 @@ used for exactly three fixture steps, each because no HTTP route may do it:
    UPDATE students SET class_id = NULL WHERE id = $1;
    UPDATE student_enrollments SET class_id = NULL WHERE student_id = $1;
    ```
+
+4. **Raise the one-class default for a fixture teacher.** The platform allows one
+   active class per teacher, and only the platform administrator can grant more
+   (`teacher_profiles.allow_multiple_classes`, off by default). Suites that need a
+   second class for the same teacher — assignment purging must spare a sibling
+   class, and the CSRF subtest writes through a second class — switch the
+   permission on for their own fixture account, the same column the admin's
+   switch writes:
+   ```sql
+   UPDATE teacher_profiles SET allow_multiple_classes = true WHERE user_id = $1;
+   ```
+   The admin route itself is covered by the backend suite
+   (`class-allowance-and-poster`, `integration`), not here.
 
 Every other action — registration, login, profile, class, student, question,
 exam, publish, assignment, attempt, answers, submit, grading, release, photo

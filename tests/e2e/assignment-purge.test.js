@@ -147,6 +147,11 @@ test('permanent assignment deletion — over the running API', async (t) => {
   const colleague = await H.teacherFixture(context, { name: 'E2E Purge Colleague' });
   const assistant = await H.teacherFixture(context, { name: 'E2E Purge Assistant' });
 
+  // Purging an assignment must leave a sibling class of the same teacher alone,
+  // so this teacher owns three classes: the platform's one-class default is
+  // raised for the fixture account first.
+  await H.allowMultipleClasses(context, teacher);
+
   const classroom = await H.createClass(teacher, 'کلاس حذف');
   const siblingClass = await H.createClass(teacher, 'کلاس هم‌آزمون');
   const emptyClass = await H.createClass(teacher, 'کلاس بدون دانش‌آموز');

@@ -15,14 +15,17 @@
  *    `E2E_BASE_URL` (default http://127.0.0.1:4000/api/v1, i.e. from inside the
  *    `api` container; use http://localhost:3000/api/v1 from the host);
  *  - every account is created through the application's own routes. Direct SQL
- *    is used for three things only, each because no HTTP route may do it:
+ *    is used for four things only, each because no HTTP route may do it:
  *      1. activating a teacher the public form deliberately parks as `pending`
  *         (the approval workflow needs a platform admin, which a fresh
  *         installation does not have);
  *      2. expiring a session, so "an expired session is rejected" can be
  *         proved without waiting for the real TTL;
  *      3. producing the legacy "membership without a class" row, the state the
- *         create/update routes refuse to write but old data still carries.
+ *         create/update routes refuse to write but old data still carries;
+ *      4. switching on the platform's multi-class permission for a fixture
+ *         teacher whose suite needs a second class (the switch belongs to a
+ *         platform admin, which a fresh installation does not have).
  *  - everything created is deleted again at the end of the suite and the
  *    deletion is verified by counting the rows back (see `cleanup`).
  */
@@ -48,7 +51,7 @@ function databaseUrl() {
   if (!url) {
     throw new Error(
       'No database URL: set DATABASE_URL (the api container already has it) or E2E_DATABASE_URL. ' +
-        'The suite needs it for the three fixture steps documented in docs/E2E.md and for cleanup.'
+        'The suite needs it for the four fixture steps documented in docs/E2E.md and for cleanup.'
     );
   }
   return url;
@@ -323,6 +326,16 @@ async function registerTeacher(context, options = {}) {
 async function activateTeacher(context, userId, workspaceId) {
   await context.db.query(`UPDATE users SET status = 'active', approved_at = now() WHERE id = $1`, [userId]);
   await context.db.query(`UPDATE workspaces SET status = 'active' WHERE id = $1`, [workspaceId]);
+}
+
+/**
+ * Fixture step 4 (documented in docs/E2E.md): one active class per teacher is
+ * the platform default, and only the platform administrator can raise it. A
+ * suite that needs a second class for the same teacher turns the permission on
+ * for its own fixture account — the same column the admin's switch writes.
+ */
+async function allowMultipleClasses(context, teacher) {
+  await context.db.query(`UPDATE teacher_profiles SET allow_multiple_classes = true WHERE user_id = $1`, [teacher.userId]);
 }
 
 async function loginTeacher(context, email, password) {
@@ -690,6 +703,7 @@ module.exports = {
   cleanup,
   registerTeacher,
   activateTeacher,
+  allowMultipleClasses,
   loginTeacher,
   completeTeacherProfile,
   teacherFixture,
