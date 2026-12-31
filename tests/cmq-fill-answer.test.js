@@ -77,7 +77,7 @@ test('a single-word key and a long but necessary key are both accepted', () => {
   );
 });
 
-test('a decimal key is one phrase, not a paragraph', () => {test('auto-grade conversion accepts one or two word fill keys and rejects three or more', () => {
+test('auto-grade conversion accepts one or two word fill keys and rejects three or more', () => {
   const base = {
     type: 'fill',
     text: 'این بنا به فرمان ______ ساخته شد.',
@@ -99,7 +99,7 @@ test('a decimal key is one phrase, not a paragraph', () => {test('auto-grade con
   assert.equal(Q.isAutoGradableDraft(Object.assign({}, base, { acceptedAnswers: ['شاه عباس صفوی'] })), false);
 });
 
-
+test('a decimal key is one phrase, not a paragraph', () => {
   assert.deepEqual(fillIssues({ text: 'نسبت طلایی تقریباً ______ است.', acceptedAnswers: ['1.5'] }), []);
   assert.deepEqual(fillIssues({ text: 'نسبت طلایی تقریباً ______ است.', acceptedAnswers: ['۱٫۵'] }), []);
 });
