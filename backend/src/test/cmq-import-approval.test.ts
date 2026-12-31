@@ -372,31 +372,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(shortApproval.status, 422, JSON.stringify(shortApproval.body));
     assert.match(JSON.stringify(shortApproval.body), /پاسخ کوتاه/, 'the server rejects short answer at approval');
 
-    // Fill-in-the-blank is auto-gradable only when the exact key is one or
-    // two words. The server independently refuses a three-word key even if a
-    // direct API client bypasses the copied prompt and browser checks.
-    const shortFill = cmqQuestion({
-      type: 'fill',
-      text: 'مسجد به فرمان ______ ساخته شد.',
-      options: [],
-      correct: null,
-      acceptedAnswers: ['شاه عباس'],
-      cmq: { ...cmqQuestion().cmq, originalType: 'fill_blank', questionId: 'q-fill-short' }
-    });
-    const shortFillApproval = await approve(owner, reviewId, 'q-fill-short', shortFill, 5);
-    assert.equal(shortFillApproval.status, 201, JSON.stringify(shortFillApproval.body));
 
-    const longFill = cmqQuestion({
-      type: 'fill',
-      text: 'مسجد به فرمان ______ ساخته شد.',
-      options: [],
-      correct: null,
-      acceptedAnswers: ['شاه عباس صفوی'],
-      cmq: { ...cmqQuestion().cmq, originalType: 'fill_blank', questionId: 'q-fill-long' }
-    });
-    const longFillApproval = await approve(owner, reviewId, 'q-fill-long', longFill, 6);
-    assert.equal(longFillApproval.status, 422, JSON.stringify(longFillApproval.body));
-    assert.match(JSON.stringify(longFillApproval.body), /حداکثر یک یا دو واژه/);
 
     // An answer whose origin is unknown can not pass this mode at all — not
     // through a client-side checkbox, and not because a teacher approved the
@@ -451,7 +427,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     const forgedImport = await importBatch(owner, reviewId, [{ draftKey: 'q-edited', question: editedAnswer }]);
     assert.equal(forgedImport.status, 403, JSON.stringify(forgedImport.body));
     assert.equal(await questionCount(owner.workspaceId), 0, 'a forged confirmation never reaches the bank');
-    assert.equal(await approvalCount(reviewId), 3, 'neither refused request wrote an approval');
+    assert.equal(await approvalCount(reviewId), 2, 'neither refused request wrote an approval');
 
     // An approval for one content never authorizes another: swapping the answer
     // for an untraceable one is refused by the same gate, before the content
@@ -462,7 +438,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(swappedAnswerImport.status, 422, JSON.stringify(swappedAnswerImport.body));
     assert.match(JSON.stringify(swappedAnswerImport.body), /منشأ پاسخ/);
     assert.equal(await questionCount(owner.workspaceId), 0, 'the untraceable answer never reaches the bank');
-    assert.equal(await approvalCount(reviewId), 3, 'the refused import consumes no approval');
+    assert.equal(await approvalCount(reviewId), 2, 'the refused import consumes no approval');
 
     // Even after valid questions were approved, a direct API caller cannot
     // replace one with an essay and rely on the client-side checkbox gate.
@@ -494,6 +470,36 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.ok(numericRow, 'the numeric question is stored as a numeric question');
     assert.equal(numericRow.numericAnswer, 42, 'the numeric answer survives server normalization');
 
+  });
+
+  await t.test('automatic grading accepts fill blanks only with one- or two-word answers', async () => {
+    const reviewId = await openReview(owner, 'fill-answer-length.pdf', true);
+    // Fill-in-the-blank is auto-gradable only when the exact key is one or
+    // two words. The server independently refuses a three-word key even if a
+    // direct API client bypasses the copied prompt and browser checks.
+    const shortFill = cmqQuestion({
+      type: 'fill',
+      text: 'مسجد به فرمان ______ ساخته شد.',
+      options: [],
+      correct: null,
+      acceptedAnswers: ['شاه عباس'],
+      cmq: { ...cmqQuestion().cmq, originalType: 'fill_blank', questionId: 'q-fill-short' }
+    });
+    const shortFillApproval = await approve(owner, reviewId, 'q-fill-short', shortFill, 5);
+    assert.equal(shortFillApproval.status, 201, JSON.stringify(shortFillApproval.body));
+
+    const longFill = cmqQuestion({
+      type: 'fill',
+      text: 'مسجد به فرمان ______ ساخته شد.',
+      options: [],
+      correct: null,
+      acceptedAnswers: ['شاه عباس صفوی'],
+      cmq: { ...cmqQuestion().cmq, originalType: 'fill_blank', questionId: 'q-fill-long' }
+    });
+    const longFillApproval = await approve(owner, reviewId, 'q-fill-long', longFill, 6);
+    assert.equal(longFillApproval.status, 422, JSON.stringify(longFillApproval.body));
+    assert.match(JSON.stringify(longFillApproval.body), /حداکثر یک یا دو واژه/);
+    assert.equal(await approvalCount(reviewId), 1, 'only the one- or two-word fill blank receives approval');
   });
 
   await t.test('a rewritten answer is confirmed by the server, never by the request', async () => {
@@ -788,7 +794,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(payload.cmq.questionId, 'q-1');
 
     // The approval is spent: the import itself is the lasting fact.
-    assert.equal(await approvalCount(), 0, 'SELECT count(*) FROM cmq_import_approvals is 0 after the import');
+    assert.equal(await approvalCount(reviewId), 0, 'the approval for this review is consumed by its import');
     const listing = await readReview(owner, reviewId);
     assert.equal(listing.status, 200, JSON.stringify(listing.body));
     assert.equal(listing.body.approvals.length, 0, 'the consumed approval is not listed any more');
