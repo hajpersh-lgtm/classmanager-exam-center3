@@ -18,6 +18,13 @@
   /** The one family the sheet is set in; the stack behind it is the fallback. */
   const FONT = 'Vazirmatn';
 
+  /**
+   * The content width every layer's sizes were designed at. A background with a
+   * narrower safe area scales the whole sheet by its own width against this, so
+   * the type keeps its proportions instead of overflowing the artwork.
+   */
+  const REFERENCE_WIDTH = 952;
+
   /** The brand as type only — this string is the whole brand mark of the sheet. */
   const BRAND = 'مرکز آزمون ایکس‌درس';
 
@@ -104,6 +111,28 @@
   }
 
   /**
+   * A title as one line, or as two balanced lines when it cannot fit even at the
+   * smallest size. The row that holds it must allocate the extra line before it
+   * is drawn, so a long title is never cut and never spills into the next row.
+   */
+  function titleLines(ctx, value, maxWidth, weight, maxSize, minSize) {
+    const source = String(value == null ? '' : value);
+    const single = fitTextScaled(ctx, source, maxWidth, weight, maxSize, minSize);
+    if (!single.text.endsWith('…')) return [single.text];
+    const words = source.split(/\s+/).filter(Boolean);
+    if (words.length < 2) return [single.text];
+    let best = null;
+    for (let index = 1; index < words.length; index += 1) {
+      const first = words.slice(0, index).join(' ');
+      const second = words.slice(index).join(' ');
+      ctx.font = font(weight, maxSize);
+      const balance = Math.max(ctx.measureText(first).width, ctx.measureText(second).width);
+      if (!best || balance < best.balance) best = { first, second, balance };
+    }
+    return [best.first, best.second];
+  }
+
+  /**
    * The small line icons of the sheet, drawn as paths so a text-free background
    * image still gets its marks. Every icon is 24×24 and scaled to `size`.
    */
@@ -162,6 +191,7 @@
     FONT,
     BRAND,
     COLORS,
+    REFERENCE_WIDTH,
     text,
     faNumber,
     font,
@@ -169,6 +199,7 @@
     roundRect,
     fitText,
     fitTextScaled,
+    titleLines,
     drawIcon
   };
 

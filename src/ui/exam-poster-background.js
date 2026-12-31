@@ -11,21 +11,25 @@
  * A theme is the whole art direction of one poster:
  *
  *   {
- *     id: 'editorial',
- *     art: null | { src, width, height },   // the dedicated image file, once it exists
+ *     id: 'artwork',
+ *     art: null | { src, width, height },     // the dedicated image file
  *     safeArea: { top, right, bottom, left }, // where the typed content may live
- *     ruleH: 12,                              // the decorative band at the very top
- *     fill: '#ffffff',
- *     minHeight: 0,
- *     paint(ctx, frame)                       // decorations on top of the fill/art
+ *     fill: '#fdfbfe',
+ *     paint(ctx, frame)                       // marks on top of the artwork
+ *     fallback(ctx, frame)                    // the page when the file cannot load
  *   }
  *
- * Dropping in the final artwork is adding `art` to a theme (or registering a new
- * theme and passing its id to the engine): the sheet then takes the image's
- * height, scales it to the poster's width, and lays the typed content inside
- * `safeArea` — the engine is not touched. Until that file exists the default
- * theme paints the sheet's own white page, so nothing here is a placeholder
- * drawing of the future artwork.
+ * The default theme is the approved Xdars artwork, committed as
+ * `src/assets/exam-poster-background.png` and served from the same path in the
+ * development server, the production bundle (`tools/build-frontend.mjs` copies
+ * `src/assets` into the public tree) and therefore on the cPanel host. It is
+ * drawn at the sheet's full width from its own 1080×2160 pixels: one to one,
+ * never cropped, never stretched.
+ *
+ * Its safe area is measured from the picture, not guessed: the light panel the
+ * type may use is x 228–959, y 344–1923 of that 1080×2160 file (the widest
+ * rectangle of the panel that is clear of the side waves and of the top and
+ * bottom ribbons). The insets below keep the text inside it with a margin.
  */
 (function (root) {
   'use strict';
@@ -35,44 +39,60 @@
     return (CM && CM.examPosterKit) || {};
   }
 
-  const DEFAULT_ID = 'editorial';
+  const DEFAULT_ID = 'artwork';
 
-  /** The decorative band across the very top of the page. */
-  const RULE_H = 12;
+  /** The approved artwork, in the repository and in every built bundle. */
+  const ARTWORK = {
+    src: '/src/assets/exam-poster-background.png',
+    width: 1080,
+    height: 2160
+  };
+
+  /** The sheet's own white page: the fallback when no artwork file can load. */
+  function pageWash(ctx, frame) {
+    const K = kit();
+    const width = frame.width;
+    const height = frame.height;
+
+    const top = ctx.createRadialGradient(width - 40, 20, 10, width - 40, 20, 720);
+    top.addColorStop(0, 'rgba(109,59,245,0.15)');
+    top.addColorStop(1, 'rgba(109,59,245,0)');
+    ctx.fillStyle = top;
+    ctx.fillRect(0, 0, width, 820);
+
+    const bottom = ctx.createRadialGradient(30, height - 20, 10, 30, height - 20, 620);
+    bottom.addColorStop(0, 'rgba(230,74,141,0.13)');
+    bottom.addColorStop(1, 'rgba(230,74,141,0)');
+    ctx.fillStyle = bottom;
+    ctx.fillRect(0, Math.max(0, height - 820), width, Math.min(820, height));
+
+    // The gradient rule that closes the top edge of the page.
+    if (K.brandGradient) {
+      ctx.fillStyle = K.brandGradient(ctx, 0, 0, width, 0);
+      ctx.fillRect(0, 0, width, 12);
+    }
+  }
 
   const THEMES = {
+    artwork: {
+      id: 'artwork',
+      art: ARTWORK,
+      // Measured from the file: the panel's edges plus a margin that keeps the
+      // type off the waves on every side.
+      safeArea: { top: 400, right: 150, bottom: 250, left: 260 },
+      fill: '#fdfbfe',
+      // The artwork is the whole page: nothing is painted on top of it.
+      paint() {},
+      // …and if the file cannot load, the sheet is the plain branded page.
+      fallback: pageWash
+    },
     editorial: {
       id: 'editorial',
-      // No artwork file yet: the white page and its gradient washes are the
-      // whole background. This is the only field the final design replaces.
+      // No artwork: the white page and its gradient washes are the whole sheet.
       art: null,
-      safeArea: { top: RULE_H, right: 64, bottom: 0, left: 64 },
-      ruleH: RULE_H,
+      safeArea: { top: 12, right: 64, bottom: 0, left: 64 },
       fill: '#ffffff',
-      minHeight: 0,
-      paint(ctx, frame) {
-        const K = kit();
-        const width = frame.width;
-        const height = frame.height;
-
-        const top = ctx.createRadialGradient(width - 40, 20, 10, width - 40, 20, 720);
-        top.addColorStop(0, 'rgba(109,59,245,0.15)');
-        top.addColorStop(1, 'rgba(109,59,245,0)');
-        ctx.fillStyle = top;
-        ctx.fillRect(0, 0, width, 820);
-
-        const bottom = ctx.createRadialGradient(30, height - 20, 10, 30, height - 20, 620);
-        bottom.addColorStop(0, 'rgba(230,74,141,0.13)');
-        bottom.addColorStop(1, 'rgba(230,74,141,0)');
-        ctx.fillStyle = bottom;
-        ctx.fillRect(0, Math.max(0, height - 820), width, Math.min(820, height));
-
-        // The gradient rule that closes the top edge of the page.
-        if (K.brandGradient) {
-          ctx.fillStyle = K.brandGradient(ctx, 0, 0, width, 0);
-          ctx.fillRect(0, 0, width, RULE_H);
-        }
-      }
+      paint: pageWash
     }
   };
 
@@ -118,7 +138,7 @@
   /**
    * Loads the theme's artwork once and caches it on the theme. A file that will
    * not load is not a reason to lose the poster: the sheet is still painted with
-   * the theme's fill and decorations.
+   * the theme's fill and its fallback page.
    */
   async function prepare(theme) {
     const art = theme && theme.art;
@@ -142,6 +162,7 @@
     const theme = (frame && frame.theme) || THEMES[DEFAULT_ID];
     const width = Math.max(0, Number(frame && frame.width) || 0);
     const height = Math.max(0, Number(frame && frame.height) || 0);
+    const box = frame && frame.box;
 
     ctx.save();
     ctx.fillStyle = theme.fill || '#ffffff';
@@ -150,14 +171,19 @@
     if (theme.image) {
       const drawnHeight = artHeight(theme, width) || theme.image.height;
       ctx.drawImage(theme.image, 0, 0, width, drawnHeight);
+      if (typeof theme.paint === 'function') theme.paint(ctx, { width, height, theme, box });
+    } else if (typeof theme.fallback === 'function') {
+      theme.fallback(ctx, { width, height, theme, box });
+    } else if (typeof theme.paint === 'function') {
+      theme.paint(ctx, { width, height, theme, box });
     }
 
-    if (typeof theme.paint === 'function') theme.paint(ctx, { width, height, theme, box: frame && frame.box });
     ctx.restore();
   }
 
   CM.examPosterBackground = {
     DEFAULT_ID,
+    ARTWORK,
     THEMES,
     resolve,
     register,

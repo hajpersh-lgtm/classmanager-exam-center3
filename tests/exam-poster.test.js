@@ -7,17 +7,19 @@
  *
  *   - the art layer paints a page and never a word (a background image may
  *     carry illustration, never a name, a date or a sample exam), and it ships
- *     no artwork yet — the current look is the sheet's own white page;
+ *     the approved Xdars artwork as a real file in the repository;
  *   - the content layer draws the variable facts: class, grade, teacher, school;
  *   - the exam layer draws one row per exam, for any number of exams, with the
- *     block growing and no row dropped, clipped or overlapping;
- *   - a dropped-in artwork file only sets a theme's `art`: the sheet takes the
- *     image's height and keeps the typed content inside its safe area, without
- *     any change to the engine;
+ *     block growing and no row dropped, clipped or overlapping — a title too
+ *     long for one line takes a second one and the row grows with it;
+ *   - the artwork is drawn one to one from its own pixels: never cropped, never
+ *     stretched, and the typed content stays inside the panel it measured;
  *   - the file that leaves the browser is a PNG.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { CM } = require('./support/harness');
 
 require('../src/ui/exam-poster-kit.js');
@@ -146,6 +148,13 @@ function payloadWithExams(count) {
   return Object.assign({}, payload, { exams: list });
 }
 
+/** The PNG's own width and height, read from its IHDR chunk. */
+function pngSize(file) {
+  const buffer = fs.readFileSync(file);
+  assert.equal(buffer.slice(0, 8).toString('hex'), '89504e470d0a1a0a', 'the artwork is a PNG');
+  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+}
+
 test('the model keeps the titled exams and shows each one in Persian', () => {
   const m = poster.model(payload);
   assert.equal(m.teacherName, 'مریم کریمی');
@@ -207,20 +216,63 @@ test('the poster is three independent layers, each with its own contract', () =>
   assert.equal(list.images.length, 0, 'the exam layer draws no image');
 });
 
-test('the art layer paints no text and ships no artwork yet', () => {
+test('the art layer carries the approved artwork file and never draws a word', () => {
   const theme = art.resolve();
-  assert.equal(theme.art, null, 'the current look is not a stand-in picture for the final artwork');
+  assert.equal(theme.id, 'artwork', 'the approved artwork is the poster’s default background');
+  assert.equal(theme.art.src, '/src/assets/exam-poster-background.png', 'the file lives in the repository, not at a temporary address');
 
-  const m = poster.model(payload);
-  const plan = poster.layout(m);
+  const file = path.join(__dirname, '..', 'src', 'assets', 'exam-poster-background.png');
+  assert.ok(fs.existsSync(file), 'the artwork file is committed with the source');
+  const size = pngSize(file);
+  assert.deepEqual(size, { width: theme.art.width, height: theme.art.height });
+  assert.deepEqual(size, { width: 1080, height: 2160 }, 'the sheet is drawn at the file’s own 1:2 pixels');
+
+  // The safe area is inside the panel the picture actually has.
+  const box = art.safeBox(theme, poster.WIDTH);
+  assert.ok(box.x > 228 && box.x + box.width < 959, 'the text column stays between the side waves');
+  assert.ok(box.y > 344, 'the text starts below the top ribbon');
+  assert.ok(box.y + 1 < size.height - box.bottom, 'the text ends above the bottom ribbon');
+
   const { ctx, texts, images } = recordingContext();
+  theme.image = { width: size.width, height: size.height };
+  const plan = poster.layout(poster.model(payload));
   art.paint(ctx, { width: plan.width, height: plan.height, box: plan.box, theme });
+  delete theme.image;
 
   assert.deepEqual(texts, [], 'a background may carry illustration, never a name, a date or a sample exam');
-  assert.equal(images.length, 0, 'no image is drawn while no artwork file exists');
+  assert.equal(images.length, 1, 'the artwork file is drawn once, behind everything');
+  assert.deepEqual(
+    [images[0].x, images[0].y, images[0].width, images[0].height],
+    [0, 0, 1080, 2160],
+    'drawn from its own pixels: not cropped, not stretched'
+  );
 });
 
-test('dropping in an artwork file sets the theme, not the engine', async () => {
+test('without the artwork file the sheet falls back to the plain branded page', () => {
+  const theme = art.resolve();
+  const plan = poster.layout(poster.model(payload));
+  const { ctx, texts, images } = recordingContext();
+  art.paint(ctx, { width: plan.width, height: plan.height, box: plan.box, theme });
+  assert.equal(images.length, 0, 'nothing is drawn while the file cannot load');
+  assert.deepEqual(texts, []);
+});
+
+test('the sheet takes the artwork height and keeps the type inside its safe area', () => {
+  const m = poster.model(payload);
+  const plan = poster.layout(m);
+  const theme = art.resolve();
+
+  assert.equal(plan.width, 1080);
+  assert.equal(plan.height, 2160, 'a short class is still one whole artwork, never a cropped one');
+  assert.equal(plan.box.x, theme.safeArea.left);
+  assert.equal(plan.box.width, 1080 - theme.safeArea.left - theme.safeArea.right);
+  assert.ok(plan.headerTop >= theme.safeArea.top, 'the typed content starts inside the panel');
+  assert.ok(plan.footerTop + plan.footerH <= 2160 - theme.safeArea.bottom, 'the signature closes the sheet inside the panel');
+  assert.ok(plan.examsTop + plan.examsH < plan.footerTop, 'the list never runs into the footer');
+  assert.ok(plan.headerH > 0 && plan.examsH > 0 && plan.footerH > 0);
+});
+
+test('dropping in another artwork file sets the theme, not the engine', async () => {
   const theme = art.register({
     id: 'test-artwork',
     art: { src: 'data:image/png;base64,', width: 1080, height: 1920 },
@@ -246,10 +298,9 @@ test('dropping in an artwork file sets the theme, not the engine', async () => {
   assert.equal(images.length, 1, 'the artwork file is drawn once, behind everything');
   assert.deepEqual(texts, [], 'the artwork is background only');
 
-  // The same payload on the default theme still draws the current sheet.
+  // The same payload on the default theme still draws the approved sheet.
   const plain = poster.layout(m);
-  assert.equal(plain.box.x, 64);
-  assert.equal(plain.box.y, 12);
+  assert.equal(plain.box.x, art.resolve().safeArea.left);
 });
 
 test('more exams make one taller sheet, never a second image', () => {
@@ -260,39 +311,72 @@ test('more exams make one taller sheet, never a second image', () => {
   assert.equal(many.compact, true, 'a long list switches to the compact row');
   assert.equal(few.compact, false);
   // Every row has room: the last row ends above the footer rule.
-  const lastBottom = many.cardsTop + 14 * many.cardH + 13 * many.gap;
+  const lastBottom = many.cardsTop + many.rows * many.cardH;
   assert.ok(lastBottom < many.footerTop, 'no row is drawn under the footer');
   assert.ok(many.footerTop + many.footerH <= many.height, 'the footer is inside the sheet');
 });
 
 test('any number of exams keeps one row each, with no overlap and no clipping', () => {
+  const ctx = fakeContext();
   for (let count = 1; count <= 40; count += 1) {
     const m = poster.model(payloadWithExams(count));
     assert.equal(m.exams.length, count, 'no exam is dropped from the model at ' + count);
-    const plan = poster.layout(m);
+    const plan = poster.layout(m, { measure: ctx });
     const area = { x: plan.box.x, y: plan.examsTop, width: plan.box.width, height: plan.examsH };
-    const info = exams.measure(m);
+    const info = exams.measure(m, { width: plan.box.width, measure: ctx });
 
     assert.equal(info.rows, count);
-    assert.equal(area.height, info.headH + count * info.rowHeight, 'the block is exactly its head plus its rows');
+    assert.equal(area.height, info.headH + info.tops[count - 1] + info.heights[count - 1], 'the block is exactly its head plus its rows');
     assert.ok(plan.footerTop >= area.y + area.height, 'the block ends above the footer at ' + count);
 
     for (let index = 0; index < count; index += 1) {
-      const top = exams.rowTop(area, index, count);
-      const bottom = top + info.rowHeight;
+      const top = exams.rowTop(area, info, index);
+      const bottom = top + info.heights[index];
       assert.ok(bottom <= area.y + area.height, 'row ' + index + ' stays inside the block at ' + count);
       if (index > 0) {
-        const previousBottom = exams.rowTop(area, index - 1, count) + info.rowHeight;
+        const previousBottom = exams.rowTop(area, info, index - 1) + info.heights[index - 1];
         assert.ok(top >= previousBottom, 'row ' + index + ' never overlaps the row above it at ' + count);
       }
     }
 
-    const { ctx, texts } = recordingContext();
-    exams.draw(ctx, m, area);
+    const { ctx: recorder, texts } = recordingContext();
+    exams.draw(recorder, m, area);
     for (const exam of m.exams) {
       assert.ok(texts.includes(exam.title), 'every title is drawn at ' + count + ': ' + exam.title);
     }
   }
+});
+
+test('a title too long for one line takes a second one and the row grows', () => {
+  const ctx = fakeContext();
+  const longTitle =
+    'آزمون جامع ریاضی پایهٔ ششم — فصل سوم: نسبت و تناسب، درصد و حل مسئله‌های ترکیبی';
+  const m = poster.model(
+    Object.assign({}, payload, {
+      exams: [
+        { title: longTitle, startsAt: '2027-01-02T09:00:00.000Z', durationMinutes: 45 },
+        { title: 'آزمون علوم', startsAt: '2027-01-03T09:00:00.000Z', durationMinutes: 30 }
+      ]
+    })
+  );
+  const width = poster.layout(m).box.width;
+  const info = exams.measure(m, { width, measure: ctx });
+
+  assert.equal(info.rows, 2);
+  assert.ok(info.heights[0] > info.rowHeight, 'the long title’s row is taller');
+  assert.equal(info.heights[1], info.rowHeight, 'the short title keeps the base height');
+
+  const area = { x: 260, y: 0, width, height: info.height };
+  const { ctx: recorder, texts } = recordingContext();
+  exams.draw(recorder, m, area);
+  const drawn = texts.join(' ');
+  assert.ok(drawn.includes('آزمون جامع'), 'the first part of the long title is drawn');
+  assert.ok(drawn.includes('مسئله'), 'the second part of the long title is drawn, not cut');
+  assert.ok(!texts.some((line) => line.endsWith('…')), 'a long title is wrapped, not trimmed');
+
+  // The row below starts after the taller row, so nothing is covered.
+  const firstBottom = exams.rowTop(area, info, 0) + info.heights[0];
+  assert.equal(exams.rowTop(area, info, 1), firstBottom);
 });
 
 test('a long school name shrinks to fit its column instead of being cut', () => {
@@ -333,7 +417,7 @@ test('the sheet carries the typographic brand and never draws a logo image', () 
   poster.draw(ctx, m, { plan: poster.layout(m) });
 
   assert.ok(texts.includes(poster.BRAND), 'the brand is drawn as the line «مرکز آزمون ایکس‌درس»');
-  assert.equal(images.length, 0, 'no image asset reaches the poster');
+  assert.equal(images.length, 0, 'no logo or image is drawn by the type layers');
 
   for (const exam of m.exams) {
     assert.ok(texts.includes(exam.title), 'every exam title is drawn in full: ' + exam.title);

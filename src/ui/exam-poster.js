@@ -10,10 +10,9 @@
  * The picture is three independent layers, composed here and nowhere else:
  *
  *   1. art       CM.examPosterBackground (src/ui/exam-poster-background.js)
- *                The page and every decorative mark: washes, rules, illustration.
- *                Today it paints the sheet's own white page; the final artwork
- *                drops in as that theme's `art` image file — a background with no
- *                text in it — and this engine does not change.
+ *                The page and every decorative mark: the approved Xdars artwork
+ *                (src/assets/exam-poster-background.png), or the plain branded
+ *                page when that file cannot load. It carries no text at all.
  *   2. content   CM.examPosterContent (src/ui/exam-poster-content.js)
  *                The variable facts: brand line, class, grade, subject, teacher,
  *                school, closing signature.
@@ -133,9 +132,11 @@
     const exams = examsLayer();
     const theme = art.resolve ? art.resolve(opts.theme) : null;
     const box = art.safeBox ? art.safeBox(theme, WIDTH) : { x: 0, y: 0, top: 0, bottom: 0, width: WIDTH };
-    const headerH = content.measureHeader(m);
-    const examBlock = exams.measure(m);
-    const footerH = content.measureFooter(m);
+    // The layers size themselves from the width the art allows, so a narrower
+    // safe area shrinks the whole block instead of pushing it over the artwork.
+    const headerH = content.measureHeader(m, { width: box.width });
+    const examBlock = exams.measure(m, { width: box.width, measure: opts.measure });
+    const footerH = content.measureFooter({ width: box.width });
 
     const headerTop = box.y;
     const examsTop = headerTop + headerH + (content.hasMeta(m) ? HEADER_GAP_WITH_META : HEADER_GAP);
@@ -170,7 +171,7 @@
   /** Draws the whole sheet, layer by layer, from the art up to the signature. */
   function draw(ctx, m, options) {
     const opts = options || {};
-    const plan = opts.plan || layout(m, opts);
+    const plan = opts.plan || layout(m, Object.assign({}, opts, { measure: opts.measure || ctx }));
     const theme = plan.theme || (artLayer().resolve ? artLayer().resolve(opts.theme) : null);
     const box = plan.box || { x: 0, y: 0, width: plan.width, bottom: 0 };
     const area = (top, height) => ({ x: box.x, y: top, width: box.width, height });
@@ -204,6 +205,21 @@
     }
   }
 
+  /**
+   * A context to measure text with before the sheet's size is known. The real
+   * canvas cannot be sized before its layout, so a scratch one does the
+   * measuring: a long exam title takes its second line here, in the layout,
+   * rather than at drawing time.
+   */
+  function measuringContext(canvas) {
+    if (canvas && typeof canvas.getContext === 'function') return canvas.getContext('2d');
+    if (root.document && typeof root.document.createElement === 'function') {
+      const scratch = root.document.createElement('canvas');
+      return scratch.getContext('2d');
+    }
+    return null;
+  }
+
   /** Draws the poster for a payload and returns the canvas that holds it. */
   async function render(payload, options) {
     const opts = options || {};
@@ -213,7 +229,7 @@
     // The artwork file, when a theme has one, is loaded before the sheet is
     // measured and drawn; a theme without art skips this entirely.
     await artLayer().prepare(theme);
-    const plan = layout(m, { theme });
+    const plan = layout(m, { theme, measure: measuringContext(opts.canvas) });
     await loadFonts();
     const canvas = opts.canvas || root.document.createElement('canvas');
     canvas.width = plan.width;
