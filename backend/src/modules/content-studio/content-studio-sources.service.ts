@@ -202,9 +202,6 @@ export class ContentStudioSourcesService {
       this.pdf.inspectUpload(buffer);
     } catch (error) {
       const code = error instanceof Error ? error.message : 'PDF_INVALID';
-      if (code === 'PDF_UNSAFE_CONTENT') {
-        throw errors.validation('این فایل حاوی محتوای فعال یا اجرایی است و برای پردازش پذیرفته نمی‌شود.');
-      }
       throw errors.validation('فایل انتخاب‌شده یک PDF معتبر نیست یا ساختار آن خراب است.');
     }
     const fileName = cleanText(body?.fileName || 'book.pdf', 255).replace(/[\\/]/g, '_') || 'book.pdf';
