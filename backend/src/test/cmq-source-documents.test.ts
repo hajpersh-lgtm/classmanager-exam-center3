@@ -84,6 +84,27 @@ test('PDF page limits are enforced before any page content is extracted', () => 
   assert.throws(() => extractPdfText(manyPagePdf(MAX_PDF_PAGES + 1)), /PDF_TOO_MANY_PAGES/);
 });
 
+/**
+ * The extractor never opens or runs PDF actions. Active-action metadata is
+ * retained as inert input while the bounded parser reads only page text.
+ */
+test('PDF action markers do not block safe, non-executing text extraction', () => {
+  const ordinary = textPdf('متن آموزشی قابل استخراج');
+  const withActionMetadata = ordinary
+    .toString('latin1')
+    .replace(
+      '/Type /Catalog /Pages 2 0 R',
+      '/Type /Catalog /Pages 2 0 R /OpenAction 6 0 R'
+    )
+    .replace(
+      'trailer\n',
+      '6 0 obj\n<< /Type /Action /S /JavaScript /JS (app.alert("ignored")) >>\nendobj\ntrailer\n'
+    );
+  const result = extractPdfText(Buffer.from(withActionMetadata, 'latin1'));
+  assert.equal(result.pageCount, 1);
+  assert.match(result.pages[0].text, /متن آموزشی قابل استخراج/);
+});
+
 /** A PDF whose only content is an image: the text layer a scan has. */
 function scannedPdf(): Buffer {
   const content = 'q 100 0 0 100 72 600 cm /Im1 Do Q';
