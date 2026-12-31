@@ -165,7 +165,11 @@ function readObjects(buffer: Buffer): Map<number, PdfObject> {
   const objectStreams = Array.from(map.values()).filter(
     (obj) => obj.stream && /\/Type\s*\/ObjStm\b/.test(obj.body)
   );
+  // Enforce an aggregate expansion budget as well as a per-container limit;
+  // otherwise many individually-small object streams could amplify one upload.
+  let objectStreamBudget = MAX_PDF_DECODED_BYTES;
   for (const container of objectStreams) {
+    if (objectStreamBudget <= 0) break;
     const countMatch = /\/N\s+(\d+)\b/.exec(container.body);
     const firstMatch = /\/First\s+(\d+)\b/.exec(container.body);
     if (!countMatch || !firstMatch || !container.stream) continue;
@@ -174,11 +178,13 @@ function readObjects(buffer: Buffer): Map<number, PdfObject> {
     if (!Number.isSafeInteger(count) || count < 1 || count > 20000 ||
         !Number.isSafeInteger(first) || first < 0) continue;
 
+    const expansionLimit = Math.min(MAX_PDF_STREAM_BYTES, objectStreamBudget);
     let decoded: Buffer;
     try {
       if (/\/FlateDecode\b/.test(container.body)) {
-        decoded = zlib.inflateSync(container.stream, { maxOutputLength: MAX_PDF_STREAM_BYTES });
+        decoded = zlib.inflateSync(container.stream, { maxOutputLength: expansionLimit });
       } else if (!/\/Filter\b/.test(container.body)) {
+        if (container.stream.length > expansionLimit) continue;
         decoded = container.stream;
       } else {
         continue;
@@ -186,7 +192,8 @@ function readObjects(buffer: Buffer): Map<number, PdfObject> {
     } catch {
       continue;
     }
-    if (decoded.length > MAX_PDF_STREAM_BYTES || first > decoded.length) continue;
+    if (decoded.length > expansionLimit || first > decoded.length) continue;
+    objectStreamBudget -= decoded.length;
     const header = decoded.subarray(0, first).toString('latin1').trim();
     const pairs = header.match(/\d+\s+\d+/g) || [];
     if (pairs.length < count) continue;
