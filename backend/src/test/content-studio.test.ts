@@ -7,7 +7,7 @@ import { Client } from 'pg';
  * Xdars AI Content Studio — end to end against real PostgreSQL.
  *
  * Covers the super-admin-only security matrix, private PDF storage and
- * extraction (normal, Persian, scanned, corrupt, unsafe), curriculum hierarchy,
+ * extraction (normal, Persian, scanned, corrupt, inert action metadata), curriculum hierarchy,
  * prompt-injection isolation, generation with a provider adapter, CMQ
  * compatibility, duplicate/contradiction detection, human approval and batch
  * approval rules, idempotent central-bank transfer, source licensing, separate
@@ -379,11 +379,17 @@ test('AI Content Studio — security, PDF processing, generation, review, transf
     const scannedPages = await call('GET', `/admin/content-studio/sources/${scannedReady.id}/pages`);
     assert.equal(scannedPages.body.items[0].isScanned, true);
 
-    // Corrupt and unsafe PDFs are refused with a controlled validation error.
+    // Corrupt files are refused, but action metadata is inert: the server
+    // never opens or executes it and still extracts the book's ordinary text.
     const corrupt = await uploadSource({ title: 'خراب' }, Buffer.from('this is not a pdf'));
     assert.equal(corrupt.status, 422, JSON.stringify(corrupt.body));
-    const unsafe = await uploadSource({ title: 'ناامن' }, unsafePdf());
-    assert.equal(unsafe.status, 422, JSON.stringify(unsafe.body));
+    const actionMetadata = await uploadSource({ title: 'کتاب با فراداده کنشی' }, unsafePdf());
+    assert.equal(actionMetadata.status, 201, JSON.stringify(actionMetadata.body));
+    const actionReady = await waitSource(actionMetadata.body.id, ['ready']);
+    assert.equal(actionReady.pageCount, 1);
+    const actionPages = await call('GET', `/admin/content-studio/sources/${actionReady.id}/pages`);
+    assert.equal(actionPages.status, 200, JSON.stringify(actionPages.body));
+    assert.match(actionPages.body.items[0].text, /Chapter 1/);
 
     // Replacing a version keeps the previous source row and its pages.
     const versionBase = await uploadSource({ title: 'نسخه‌آزمایی کتاب' }, textPdf(['Chapter 1: Fractions v1'], 'سلام کتاب ریاضی نسخه اول'));
