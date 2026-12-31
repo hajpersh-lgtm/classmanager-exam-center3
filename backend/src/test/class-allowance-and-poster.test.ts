@@ -498,7 +498,7 @@ test('class allowance and the class exam poster', async (t) => {
     //     construction; the poster query would drop it as well.
     const draft = await createExam(owner, 'آزمون پیش‌نویس', 30);
     const draftAssignment = await assign(owner, { examId: draft, classId: classA, durationMinutes: 30 });
-    assert.equal(draftAssignment.status, 400, JSON.stringify(draftAssignment.body));
+    assert.equal(draftAssignment.status, 422, JSON.stringify(draftAssignment.body));
 
     // 6 — another class's published exam: never on this poster.
     const otherClassExam = await createExam(owner, 'آزمون کلاس دیگر', 30);
@@ -593,7 +593,7 @@ test('class allowance and the class exam poster', async (t) => {
       undefined,
       stranger.token
     );
-    assert.equal(foreign.status, 400, JSON.stringify(foreign.body));
+    assert.equal(foreign.status, 422, JSON.stringify(foreign.body));
     assert.equal(foreign.body.error.code, 'VALIDATION_FAILED');
 
     // Reaching for another workspace's poster directly is a workspace gate.
@@ -622,6 +622,6 @@ test('class allowance and the class exam poster', async (t) => {
       undefined,
       owner.token
     );
-    assert.equal(missing.status, 400, JSON.stringify(missing.body));
+    assert.equal(missing.status, 422, JSON.stringify(missing.body));
   });
 });

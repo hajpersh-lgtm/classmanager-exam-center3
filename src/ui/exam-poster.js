@@ -178,6 +178,22 @@
     ctx.closePath();
   }
 
+  /**
+   * A value drawn at the largest size between `maxSize` and `minSize` that fits
+   * its box, so a long school name shrinks a little instead of losing its tail.
+   * Trimming with an ellipsis is the last resort, for a value that does not fit
+   * even at the smallest size.
+   */
+  function fitTextScaled(ctx, value, maxWidth, weight, maxSize, minSize) {
+    const source = String(value == null ? '' : value);
+    for (let size = maxSize; size >= minSize; size -= 1) {
+      ctx.font = font(weight, size);
+      if (ctx.measureText(source).width <= maxWidth) return { text: source, size };
+    }
+    ctx.font = font(weight, minSize);
+    return { text: fitText(ctx, value, maxWidth), size: minSize };
+  }
+
   /** Trims a string to the available width with an ellipsis, never mid-glyph. */
   function fitText(ctx, value, maxWidth) {
     const source = String(value == null ? '' : value);
@@ -327,9 +343,10 @@
       ctx.fillStyle = COLORS.muted;
       ctx.font = font(500, 20);
       ctx.fillText(chip.label, x + plan.chipWidth - 56, y + 36);
+      const fitted = fitTextScaled(ctx, chip.value, plan.chipWidth - 84, 700, 27, 17);
       ctx.fillStyle = COLORS.ink;
-      ctx.font = font(700, 27);
-      ctx.fillText(fitText(ctx, chip.value, plan.chipWidth - 84), x + plan.chipWidth - 56, y + 70);
+      ctx.font = font(700, fitted.size);
+      ctx.fillText(fitted.text, x + plan.chipWidth - 56, y + 70);
       ctx.restore();
     });
   }
@@ -525,10 +542,14 @@
     });
   }
 
-  /** `poster-<class>-<date>.png`, in Latin characters so every system saves it. */
+  /**
+   * `xdars-exam-poster-<jalali date>.png` — Latin letters and digits only, so
+   * every system saves it, and a Jalali stamp like the rest of the app's files.
+   */
   function fileName(m) {
-    const stamp = new Date().toISOString().slice(0, 10);
-    return 'xdars-exam-poster-' + stamp + '.png';
+    const U = util();
+    const stamp = typeof U.jalaliFileStamp === 'function' ? U.jalaliFileStamp(new Date()) : '';
+    return stamp ? 'xdars-exam-poster-' + stamp + '.png' : 'xdars-exam-poster.png';
   }
 
   function download(blob, name) {
@@ -575,7 +596,8 @@
     download,
     canShare,
     share,
-    fitText
+    fitText,
+    fitTextScaled
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.examPoster;
