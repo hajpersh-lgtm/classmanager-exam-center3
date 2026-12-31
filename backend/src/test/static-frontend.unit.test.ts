@@ -156,6 +156,7 @@ test('static: the host answers /robots.txt, noindexes pages and refuses a sitema
     // The API keeps its own paths and is never served as a file.
     const api = await fetch(base + '/api/v1/ping');
     assert.equal(api.status, 200);
+    assert.equal(api.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.deepEqual(await api.json(), { ok: true });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
