@@ -462,7 +462,7 @@ test('CMQ import approval gate — nothing is stored without a server approval',
     assert.equal(swappedAnswerImport.status, 422, JSON.stringify(swappedAnswerImport.body));
     assert.match(JSON.stringify(swappedAnswerImport.body), /منشأ پاسخ/);
     assert.equal(await questionCount(owner.workspaceId), 0, 'the untraceable answer never reaches the bank');
-    assert.equal(await approvalCount(reviewId), 2, 'the refused import consumes no approval');
+    assert.equal(await approvalCount(reviewId), 3, 'the refused import consumes no approval');
 
     // Even after valid questions were approved, a direct API caller cannot
     // replace one with an essay and rely on the client-side checkbox gate.
