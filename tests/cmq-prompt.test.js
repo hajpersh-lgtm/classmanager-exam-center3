@@ -60,12 +60,22 @@ test('the prompt evaluates all six types by their real structural requirements',
   assert.match(text, /به‌صورت تصادفی یا شبه‌تصادفی تصمیم بگیر هر واقعیت را/);
   assert.match(text, /صرفاً برای ایجاد تنوع، کلید آن‌ها را تغییر نده/);
   assert.match(text, /نادرستی آن با همان سند اثبات شود/);
-  assert.match(text, /fill_blank: فقط یک جای خالی در هر سؤال/);
+  assert.match(text, /fill_blank: فقط وقتی انتخاب کن که پاسخ دقیق حداکثر یک یا دو واژه باشد/);
   assert.match(text, /matching: فقط وقتی استفاده کن که دست‌کم دو جفت کامل و صریح/);
   assert.match(text, /numeric: فقط وقتی استفاده کن که داده‌ها و عملیات لازم/);
 });
 
-test('essay and short-answer sources are evaluated individually and never forced into blanks', () => {
+test('essay and short-answer sources are evaluated individually and never forced into blanks', () => {test('the two-word limit applies only to copied auto-grade prompts', () => {
+  const automatic = prompt.build();
+  const originalTypes = prompt.build({ autoGradeOnly: false });
+  assert.match(automatic, /پاسخ هر جای خالی باید دقیقاً یک یا دو واژه باشد/);
+  assert.match(automatic, /پاسخ سه واژه یا بیشتر مطلقاً برای fill_blank مجاز نیست/);
+  assert.match(automatic, /از هر سؤال اصلی منبع حداکثر یک سؤال جای‌خالی بساز/);
+  assert.doesNotMatch(originalTypes, /پاسخ سه واژه یا بیشتر مطلقاً برای fill_blank مجاز نیست/);
+  assert.match(originalTypes, /محدودیت دوواژه‌ای مخصوص تبدیل به تصحیح خودکار اعمال نمی‌شود/);
+});
+
+
   const text = prompt.build();
   assert.match(text, /تمام سؤال‌های تشریحی منبع را جداگانه بررسی کن/);
   assert.match(text, /به‌صورت پیش‌فرض به جای خالی تبدیل نکن/);
@@ -268,8 +278,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.1.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.1.0');
+test('prompt version 3.2.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.2.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
