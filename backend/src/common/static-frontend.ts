@@ -47,22 +47,23 @@ export function pageContentSecurityPolicy(connectSrc: string): string {
  * Indexation policy of the exam centre.
  *
  * exam.xdars.ir is an authenticated application, not a public site: every page
- * behind `/` is either a sign-in form or somebody's private data, and the only
- * "public" routes (`/c/<slug>` creator profiles, `/reset`) are still part of
- * that application rather than a marketing surface. So the whole host is closed
- * to crawlers, in three places that must agree:
+ * behind `/` is either a sign-in form or private data. The creator-profile
+ * (`/c/<slug>`) and reset routes are also part of the application, not public
+ * marketing pages. Every route must stay out of search results.
  *
- *  - this rules file (served at /robots.txt by this layer, by nginx from the
- *    published `public/robots.txt`, and by the preview server);
+ * Do not block crawling in robots.txt. A crawler blocked there cannot fetch a
+ * page to read its X-Robots-Tag or robots meta directive, so an old indexed URL
+ * can remain listed. Allow fetching, then noindex every page and API response:
+ *
+ *  - this rules file (served by this layer, nginx and the preview server);
  *  - `X-Robots-Tag: noindex, nofollow` on page and API responses
- *    (`pageSecurityHeaders`, `main.ts`, nginx), which is the header crawlers
- *    obey even when they have already fetched the URL;
- *  - `<meta name="robots">` in index.html, for a host that sends neither.
+ *    (`pageSecurityHeaders`, `main.ts`, nginx);
+ *  - `<meta name="robots">` in index.html as an additional page-level signal.
  *
  * `deploy/robots.txt` is the checked-in copy the static builds publish;
- * `tests/seo-indexation.test.js` fails if the two ever disagree.
+ * `tests/seo-indexation.test.js` fails if the policy sources drift apart.
  */
-export const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n';
+export const ROBOTS_TXT = 'User-agent: *\nAllow: /\n';
 
 /** Headers for the /robots.txt response: plain text, cacheable, not indexed. */
 export function robotsHeaders(): Record<string, string> {
