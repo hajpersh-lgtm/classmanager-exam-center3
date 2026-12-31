@@ -33,6 +33,50 @@
     { value: 'other', label: 'سایر' }
   ];
 
+  /**
+   * The grade the bank opens on.
+   *
+   * `null` means the teacher has not chosen one in this session yet, so the
+   * grade of the class they work in (or their profile's) seeds the filter. Once
+   * they pick a grade — including the empty «همه» — that choice is kept here and
+   * survives switching between the two bank tabs and re-rendering the page, so a
+   * re-render never throws the teacher's own selection away. It stays an
+   * ordinary filter: every grade remains reachable by changing it.
+   */
+  let chosenGrade = null;
+
+  function bankGrade(contextGrade) {
+    return chosenGrade == null ? contextGrade || '' : chosenGrade;
+  }
+
+  // The grade of the class the teacher works in, read once per session for the
+  // bank's starting filter. A failure to read the classes leaves the filter
+  // empty — the bank still opens, it just does not preselect a grade.
+  let contextGradePromise = null;
+  function loadContextGrade() {
+    if (!contextGradePromise) {
+      contextGradePromise = client()
+        .get(wsPath('/classes'))
+        .then((rows) => {
+          const list = (Array.isArray(rows) ? rows : (rows && rows.items) || []).filter(Boolean);
+          return (
+            CM.teacherDefaults.defaultGrade({
+              classes: list,
+              activeClassId: CM.teacherDefaults.resolveClass(list, state().session),
+              workspace: state().workspace,
+              session: state().session
+            }) || ''
+          );
+        })
+        .catch(() => {
+          // A later visit may succeed, so the next call tries again.
+          contextGradePromise = null;
+          return '';
+        });
+    }
+    return contextGradePromise;
+  }
+
   function ctx() {
     return CM.serverCtx;
   }
@@ -1102,9 +1146,19 @@
       const status = h('span', { class: 'muted small' });
       const pagerHost = h('div');
       const errorHost = h('div');
+      // The questions the teacher ticked in this list, by id. It survives paging
+      // and filtering inside the tab, and is emptied by a bulk action, so a
+      // second operation can never repeat the first one.
+      const selection = new Map();
+      const bulkHost = h('div');
+      const bulkResultHost = h('div');
       const sortSelect = D.select(SORT_OPTIONS, 'newest');
       const filters = createFilters(catalog, {
+        values: { grade: bankGrade(await loadContextGrade()) },
         onChange: () => {
+          // The teacher's own pick is remembered for the next render and the
+          // other tab; an empty pick («همه») is a real choice too.
+          chosenGrade = filters.tax.values().grade;
           view.page = 1;
           load();
         }
@@ -1140,9 +1194,11 @@
                 hasFilters(values) ? 'فیلترها را تغییر دهید یا پاک کنید.' : 'نخستین سؤال را بسازید و بعد می‌توانید آن را به آزمون‌ها اضافه کنید.'
               )
             );
+            renderBulkBar();
             return;
           }
           ctx().setView(grid, result.items.map((row) => personalCard(row)));
+          renderBulkBar();
           pagerInto(pagerHost, result, (next) => {
             view.page = next;
             load();
@@ -1162,13 +1218,154 @@
         }
       }
 
+      /** Keeps the tick of one card in step with the selection it belongs to. */
+      function toggleSelected(row, on) {
+        if (on) selection.set(row.id, row);
+        else selection.delete(row.id);
+        renderBulkBar();
+      }
+
+      /**
+       * The toolbar above the list: how many questions are selected and the two
+       * operations that act on the whole selection. Both are server operations —
+       * the browser only names the ids, and the API checks ownership, the shared
+       * bank gate and duplicates for every one of them.
+       */
+      function renderBulkBar() {
+        const size = selection.size;
+        bulkHost.textContent = '';
+        bulkHost.appendChild(
+          h(
+            'div',
+            { class: 'bank-bulk-bar' + (size ? ' is-active' : '') },
+            h('span', { class: 'bank-bulk-count', role: 'status', text: size ? U.faNum(size) + ' سؤال انتخاب شده' : 'برای عملیات گروهی، سؤال‌ها را انتخاب کنید.' }),
+            D.button('حذف گروهی', {
+              variant: 'ghost',
+              small: true,
+              icon: 'trash',
+              disabled: !size,
+              onclick: () => bulkArchive()
+            }),
+            D.button('افزودن به بانک اشتراکی', {
+              variant: 'secondary',
+              small: true,
+              icon: 'publish',
+              disabled: !size,
+              onclick: () => bulkPublish()
+            }),
+            size
+              ? D.button('پاک‌کردن انتخاب', {
+                  variant: 'ghost',
+                  small: true,
+                  onclick: () => {
+                    selection.clear();
+                    Array.from(grid.querySelectorAll('input.bank-select')).forEach((input) => {
+                      input.checked = false;
+                    });
+                    Array.from(grid.querySelectorAll('.bank-card.is-selected')).forEach((card) => card.classList.remove('is-selected'));
+                    renderBulkBar();
+                  }
+                })
+              : null
+          )
+        );
+      }
+
+      /** Removes every selected question from the personal bank, once confirmed. */
+      async function bulkArchive() {
+        const ids = Array.from(selection.keys());
+        if (!ids.length) return;
+        const ok = await D.confirmDialog({
+          title: 'حذف سؤال‌ها',
+          message:
+            ids.length === 1
+              ? 'یک سؤال انتخاب‌شده از بانک شما حذف شود؟'
+              : U.faNum(ids.length) + ' سؤال انتخاب‌شده از بانک شما حذف شوند؟',
+          detail: 'سؤال از بانک شما و از بانک اشتراکی خارج می‌شود. آزمون‌های منتشرشده، پاسخ‌ها و نمره‌های ثبت‌شده دست‌نخورده می‌مانند.',
+          danger: true,
+          confirmText: 'حذف'
+        });
+        if (!ok) return;
+        ctx().withBusy(null, async () => {
+          try {
+            const result = await client().post(wsPath('/questions/bulk-archive'), { ids });
+            const removed = Number(result && result.archivedCount) || ids.length;
+            selection.clear();
+            bulkResultHost.textContent = '';
+            D.toast(removed === 1 ? 'سؤال حذف شد.' : 'سؤالات حذف شدند.', 'success');
+            show('personal');
+          } catch (error) {
+            D.toast(error.message || 'حذف سؤال‌ها انجام نشد.', 'error');
+          }
+        })();
+      }
+
+      /** Adds every selected question to the shared bank and reports each result. */
+      async function bulkPublish() {
+        const ids = Array.from(selection.keys());
+        if (!ids.length) return;
+        const ok = await D.confirmDialog({
+          title: 'افزودن به بانک اشتراکی',
+          message:
+            ids.length === 1
+              ? 'یک سؤال انتخاب‌شده به بانک اشتراکی افزوده شود؟'
+              : U.faNum(ids.length) + ' سؤال انتخاب‌شده به بانک اشتراکی افزوده شوند؟',
+          detail: 'سؤال‌هایی که از قبل در بانک اشتراکی هستند یا محتوای یکسان دارند دوباره ثبت نمی‌شوند.',
+          confirmText: 'افزودن به بانک اشتراکی'
+        });
+        if (!ok) return;
+        ctx().withBusy(null, async () => {
+          try {
+            const result = await client().post(wsPath('/questions/bulk-publish'), { ids });
+            const published = Number(result && result.publishedCount) || 0;
+            const duplicate = Number(result && result.duplicateCount) || 0;
+            const failed = Number(result && result.failedCount) || 0;
+            selection.clear();
+            bulkResultHost.textContent = '';
+            bulkResultHost.appendChild(
+              h(
+                'div',
+                { class: 'notice ' + (failed ? 'notice-warn' : 'notice-info'), role: 'status' },
+                h('span', {
+                  text:
+                    'نتیجهٔ افزودن به بانک اشتراکی — موفق: ' +
+                    U.faNum(published) +
+                    ' · تکراری: ' +
+                    U.faNum(duplicate) +
+                    ' · ناموفق: ' +
+                    U.faNum(failed)
+                }),
+                failed
+                  ? h('ul', { class: 'cmq-issue-list is-warn' }, result.failed.slice(0, 5).map((row) => h('li', { text: row.message || 'انتشار انجام نشد.' })))
+                  : null
+              )
+            );
+            D.toast(failed ? 'برخی سؤال‌ها به بانک اشتراکی افزوده نشدند.' : 'سؤال‌ها به بانک اشتراکی افزوده شدند.', failed ? 'error' : 'success');
+            await load();
+          } catch (error) {
+            D.toast(error.message || 'افزودن به بانک اشتراکی انجام نشد.', 'error');
+          }
+        })();
+      }
+
       function personalCard(row) {
         return h(
           'article',
-          { class: 'bank-card' },
+          { class: 'bank-card' + (selection.has(row.id) ? ' is-selected' : '') },
           h(
             'div',
             { class: 'bank-card-head' },
+            h('input', {
+              type: 'checkbox',
+              class: 'bank-select',
+              checked: selection.has(row.id),
+              'aria-label': 'انتخاب سؤال',
+              onchange: (event) => {
+                toggleSelected(row, event.target.checked);
+                const card = event.target.closest ? event.target.closest('.bank-card') : null;
+                if (card) card.classList.toggle('is-selected', event.target.checked);
+              }
+            }),
             h(
               'div',
               { class: 'bank-card-title' },
@@ -1235,16 +1432,22 @@
               icon: 'trash',
               onclick: async () => {
                 const ok = await D.confirmDialog({
-                  title: 'بایگانی سؤال',
-                  message: 'این سؤال از بانک بایگانی و از بانک اشتراکی خارج شود؟ آزمون‌های منتشرشده دست‌نخورده می‌مانند.',
+                  title: 'حذف سؤال',
+                  message: 'این سؤال از بانک شما و از بانک اشتراکی خارج شود؟',
+                  detail: 'آزمون‌های منتشرشده، پاسخ‌ها و نمره‌های ثبت‌شده دست‌نخورده می‌مانند.',
                   danger: true,
-                  confirmText: 'بایگانی'
+                  confirmText: 'حذف'
                 });
                 if (!ok) return;
                 ctx().withBusy(null, async () => {
-                  await client().del('/questions/' + row.id);
-                  D.toast('سؤال بایگانی شد.', 'success');
-                  show('personal');
+                  try {
+                    await client().del('/questions/' + row.id);
+                    D.toast('سؤال حذف شد.', 'success');
+                    selection.delete(row.id);
+                    show('personal');
+                  } catch (error) {
+                    D.toast(error.message || 'حذف سؤال انجام نشد.', 'error');
+                  }
                 })();
               }
             })
@@ -1258,6 +1461,8 @@
           { class: 'card' },
           h('div', { class: 'card-head' }, h('h3', { text: 'بانک سؤال شخصی' }), h('div', { class: 'inline' }, count, D.button('سؤال جدید', { icon: 'plus', onclick: () => openForm(null, () => show('personal')) }))),
           filters.el,
+          bulkHost,
+          bulkResultHost,
           h('div', { class: 'bank-list-head' }, status, h('div', { class: 'bank-filter-actions' }, h('span', { class: 'muted small', text: 'مرتب‌سازی' }), sortSelect)),
           errorHost,
           grid,
@@ -1269,6 +1474,7 @@
         view.page = 1;
         load();
       });
+      renderBulkBar();
       await load();
     }
 
