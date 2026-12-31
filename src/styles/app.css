@@ -1405,6 +1405,56 @@ input.runner-answer { min-height: 48px; }
   .validation-row-head { flex-direction: column; align-items: flex-start; }
 }
 
+/* Game preparation studio — three paths above the game bank */
+.game-studio { display: flex; flex-direction: column; gap: 12px; }
+.game-studio-head h3 { margin: 0 0 4px; font-size: var(--text-lg); }
+.game-studio-head p { margin: 0; }
+.studio-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.studio-card {
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+  border: 1px solid var(--line); border-radius: var(--radius-lg);
+  padding: 14px; background: var(--surface);
+}
+.studio-card-icon {
+  display: grid; place-items: center; width: 40px; height: 40px; border-radius: 12px;
+  background: var(--grad-brand-soft); color: var(--brand-600);
+}
+.studio-card-title { margin: 0; font-size: var(--text-md); line-height: 1.6; }
+.studio-card-text { margin: 0; color: var(--ink-2); font-size: var(--text-sm); line-height: 1.9; }
+.studio-card-steps { margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: var(--text-xs); line-height: 2; }
+.studio-card .btn { width: 100%; min-height: 44px; margin-top: auto; }
+.studio-foot { margin: 0; }
+.studio-steps { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.studio-step {
+  flex: none; padding: 5px 10px; border-radius: 999px; font-size: var(--text-xs);
+  background: var(--bg); border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
+}
+.studio-step.active { background: var(--brand-50); border-color: var(--brand-300); color: var(--brand-700); font-weight: var(--weight-semibold); }
+.studio-step.done { color: var(--brand-600); }
+.studio-panel { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.studio-panel .form-grid { gap: 10px; }
+.studio-file { display: flex; flex-direction: column; gap: 8px; }
+.studio-file-info {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg);
+}
+.studio-file-info strong { font-size: var(--text-sm); word-break: break-all; }
+.studio-output { display: flex; flex-direction: column; gap: 8px; }
+.studio-output .btn { align-self: flex-start; }
+.studio-output .prompt-output { min-height: 260px; }
+.studio-error:empty { display: none; }
+.game-local-preview { display: flex; flex-direction: column; gap: 8px; }
+.game-local-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.game-local-preview-host { margin-top: 4px; }
+.game-local-preview .game-progress { margin: 0; }
+@media (min-width: 720px) {
+  .studio-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .studio-output .prompt-output { min-height: 200px; }
+  .studio-card .btn { font-size: var(--text-base); }
+}
+
 /* ==========================================================================
    Dashboard, auth and shared surfaces (brand v3)
    The dashboard is the first impression: a calm hero, real metrics, recent

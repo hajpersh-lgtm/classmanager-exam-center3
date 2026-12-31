@@ -131,6 +131,65 @@ send('game_completed', { score: 7, maxScore: 10 });
 The player also has a «پایان بازی» button that finishes the attempt even if the
 game never reports completion.
 
+## Game preparation studio
+
+The game bank opens with «استودیوی آماده‌سازی بازی» (`src/ui/game-studio.js`):
+three independent paths that all end in this same bank. The native Xdars game
+builder keeps its own button («ساخت بازی بومی ایکس‌درس») and is not replaced.
+
+| Path | What it does | What it produces |
+| --- | --- | --- |
+| ۱. «بازی آماده دارم» | Reads the chosen ZIP/HTML locally, shows the structural report, then asks for optional educational fields. | `CM.html5Prompt.buildConversionPrompt(...)` — a prompt that repairs *the same game*: logic, stages and answers preserved; teacher/school identity, logos and personal data removed; mandatory licences kept; a single standalone `index.html` first and a ZIP only as an explained exception; the real bridge below. |
+| ۲. «می‌خواهم بازی جدید بسازم» | Four short steps (educational context, idea and genre, look and feel, scoring and output). | `CM.html5Prompt.buildCreationPrompt(...)` — a complete `<xdars_game_creation_spec version="1.0">` XML document with `role`, `mission`, `educational_context`, `learning_design`, `game_concept`, `game_mechanics`, `content_specification`, `visual_design`, `audio_design`, `mobile_first_requirements`, `accessibility`, `technical_architecture`, `xdars_bridge`, `quality_assurance` and `output_contract`. |
+| ۳. «بازی ساخته‌شده را بارگذاری کن» | Validates the file locally, runs it in the sandboxed local preview below, and only after the teacher confirms hands it to the existing upload dialog. | A package uploaded through `POST workspaces/:workspaceId/game-packages` and a draft game, exactly as before. |
+
+Neither generator calls an AI provider: the prompt is built in the browser and
+the teacher pastes it into the tool of their choice. In path 1 the file itself
+is never sent anywhere — the prompt tells the teacher to attach it themselves.
+
+Both generators use `BRIDGE_SNIPPET` from `src/core/html5-prompt.js` verbatim,
+so the channel, version, nonce, attempt id and the six message types are always
+the ones the player and the API implement.
+
+### XML generation
+
+Every teacher value goes through `escapeXml()` (`&`, `<`, `>`, `"`, `'` escaped,
+control characters XML 1.0 forbids dropped, length bounded), so an answer
+containing `<script>` or `&` cannot break the document or inject a directive
+element. The bridge snippet is embedded in a CDATA block, which is why the
+document stays well formed while carrying real JavaScript.
+`tests/game-creation-prompt.test.js` parses the output with a strict reader
+rather than pattern-matching it.
+
+### Local preview (before any upload)
+
+`src/ui/game-local-preview.js` runs the teacher's own file without a server:
+
+- the package is read locally (`CM.html5Package.inspect` for the report,
+  `readFiles` for the bytes) and the document is assembled in memory;
+- local stylesheets and scripts are inlined, local images/audio/fonts become
+  data URIs, and every reference that cannot be resolved is reported instead of
+  being fetched;
+- the document is loaded into an iframe with
+  `sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock"` — no
+  `allow-same-origin`, so the game runs on an opaque origin and cannot reach the
+  app's DOM, cookies or storage;
+- the document carries its own policy (`default-src 'none'`, `connect-src
+  'none'`, `frame-src 'none'`, `form-action 'none'`) injected before the game's
+  own scripts, so it cannot reach the network even if it asks to. The page
+  policy is unchanged: the preview frame is a `blob:` URL the page created, and
+  no application CSP or frame protection is relaxed for it;
+- the parent accepts bridge messages only from that exact frame and only for the
+  nonce it generated; a preview result is displayed as status and never stored
+  as an attempt — no endpoint is called while previewing;
+- closing the preview revokes the object URL, blanks the frame and removes the
+  listener.
+
+This is a different thing from the server preview (`POST games/:id/preview-token`):
+that one streams a stored package with a capability token and is the only
+preview of a saved game. A package whose structure cannot be previewed is
+reported as such — never shown as a successful preview.
+
 ## Result modes
 
 | Mode | Stored result | Shown to the student |
@@ -155,3 +214,10 @@ level, and the report UI labels it. A game can only report a score in
   API); they are not part of the offline standalone build.
 - There is no automatic screenshot or headless play-through of an uploaded
   game; the teacher preview is the review step.
+- The local preview is best-effort by design: a package that loads its assets
+  from JavaScript at runtime (a `fetch` or a path built in code) is blocked by
+  the preview policy and the studio says so. Structure that cannot be assembled
+  safely is reported, never previewed as if it worked.
+- The local preview shows the game, not the server verdict: the API validation
+  (with the teacher's result mode) remains the authoritative check, and a game
+  whose score is self-reported still needs the real bridge in its own file.

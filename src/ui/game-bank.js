@@ -450,7 +450,7 @@
     ], filters.status);
     statusSelect.addEventListener('change', () => { filters.status = statusSelect.value; render(body); });
 
-    const createButton = D.button('ساخت بازی جدید', {
+    const createButton = D.button('ساخت بازی بومی ایکس‌درس', {
       icon: 'plus',
       onclick: () => CM.gameBuilder.open({
         client: client(),
@@ -473,6 +473,16 @@
     const children = [
       CM.serverCtx.pageHead('بانک بازی‌های آموزشی', 'بازی بومی بسازید یا بازی HTML5 آماده را بارگذاری و تخصیص دهید.', [uploadButton, createButton, promptButton])
     ];
+    // The preparation studio sits above the bank: three independent paths that
+    // all end in this same bank (see src/ui/game-studio.js). The native builder
+    // keeps its own button in the page head.
+    if (CM.gameStudio) {
+      children.push(CM.gameStudio.section({
+        catalog: catalog,
+        classes: classes,
+        onUpload: () => CM.serverCtx.renderTeacher('games')
+      }));
+    }
     const updateCard = updatesCard(updates);
     if (updateCard) children.push(updateCard);
     children.push(

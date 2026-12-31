@@ -149,11 +149,16 @@
 
   /**
    * Opens the upload/replace dialog.
-   * options: { game?, onSaved }
+   * options: { game?, file?, report?, onSaved }
+   *
+   * `file` and `report` are how the game preparation studio hands over a file it
+   * already read and checked locally (path 3): the teacher has seen the local
+   * report and the sandboxed preview, and only this dialog sends the bytes.
    */
   function open(options) {
     const opts = options || {};
     const game = opts.game || null;
+    const presetFile = opts.file || null;
     const fields = formFields(game);
     const fileInput = h('input', { type: 'file', accept: '.zip,.html,.htm,application/zip,text/html', class: 'input-file' });
     const reportHost = h('div', { class: 'validation-host' });
@@ -175,7 +180,7 @@
       setError('');
       const meta = collect(fields);
       if (!meta.title) return setError('نام بازی الزامی است.');
-      const file = fileInput.files && fileInput.files[0];
+      const file = presetFile || (fileInput.files && fileInput.files[0]);
       if (!game && !file) return setError('فایل بازی (ZIP یا HTML) را انتخاب کنید.');
       if (file && !/\.(zip|html?)$/i.test(file.name)) return setError('فقط فایل ZIP یا HTML پذیرفته می‌شود.');
       if (file && file.size > CM.html5Package.LIMITS.maxPackageBytes) {
@@ -225,10 +230,18 @@
       D.field('توضیح', fields.description),
       D.field('راهنمای دانش‌آموز', fields.instructions),
       D.field('مدل نتیجه', fields.resultMode, 'بازی‌های بارگذاری‌شده هرگز «تأییدشده توسط سرور» نیستند؛ امتیاز بازی خودگزارش‌شده است یا بازی بدون امتیاز.'),
-      D.field(game ? 'جایگزینی بسته (اختیاری)' : 'فایل بازی *', fileInput, 'ZIP با index.html در ریشه، یا یک فایل HTML مستقل. حداکثر ۲۵ مگابایت.'),
+      presetFile
+        ? D.field('فایل انتخاب‌شده', h('div', { class: 'studio-file-info' },
+            h('span', { class: 'badge badge-violet', text: /\.zip$/i.test(presetFile.name) ? 'ZIP' : 'HTML' }),
+            h('strong', { text: presetFile.name }),
+            h('span', { class: 'muted small', text: Math.max(1, Math.round(presetFile.size / 1024)) + ' کیلوبایت' })
+          ), 'همین فایل پس از تأیید شما به سرور فرستاده می‌شود.')
+        : D.field(game ? 'جایگزینی بسته (اختیاری)' : 'فایل بازی *', fileInput, 'ZIP با index.html در ریشه، یا یک فایل HTML مستقل. حداکثر ۲۵ مگابایت.'),
       reportHost
     ]);
-    if (game && game.packageId) {
+    if (opts.report) {
+      renderReport(opts.report, reportHost);
+    } else if (game && game.packageId) {
       client().get('/game-packages/' + game.packageId).then((pkg) => {
         renderReport(pkg.validation, reportHost);
       }).catch(() => {});
