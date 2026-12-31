@@ -65,7 +65,7 @@ test('the prompt evaluates all six types by their real structural requirements',
   assert.match(text, /numeric: فقط وقتی استفاده کن که داده‌ها و عملیات لازم/);
 });
 
-test('essay and short-answer sources are evaluated individually and never forced into blanks', () => {test('the two-word limit applies only to copied auto-grade prompts', () => {
+test('the two-word limit applies only to copied auto-grade prompts', () => {
   const automatic = prompt.build();
   const originalTypes = prompt.build({ autoGradeOnly: false });
   assert.match(automatic, /پاسخ هر جای خالی باید دقیقاً یک یا دو واژه باشد/);
@@ -75,7 +75,7 @@ test('essay and short-answer sources are evaluated individually and never forced
   assert.match(originalTypes, /محدودیت دوواژه‌ای مخصوص تبدیل به تصحیح خودکار اعمال نمی‌شود/);
 });
 
-
+test('essay and short-answer sources are evaluated individually and never forced into blanks', () => {
   const text = prompt.build();
   assert.match(text, /تمام سؤال‌های تشریحی منبع را جداگانه بررسی کن/);
   assert.match(text, /به‌صورت پیش‌فرض به جای خالی تبدیل نکن/);
