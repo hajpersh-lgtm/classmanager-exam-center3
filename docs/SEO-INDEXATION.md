@@ -8,10 +8,12 @@ opposite ways by search engines:
 | `exam.xdars.ir` (this repository) | authenticated application: sign-in, teacher/student/admin dashboards, exam attempts, private data | **not indexed at all** |
 | `xdars.ir` (separate landing repository) | public marketing/landing page | indexed, with its own canonical, description, Open Graph, structured data and sitemap |
 
-The rule for the exam centre is therefore: no crawlable content, no sitemap, and
-no page of it may appear in a result list. `/c/<slug>` (creator profile) and
-`/reset` are rendered without a session, but they are still part of the
-application — they are closed by the same rule.
+The exam centre must stay out of search results and must not publish a
+sitemap. Crawling is allowed only so search engines can fetch the
+`X-Robots-Tag: noindex, nofollow` header and the page-level robots meta tag.
+Blocking the host in `robots.txt` would prevent Google from reading those
+directives and could leave a previously indexed URL listed. `/c/<slug>`
+(creator profiles) and `/reset` are also application routes and remain noindex.
 
 ## Where the rule lives
 
@@ -21,7 +23,7 @@ one of them drifts.
 
 | Place | What it does | File |
 | --- | --- | --- |
-| rules file (checked in) | `User-agent: *` / `Disallow: /` | `deploy/robots.txt` |
+| rules file (checked in) | `User-agent: *` / `Allow: /` so crawlers can read noindex headers | `deploy/robots.txt` |
 | production build | copies the rules file into `public/robots.txt`, which nginx serves through its `try_files` fallback | `tools/build-frontend.mjs` |
 | nginx image | `add_header X-Robots-Tag "noindex, nofollow" always;` (server level, repeated in `/api/` because `add_header` there disables inheritance) and `location = /sitemap.xml { return 404; }` | `deploy/nginx.conf` |
 | cPanel / LiteSpeed (Passenger) | the in-process static layer generates `/robots.txt` from `ROBOTS_TXT`, answers `/sitemap.xml` with 404, and sends `X-Robots-Tag` with every page response | `backend/src/common/static-frontend.ts` |
@@ -29,9 +31,10 @@ one of them drifts.
 | sandbox preview | serves `deploy/robots.txt` at `/robots.txt` and sends the same header, so a local check matches production | `tools/dev-server.mjs` |
 | the page itself | `<meta name="robots" content="noindex, nofollow">` for a host that sends neither header nor rules file | `index.html` |
 
-`X-Robots-Tag` is what stops a URL that is already known to a crawler (an old
-link, a redirect, a mention in the landing page) from being listed. `robots.txt`
-alone only prevents the *next* fetch, so both are sent.
+`X-Robots-Tag` is what keeps a fetched URL out of search results. The
+`robots.txt` file deliberately allows crawling so Google can read that header
+on every page and API response. A `Disallow` rule here would hide the noindex
+signal from Google and could leave an older listing in place.
 
 ## Verifying
 
@@ -42,7 +45,12 @@ curl -sS -D - https://exam.xdars.ir/robots.txt
 # Content-Type: text/plain            (the in-process layer adds "; charset=utf-8")
 # X-Robots-Tag: noindex, nofollow
 # User-agent: *
-# Disallow: /
+# Allow: /
+
+# crawling is allowed so Google can read the noindex response header
+curl -sS https://exam.xdars.ir/robots.txt
+# User-agent: *
+# Allow: /
 
 # every page is marked noindex
 curl -sS -D - -o /dev/null https://exam.xdars.ir/
@@ -59,9 +67,11 @@ subdomain of a two-origin deployment) serves no page tree, so `/robots.txt`
 there is a 404 — but every response it does send, including `/health`, carries
 `X-Robots-Tag: noindex, nofollow`.
 
-If a search engine has already listed a page, `noindex` removes it on the next
-crawl. Nothing here needs a "URL removal" request, but a listing that must
-disappear today can be removed in Search Console by hand.
+If a search engine has already listed a page, it must fetch the URL again to
+read `noindex`. The open crawl rule and response headers make that possible.
+After the next crawl, Google can remove the URL from results. A temporary
+Search Console removal request can hide an urgent listing sooner, but it does
+not replace the permanent noindex signal.
 
 ## What the landing repository must fix (cannot be edited from here)
 
