@@ -164,7 +164,11 @@ test('no prompt section still permits a single-statement true/false question', (
 test('the batch contract names the outer ZIP layout and every per-file report field', () => {
   const text = prompt.build();
   assert.match(text, /├── packages\//);
-  assert.match(text, /01-<نام-ایمن-فایل>\.cmq\.zip/);
+  assert.match(text, /01-<پایه>-<درس>\.cmq\.zip/);
+  // A single package is named after the real grade and subject of that package,
+  // so the teacher sees a meaningful Persian name instead of a generic one.
+  assert.match(text, /«CMQ-<پایه>-<درس>\.cmq\.zip»/);
+  assert.match(text, /همهٔ نام‌های فارسی را با کدگذاری UTF-8 در ZIP بنویس/);
   assert.match(text, /├── batch-manifest\.json/);
   assert.match(text, /└── batch-report\.md/);
   for (const field of ['sourceFile', 'outputPackage', 'status', 'questionCount', 'grade', 'subject', 'chapter']) {

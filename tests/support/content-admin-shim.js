@@ -106,6 +106,11 @@ if (!globalThis.document) {
     createTextNode: (text) => { const node = new FakeNode('#text'); node.textContent = text; return node; },
     createElementNS: (_ns, tag) => new FakeNode(tag),
     importNode: (node) => node,
+    // The shell keeps a scroll position by reading the live nav before it
+    // rebuilds it, so the shim's document answers a selector the way its own
+    // nodes do: nothing is found, and the caller falls back to its default.
+    querySelector: () => null,
+    querySelectorAll: () => [],
     addEventListener() {},
     removeEventListener() {},
     dispatchEvent() {}
