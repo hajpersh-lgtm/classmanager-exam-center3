@@ -3,17 +3,19 @@
  * Indexation of the exam centre (exam.xdars.ir).
  *
  * The exam centre is an authenticated application, not a public site: every page
- * behind `/` is a sign-in form or private data. It must therefore not appear in
- * search results at all, and it must not publish a sitemap. The public landing
- * page is a separate repository and is indexed on its own terms
- * (docs/SEO-INDEXATION.md).
+ * behind `/` is a sign-in form or private data. It must not appear in search
+ * results and it must not publish a sitemap. The public landing page is a
+ * separate repository and is indexed on its own terms (docs/SEO-INDEXATION.md).
  *
- * The rule is stated in four places that have to agree, because the app is
- * served by four different things: nginx in the image, the in-process static
- * layer on cPanel/Passenger, the preview server in the sandbox, and the API
- * itself. These tests check that the sources agree; the served behaviour is
- * exercised over loopback in backend/src/test/static-frontend.unit.test.ts
- * (root tests may not open a network connection — tests/release-readiness.test.js).
+ * Crawling is allowed only so Google can fetch the noindex directives. Blocking
+ * the host in robots.txt would prevent Google from reading those directives and
+ * could leave an old URL in search results.
+ *
+ * The noindex policy is repeated across nginx, the in-process cPanel/Passenger
+ * layer, the sandbox preview server and the API. These tests check that the
+ * sources agree; served behaviour is exercised over loopback in
+ * backend/src/test/static-frontend.unit.test.ts (root tests may not open a
+ * network connection — tests/release-readiness.test.js).
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -23,14 +25,15 @@ const path = require('node:path');
 const root = path.join(__dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-/** The only correct rules file for this host: close everything, publish nothing. */
-const ROBOTS_TXT = 'User-agent: *\nDisallow: /\n';
+/** Let crawlers fetch the per-response noindex directives; publish no sitemap. */
+const ROBOTS_TXT = 'User-agent: *\nAllow: /\n';
 const NOINDEX = 'noindex, nofollow';
 
-test('seo: the checked-in rules file closes the whole application host', () => {
+test('seo: crawlers may read noindex directives but the host publishes no sitemap', () => {
   assert.equal(read('deploy/robots.txt'), ROBOTS_TXT);
-  // No allow-list and no sitemap pointer: there is nothing here to crawl.
-  assert.equal(/^\s*Allow:/im.test(ROBOTS_TXT), false);
+  assert.match(ROBOTS_TXT, /^User-agent: \*\nAllow: \/\n$/);
+  // A Disallow would stop Google from fetching the noindex header.
+  assert.equal(/^\s*Disallow:/im.test(ROBOTS_TXT), false);
   assert.equal(/^\s*Sitemap:/im.test(ROBOTS_TXT), false);
 });
 
