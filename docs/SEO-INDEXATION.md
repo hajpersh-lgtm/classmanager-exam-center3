@@ -73,49 +73,63 @@ After the next crawl, Google can remove the URL from results. A temporary
 Search Console removal request can hide an urgent listing sooner, but it does
 not replace the permanent noindex signal.
 
-## What the landing repository must fix (cannot be edited from here)
+## Landing audit against the published pages (2026-12-31)
 
-The landing site is a separate repository. This repository cannot change it;
-the list below is what its owner has to apply there. It is a checklist, not a
-patch.
+The landing site is a separate repository. This repository cannot change it, so
+the audit below records what the published pages already satisfy and what is
+still open for that repository's owner. Evidence is the HTML served by
+`https://xdars.ir/` on 2026-12-31 — read through an HTTP proxy, because the
+sandbox cannot open a TCP connection to that host. Nothing here is inferred
+from the landing source, which this repository does not contain. The home
+page's raw HTML exceeded the proxy's size limit, so its body was read from the
+rendered DOM; the two product pages were read as raw HTML.
 
-- [ ] **`robots.txt`** — `User-agent: *` / `Allow: /` plus
-      `Sitemap: https://xdars.ir/sitemap.xml`. Do **not** disallow anything that
-      carries a canonical or a meta description.
-- [ ] **`sitemap.xml`** — one entry per public landing URL, absolute `https://`
-      URLs, `<lastmod>` in W3C date form, no `exam.xdars.ir` URL in it (that host
-      is noindex; listing it only spends crawl budget), and the file referenced
-      from `robots.txt` and from Search Console.
-- [ ] **canonical** — a self-referencing
-      `<link rel="canonical" href="https://xdars.ir/…">` on every page, with the
-      final trailing-slash form used consistently (`/` vs `''`), and no canonical
-      pointing at `exam.xdars.ir`.
-- [ ] **title and meta description** — unique per page, 50–60 characters for the
-      title, 120–160 for the description, in Persian, written for a human
-      deciding whether to sign up (not a keyword list).
-- [ ] **Open Graph and Twitter cards** — `og:type`, `og:site_name`, `og:title`,
-      `og:description`, `og:url` (matching the canonical), `og:image` (absolute
-      `https://` URL, 1200×630, under ~1 MB) and `twitter:card`. Without them a
-      shared link renders as a bare URL.
-- [ ] **structured data** — JSON-LD in the page, not injected by a tag manager:
-      `Organization` (name, url, logo, sameAs) and, for the product, either
-      `SoftwareApplication` or `Product` with an `offers` block. Validate with the
-      Rich Results test; an invalid block is worse than none.
-- [ ] **`lang` and direction** — `<html lang="fa" dir="rtl">`, matching the
-      content, so Persian results are not treated as English.
-- [ ] **headings and content** — exactly one `<h1>` per page describing the
-      product, real text in the HTML (not rendered only by JavaScript), and no
-      "click here"-style anchor text.
-- [ ] **internal links** — crawlable `<a href>` links between landing sections
-      and to the sign-in/registration entry point, with descriptive anchor text.
-      The call to action should point at the exam centre's sign-in URL
-      (`https://exam.xdars.ir/`) as a normal link; that target is `noindex`, so
-      it will not compete with the landing page in results.
-- [ ] **performance and mobile** — responsive viewport meta, compressed images
-      with explicit `width`/`height`, no render-blocking third-party script, and
-      a Lighthouse mobile pass (Core Web Vitals feed ranking).
-- [ ] **error pages and redirects** — one canonical host (`https://xdars.ir`,
-      `www` 301 to it), a real 404 for unknown paths, and no redirect chains.
-- [ ] **verification and monitoring** — Search Console and Bing Webmaster Tools
-      verified on the landing host, sitemap submitted, and the coverage report
-      checked after the first crawl.
+| Check | Status | Evidence |
+| --- | --- | --- |
+| `robots.txt` | done | `User-agent: *` / `Allow: /` / `Sitemap: https://xdars.ir/sitemap.xml` |
+| `sitemap.xml` | done | three URLs — `/`, `/markaz-azmoon/`, `/modiriat-class/` — absolute `https://`, `lastmod` 2026-12-26, no `exam.xdars.ir` entry |
+| canonical | done | self-referencing and unique on all three pages (`https://xdars.ir/`, `…/markaz-azmoon/`, `…/modiriat-class/`) |
+| `robots` meta | done | `index,follow` on all three public pages |
+| title / description | done | unique per page: 45 (home), 51 (`modiriat-class`), 55 (`markaz-azmoon`) characters for the titles; 155, 157 and 144 for the descriptions |
+| Open Graph / Twitter | partial | complete on `/markaz-azmoon/`, but `og:image` is `https://xdars.ir/og-image.jpg` at 1376×768 (1.79:1) instead of the 1200×630 (1.91:1) crop platforms expect |
+| structured data | partial | one `@graph` holding `Organization`, `WebSite`, `WebPage`, `BreadcrumbList` (خانه → مرکز آزمون آنلاین) and `SoftwareApplication`; `Organization` has no `logo`, and `SoftwareApplication` has no `offers` or `aggregateRating`, so it is not eligible for the software-app rich result until real price/rating facts exist |
+| `lang` / direction | done | `<html lang="fa" dir="rtl">` |
+| headings | done | one `<h1>` on `/markaz-azmoon/` and `/modiriat-class/` in the raw HTML and one on `/` in the rendered DOM; `/markaz-azmoon/` adds eight `<h2>` and eight `<h3>` in a logical order |
+| real text in HTML | done | `/markaz-azmoon/` arrives fully rendered: 25.9 KB of HTML carrying the whole article |
+| internal links | done | landing → `/markaz-azmoon/` («معرفی امکانات») and `/modiriat-class/`; `/markaz-azmoon/` → home (×6), `/modiriat-class/` (×4), `exam.xdars.ir` (×5), `/#contact` (×2); the header nav repeats all three pages |
+| images and alt text | n/a on the audited page | `/markaz-azmoon/` carries no `<img>`: its hero visual is CSS/SVG decoration, so there is no alt text to audit — and no surface for image search. The home page's images were not audited |
+| performance / mobile | **not verified** | no Lighthouse or PageSpeed data: the public API answered 429 (quota) and the host is unreachable from the sandbox. The page loads one preloaded woff2, 25.9 KB of HTML and a 53 KB share image, which is a light payload, but that is not a measurement |
+| error pages / redirects | **not verified** | `www` → apex and the 404 behaviour were not tested |
+| Search Console data | **not available** | no API access and no export was supplied, so impressions, CTR and average position are unknown; the only Search Console facts available are the owner's live-test result for `/markaz-azmoon/` (fetch OK, crawl allowed, breadcrumb valid) and `noindex` on `exam.xdars.ir` |
+
+## Search target per page (so the three pages do not compete)
+
+| Page | Owns | Should not repeat as its primary promise |
+| --- | --- | --- |
+| `https://xdars.ir/` | brand and the product suite: «ایکس‌درس»، «ابزارهای مدیریت کلاس و آزمون» | «آزمون آنلاین»، «مدیریت کلاس» |
+| `https://xdars.ir/markaz-azmoon/` | «مرکز آزمون آنلاین»، «طراحی آزمون آنلاین»، «برگزاری آزمون آنلاین»، «تصحیح پاسخ‌ها» | «مدیریت کلاس» |
+| `https://xdars.ir/modiriat-class/` | «مدیریت کلاس»، «مدیریت هوشمند کلاس» | «آزمون آنلاین» |
+
+One overlap survives in the published pages: the home `<title>`
+(«ایکس‌درس | Xdars — مدیریت کلاس و آزمون آنلاین») promises both product
+phrases at once, so it competes with both product pages for them. Rewording it
+around the brand and the suite, leaving each product phrase to the page that
+owns it, is a landing-repository change.
+
+## Still open on the landing repository
+
+- [ ] `og:image` at 1200×630.
+- [ ] `Organization.logo`, and `offers`/`aggregateRating` on
+      `SoftwareApplication` — only with facts the owner can state publicly.
+- [ ] home `<title>`/`<h1>` narrowed to the suite (see the table above).
+- [ ] the largest content gap: `/markaz-azmoon/` describes designing, running
+      and reviewing an exam but never names the **question bank**
+      («بانک سؤال»), **assigning an exam to students** («تخصیص») or
+      **auto-grading** («تصحیح خودکار») — three capabilities this repository
+      implements (`src/core/service.js`, `src/core/schema.js`,
+      `backend/src/modules/attempts/`). A short section on them, in the same
+      voice as the rest of the page, would cover searches the page currently
+      cannot match.
+- [ ] a real mobile Lighthouse/PageSpeed run, plus a check of `www` and the 404.
+- [ ] a Search Console export (impressions, CTR, position) for the next audit;
+      nothing in this repository can read it.
