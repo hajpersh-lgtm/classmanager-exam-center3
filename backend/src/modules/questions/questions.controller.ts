@@ -1170,7 +1170,7 @@ export class QuestionsController {
     if (String(draft.type || '') === 'fill') {
       const accepted = Array.isArray(draft.acceptedAnswers) ? draft.acceptedAnswers : [];
       const tooLong = !accepted.length || accepted.some((answer: unknown) =>
-        String(answer == null ? '' : answer).trim().split(/\\s+/).filter(Boolean).length > 2
+        String(answer == null ? '' : answer).trim().split(/\s+/).filter(Boolean).length > 2
       );
       if (tooLong) {
         throw errors.validation(
