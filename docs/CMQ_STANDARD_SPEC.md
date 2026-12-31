@@ -296,15 +296,15 @@ question errors, so the question can not be approved as-is:
 | `FILL_ANSWER_REPEATS_CONTEXT` | inserting the key repeats the words already beside the blank, so the completed sentence reads twice |
 
 The blank itself is a run of underscores. An ellipsis counts as a blank only when the question
+carries no underscore blank, so a sentence that ends with «…» has one blank, not two.
 
 The two-word cap is specific to conversion-only/automatic-grading sessions. The shared
 client gate (`autoGradeConversionIssues` → `isAutoGradableDraft`) and the server approval/import
 gate (`assertAutoGradeOnlyDraft`) both enforce it; a copied prompt or direct API request cannot
 approve a three-word fill key in automatic mode. The keep-original-types/manual path retains its
 existing answer-length behavior, and no existing bank question or legacy package is rewritten.
-carries no underscore blank, so a sentence that ends with «…» has one blank, not two.
 
-A key that is merely **long** is not refused on its word count: `FILL_ANSWER_TOO_LONG` is a
+In the keep-original-types/manual path, a key that is merely **long** is not refused on its word count: `FILL_ANSWER_TOO_LONG` is a
 review finding (more than 12 words, or a sentence-final mark on a phrase of more than four
 words). It keeps the question out of the clean `high` state and the content verdict becomes
 `needs_review`
