@@ -128,12 +128,14 @@ test('static: the host answers /robots.txt, noindexes pages and refuses a sitema
     assert.equal(legacyAsset.status, 200);
     assert.doesNotMatch(legacyAsset.headers.get('cache-control') || '', /immutable/);
 
-    // The rules file: plain text, the closed rules, not the page.
+    // The rules file: plain text, crawl is allowed so Google can read noindex.
     const robots = await fetch(base + '/robots.txt');
     assert.equal(robots.status, 200);
     assert.match(robots.headers.get('content-type') || '', /^text\/plain/);
     assert.equal(robots.headers.get('x-robots-tag'), 'noindex, nofollow');
     assert.equal(await robots.text(), ROBOTS_TXT);
+    assert.match(ROBOTS_TXT, /^User-agent: \*\nAllow: \/\n$/);
+    assert.doesNotMatch(ROBOTS_TXT, /^Disallow:/m);
 
     // The application still loads, and it is marked noindex. `/c/<slug>` is the
     // one client route the app serves by path (everything else is a hash), and
