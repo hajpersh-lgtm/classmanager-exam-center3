@@ -97,8 +97,8 @@ test('PDF action markers do not block safe, non-executing text extraction', () =
       '/Type /Catalog /Pages 2 0 R /OpenAction 6 0 R'
     )
     .replace(
-      'trailer\\n',
-      '6 0 obj\\n<< /Type /Action /S /JavaScript /JS (app.alert("ignored")) >>\\nendobj\\ntrailer\\n'
+      'trailer\n',
+      '6 0 obj\n<< /Type /Action /S /JavaScript /JS (app.alert("ignored")) >>\nendobj\ntrailer\n'
     );
   const result = extractPdfText(Buffer.from(withActionMetadata, 'latin1'));
   assert.equal(result.pageCount, 1);
