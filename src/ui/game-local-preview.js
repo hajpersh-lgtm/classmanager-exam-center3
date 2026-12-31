@@ -9,14 +9,23 @@
  *    `sandbox="allow-scripts …"` and **no** `allow-same-origin`, so the game
  *    runs on an opaque origin;
  *  - that document carries its own Content-Security-Policy
- *    (`default-src 'none'`, `connect-src 'none'`), so it cannot reach the
- *    network even if the file asks to;
+ *    (`default-src 'none'`, `connect-src 'none'`), which blocks the network
+ *    sources the page itself asks for — images, styles, fonts, `fetch`, XHR,
+ *    WebSocket, nested frames and form posts;
+ *  - a navigation guard in that document drops `meta refresh`, blocks clicks on
+ *    links and neutralises `window.open`;
  *  - package files are inlined into that document (styles, scripts and data
  *    URIs), because a sandboxed opaque origin cannot read the parent's blob:
  *    URLs; the only object URL is the document itself, revoked on close;
  *  - the parent accepts bridge messages only from that exact frame, and only
- *    for the preview nonce it generated. Nothing is posted to the server: a
- *    preview result is shown as status, never stored as an attempt.
+ *    when the message carries this preview's nonce *and* attempt id. Nothing is
+ *    posted to the server: a preview result is shown as status, never stored as
+ *    an attempt.
+ *
+ * What is *not* claimed: browsers give no page a way to guarantee that a frame
+ * never navigates itself (CSP has no shipped `navigate-to`), so the sandbox, the
+ * policy and the guard reduce that risk without making it impossible. The code
+ * and the teacher-facing text say so instead of promising more.
  *
  * This is deliberately different from the official server preview
  * (CM.gameUpload.openPreview): that one streams a stored package from the API
@@ -32,7 +41,18 @@
   /** The preview attempt id a game's bridge may echo back; never a real one. */
   const PREVIEW_ATTEMPT_ID = 'local-preview';
   const MAX_INLINE_ASSET_BYTES = 4 * 1024 * 1024;
+  const CHANNEL = 'xdars-game';
+  const BRIDGE_VERSION = 1;
   const BRIDGE_TYPES = ['game_ready', 'game_started', 'game_progress', 'game_completed', 'game_score', 'game_error'];
+
+  /**
+   * True only for a non-empty string that is exactly the token this preview
+   * issued. A missing, empty, non-string or foreign value is a forgery, never a
+   * legacy message: the preview's own bridge always sends both tokens.
+   */
+  function isOwnToken(value, expected) {
+    return typeof value === 'string' && value.length > 0 && value === expected;
+  }
 
   const STATUS = {
     passed: { label: 'موفق', tone: 'green' },
@@ -51,8 +71,10 @@
 
   /**
    * The policy of the preview document itself. `script-src 'unsafe-inline'`
-   * is required because the game's own script is inlined; everything that
-   * could leave the device is denied, and so is every navigation.
+   * is required because the game's own script is inlined; every network source,
+   * nested frame and form post is denied. It does not govern the frame
+   * navigating itself — no shipped CSP directive does — so `navigationGuard()`
+   * covers the click and `meta refresh` paths on top of it.
    */
   function previewCsp() {
     return [
@@ -71,9 +93,49 @@
   }
 
   /**
-   * The real bridge, with the preview nonce. A game that ships the prompt's own
-   * bridge keeps working: the parent also accepts an empty nonce from this
-   * frame, because a blob document has no query string to read it from.
+   * Blocks a click on a link inside the preview document before the browser can
+   * navigate the frame to it. In-page anchors (`#...`) stay usable.
+   *
+   * Exported, and embedded into the preview document through `toString()`, so
+   * the tests exercise exactly the code the frame runs.
+   */
+  function blockLinkClick(event) {
+    if (!event || !event.target) return false;
+    var node = event.target;
+    while (node && String(node.tagName || '').toUpperCase() !== 'A') node = node.parentNode;
+    if (!node) return false;
+    var href = String((node.getAttribute && node.getAttribute('href')) || '');
+    if (href.charAt(0) === '#') return false;
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+    return true;
+  }
+
+  /**
+   * The guard that runs inside the preview document, before the game's own
+   * scripts: a link click is stopped, `window.open` returns nothing, and the
+   * document builder drops `meta refresh`. This is a mitigation, not a
+   * guarantee — a script inside the frame can still attempt to set
+   * `location` itself, and browsers expose no way to forbid that outright.
+   */
+  function navigationGuard() {
+    return [
+      '<script>',
+      '(function () {',
+      '  var blockLinkClick = ' + blockLinkClick.toString() + ';',
+      "  document.addEventListener('click', function (event) { blockLinkClick(event); }, true);",
+      '  try { window.open = function () { return null; }; } catch (error) {}',
+      '})();',
+      '<\/script>'
+    ].join('\n');
+  }
+
+  /**
+   * The real bridge, with the preview nonce and attempt id. A game that ships
+   * the prompt's own bridge keeps working: that bridge reads both tokens from
+   * the query string, and a blob document has none — so this shim keeps its
+   * place (`window.Xdars` is an accessor that ignores a later assignment), and
+   * the parent can require both tokens strictly instead of tolerating empty
+   * ones.
    */
   function bridgeShim(nonce) {
     return [
@@ -93,7 +155,7 @@
       "      }, '*');",
       '    } catch (error) {}',
       '  }',
-      '  window.Xdars = {',
+      '  var api = {',
       "    ready: function () { send('game_ready', {}); },",
       "    started: function () { send('game_started', {}); },",
       '    progress: function (percent, message) {',
@@ -115,6 +177,19 @@
       "      send('game_error', { message: String(message || 'خطای نامشخص') });",
       '    }',
       '  };',
+      '  // The preview bridge stays authoritative. A game that ships the prompt',
+      '  // bridge reads nonce and attemptId from the query string, and a blob',
+      '  // document has none, so its messages would be dropped as forgeries.',
+      '  try {',
+      "    Object.defineProperty(window, 'Xdars', {",
+      '      configurable: true,',
+      '      enumerable: true,',
+      '      get: function () { return api; },',
+      '      set: function () {}',
+      '    });',
+      '  } catch (error) {',
+      '    window.Xdars = api;',
+      '  }',
       "  window.addEventListener('error', function (event) {",
       "    send('game_error', { message: String((event && event.message) || 'خطای زمان اجرا') });",
       '  });',
@@ -219,6 +294,14 @@
 
     let html = CM.html5Package.decodeText(entry.data);
 
+    // 0. A `meta refresh` would navigate the frame with no click at all, so the
+    //    document drops it and the teacher is told why. Together with the click
+    //    guard this covers the two ordinary navigation paths; neither is a
+    //    guarantee against a script inside the frame setting `location` itself
+    //    (see the note at the top of this module).
+    const hadMetaRefresh = /<meta\b[^>]*http-equiv\s*=\s*["']?refresh/i.test(html);
+    html = html.replace(/<meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '');
+
     // 1. Local stylesheets become inline styles (resolved from their own path).
     html = html.replace(/<link\b([^>]*?)\/?>/gi, (whole, attrs) => {
       if (!/rel\s*=\s*["']?stylesheet/i.test(attrs || '')) return whole;
@@ -280,11 +363,13 @@
       return 'style=' + quote + inlineCss(css, entry.path) + quote;
     });
 
-    // 5. The preview document's own head: policy first, then the bridge, so
-    //    the game's scripts always find window.Xdars.
+    // 5. The preview document's own head: policy first, then the navigation
+    //    guard, then the bridge, so the game's scripts always find
+    //    window.Xdars and a link click is already intercepted.
     const head = [
       '<meta charset="utf-8">',
       '<meta http-equiv="Content-Security-Policy" content="' + previewCsp() + '">',
+      navigationGuard(),
       '<meta name="viewport" content="width=device-width, initial-scale=1">',
       '<meta name="referrer" content="no-referrer">',
       bridgeShim(nonce)
@@ -312,6 +397,9 @@
     }
     if (opts.rootPrefix) {
       notes.push('بسته یک پوشهٔ بیرونی دارد؛ فایل‌ها از همان مسیر باز شدند.');
+    }
+    if (hadMetaRefresh) {
+      notes.push('این بازی تلاش می‌کند با meta refresh خودکار به نشانی دیگری برود؛ این کار در پیش‌نمایش غیرفعال شد.');
     }
 
     return {
@@ -396,7 +484,7 @@
         h('strong', { text: 'پیش‌نمایش محلی روی همین دستگاه' }),
         statusBadge
       ),
-      h('p', { class: 'muted small', text: 'این پیش‌نمایش آفلاین و در محیط ایزوله اجرا می‌شود؛ نتیجه‌ای به سرور فرستاده و هیچ تلاشی ثبت نمی‌شود.' }),
+      h('p', { class: 'muted small', text: 'این پیش‌نمایش در iframe ایزوله و بدون دسترسی به مبدأ برنامه اجرا می‌شود؛ منابع اینترنتی و اتصال‌های شبکه محدود می‌شوند و نتیجه‌ای هم به سرور فرستاده نمی‌شود. با این حال، محدودیت‌های مرورگر اجازهٔ تضمین مطلق دربارهٔ همهٔ تلاش‌های هدایت خود این کادر را نمی‌دهد.' }),
       h('div', { class: 'game-progress' },
         h('div', { class: 'game-progress-head' }, progressLabel),
         h('div', { class: 'game-progress-track' }, progressFill)
@@ -421,11 +509,14 @@
     }
 
     function onMessage(event) {
-      if (!frame || event.source !== frame.contentWindow) return;
+      if (!frame || !event || event.source !== frame.contentWindow) return;
       const data = event.data;
-      if (!data || typeof data !== 'object' || data.channel !== 'xdars-game' || data.version !== 1) return;
-      if (data.nonce && data.nonce !== nonce) return;
-      if (data.attemptId && data.attemptId !== PREVIEW_ATTEMPT_ID) return;
+      if (!data || typeof data !== 'object') return;
+      if (data.channel !== CHANNEL || data.version !== BRIDGE_VERSION) return;
+      // Both tokens are required and must be this preview's own: a message with
+      // a missing, empty, wrong or previous-preview value never changes status.
+      if (!isOwnToken(data.nonce, nonce)) return;
+      if (!isOwnToken(data.attemptId, PREVIEW_ATTEMPT_ID)) return;
       const type = String(data.type || '');
       if (BRIDGE_TYPES.indexOf(type) < 0) return;
       const payload = data.payload && typeof data.payload === 'object' ? data.payload : {};
@@ -528,6 +619,9 @@
     MAX_INLINE_ASSET_BYTES: MAX_INLINE_ASSET_BYTES,
     STATUS: STATUS,
     previewCsp: previewCsp,
+    navigationGuard: navigationGuard,
+    blockLinkClick: blockLinkClick,
+    isOwnToken: isOwnToken,
     bridgeShim: bridgeShim,
     buildPreviewDocument: buildPreviewDocument,
     formatBytes: formatBytes,

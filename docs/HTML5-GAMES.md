@@ -172,18 +172,33 @@ rather than pattern-matching it.
   being fetched;
 - the document is loaded into an iframe with
   `sandbox="allow-scripts allow-forms allow-modals allow-pointer-lock"` — no
-  `allow-same-origin`, so the game runs on an opaque origin and cannot reach the
-  app's DOM, cookies or storage;
+  `allow-same-origin`, no `allow-top-navigation` and no `allow-popups`, so the
+  game runs on an opaque origin and cannot reach the app's DOM, cookies or
+  storage;
 - the document carries its own policy (`default-src 'none'`, `connect-src
   'none'`, `frame-src 'none'`, `form-action 'none'`) injected before the game's
-  own scripts, so it cannot reach the network even if it asks to. The page
-  policy is unchanged: the preview frame is a `blob:` URL the page created, and
-  no application CSP or frame protection is relaxed for it;
-- the parent accepts bridge messages only from that exact frame and only for the
-  nonce it generated; a preview result is displayed as status and never stored
-  as an attempt — no endpoint is called while previewing;
+  own scripts. It blocks the network resources the page itself asks for —
+  images, styles, fonts, `fetch`, XHR, WebSocket, nested frames and form posts.
+  The page policy is unchanged: the preview frame is a `blob:` URL the page
+  created, and no application CSP or frame protection is relaxed for it;
+- a navigation guard inside the document drops `meta refresh`, blocks clicks on
+  links (in-page anchors still work) and neutralises `window.open`;
+- the parent accepts a bridge message only from that exact frame and only when
+  it carries both this preview's nonce *and* its attempt id. A missing, empty,
+  wrong or earlier-preview value is dropped as a forgery. The preview's own
+  bridge keeps its place even when the game ships the prompt's bridge, because a
+  blob document has no query string for that bridge to read the tokens from;
+- a preview result is displayed as status and never stored as an attempt — no
+  endpoint is called while previewing;
 - closing the preview revokes the object URL, blanks the frame and removes the
   listener.
+
+What the preview does **not** claim: browsers give no page a way to guarantee
+that a frame never navigates itself (CSP has no shipped `navigate-to`
+directive), so the sandbox, the policy and the guard reduce that risk without
+removing it. A script inside the frame can still attempt to set `location`
+itself; it lands on an opaque origin with no access to the app, and the teacher
+is told so in the preview panel.
 
 This is a different thing from the server preview (`POST games/:id/preview-token`):
 that one streams a stored package with a capability token and is the only
@@ -205,8 +220,10 @@ level, and the report UI labels it. A game can only report a score in
 ## Known limits
 
 - Validation is static. A malicious package can still do anything a browser page
-  can do inside the sandbox; it cannot reach the app origin, cookies or the
-  network (`connect-src 'none'`).
+  can do inside the sandbox; it cannot reach the app origin or the app's cookies,
+  and its network requests are blocked by `connect-src 'none'`. It can still
+  attempt to navigate the frame itself — the preview drops `meta refresh` and
+  blocks link clicks, but no browser feature makes that impossible.
 - The package runs in the student's browser, so a technically capable student
   can tamper with the game. That is why `self_reported` scores are labelled
   untrusted and `none` is the safe choice when the score matters.
