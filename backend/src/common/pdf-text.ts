@@ -56,16 +56,16 @@ interface PdfObject {
   stream: Buffer | null;
 }
 
-const ACTIVE_CONTENT = [
-  /\/JavaScript\b/i,
-  /\/JS\b/i,
-  /\/Launch\b/i,
-  /\/EmbeddedFile\b/i,
-  /\/OpenAction\b/i,
-  /\/RichMedia\b/i
-];
-
-/** Quick signature/security check used at upload time. */
+/**
+ * Validates only the PDF envelope and size before bounded server-side parsing.
+ *
+ * PDF action dictionaries (JavaScript, Launch, OpenAction, attachments, etc.)
+ * are never executed or rendered by this application. The shared extractor
+ * reads a bounded set of text operators from private database bytes only.
+ * Scanning the raw byte stream for action-name strings is unsafe as a gate:
+ * those strings can appear in compressed streams, scanned metadata, examples,
+ * or ordinary educational text and reject otherwise readable books.
+ */
 export function inspectPdfUpload(buffer: Buffer, maxBytes: number = MAX_PDF_BYTES): void {
   if (!buffer || buffer.length < 8) throw new Error('PDF_INVALID');
   if (buffer.length > maxBytes) throw new Error('PDF_TOO_LARGE');
@@ -73,9 +73,6 @@ export function inspectPdfUpload(buffer: Buffer, maxBytes: number = MAX_PDF_BYTE
   if (!head.includes('%PDF-')) throw new Error('PDF_INVALID');
   const raw = buffer.toString('latin1');
   if (!/%%EOF/.test(raw.slice(-2048))) throw new Error('PDF_INVALID');
-  for (const pattern of ACTIVE_CONTENT) {
-    if (pattern.test(raw)) throw new Error('PDF_UNSAFE_CONTENT');
-  }
 }
 
 /** Pure extraction over the bytes. Throws a controlled `PDF_*` error on a bad file. */
