@@ -311,9 +311,33 @@ test('more exams make one taller sheet, never a second image', () => {
   assert.equal(many.compact, true, 'a long list switches to the compact row');
   assert.equal(few.compact, false);
   // Every row has room: the last row ends above the footer rule.
-  const lastBottom = many.cardsTop + many.rows * many.cardH;
+  const lastBottom = many.examsTop + many.examsH;
   assert.ok(lastBottom < many.footerTop, 'no row is drawn under the footer');
   assert.ok(many.footerTop + many.footerH <= many.height, 'the footer is inside the sheet');
+});
+
+test('seven exams fill the panel and leave the signature right under the list', () => {
+  const m = poster.model(payloadWithExams(7));
+  const plan = poster.layout(m, { measure: fakeContext() });
+  const box = plan.box;
+
+  assert.equal(plan.height, 2160, 'a seven-exam sheet is exactly one whole artwork');
+  assert.equal(plan.rows, 7);
+  assert.ok(plan.examsH > 0);
+  const listBottom = plan.examsTop + plan.examsH;
+  const gap = plan.footerTop - listBottom;
+  assert.ok(gap >= 24 && gap <= 48, 'the signature follows the last exam closely, never a hole: ' + gap);
+  assert.ok(plan.footerTop + plan.footerH <= 2160 - box.bottom, 'the signature stays inside the panel');
+  assert.ok(listBottom <= 2160 - box.bottom - plan.footerH, 'the list never runs into the footer');
+
+  // The rhythm is even: every row shares the same base height and only a title
+  // that needed a second or third line is taller.
+  const base = plan.cardH;
+  assert.ok(base >= exams.ROW_MIN - 1 && base <= exams.ROW_MAX + 1, 'the base row is inside the allowed band: ' + base);
+  plan.rowHeights.forEach((height, index) => {
+    assert.ok(height >= base, 'row ' + index + ' is never shorter than the base row');
+    assert.equal((height - base) % (plan.extraLine || exams.EXTRA_LINE), 0, 'row ' + index + ' grows only by whole title lines');
+  });
 });
 
 test('any number of exams keeps one row each, with no overlap and no clipping', () => {
@@ -323,7 +347,7 @@ test('any number of exams keeps one row each, with no overlap and no clipping', 
     assert.equal(m.exams.length, count, 'no exam is dropped from the model at ' + count);
     const plan = poster.layout(m, { measure: ctx });
     const area = { x: plan.box.x, y: plan.examsTop, width: plan.box.width, height: plan.examsH };
-    const info = exams.measure(m, { width: plan.box.width, measure: ctx });
+    const info = exams.measure(m, { width: plan.box.width, measure: ctx, available: plan.examsH });
 
     assert.equal(info.rows, count);
     assert.equal(area.height, info.headH + info.tops[count - 1] + info.heights[count - 1], 'the block is exactly its head plus its rows');

@@ -78,8 +78,10 @@
       id: 'artwork',
       art: ARTWORK,
       // Measured from the file: the panel's edges plus a margin that keeps the
-      // type off the waves on every side.
-      safeArea: { top: 400, right: 150, bottom: 250, left: 260 },
+      // type off the waves on every side. The top inset is only as deep as the
+      // panel's own wash, so the headline starts high on the sheet instead of
+      // under a band of empty artwork.
+      safeArea: { top: 384, right: 150, bottom: 250, left: 260 },
       fill: '#fdfbfe',
       // The artwork is the whole page: nothing is painted on top of it.
       paint() {},

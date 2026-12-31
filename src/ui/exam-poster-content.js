@@ -23,10 +23,10 @@
     return (CM && CM.examPosterKit) || {};
   }
 
-  const MASTHEAD_H = 92;
-  const HERO_H = 372;
-  const META_H = 96;
-  const FOOTER_H = 148;
+  const MASTHEAD_H = 54;
+  const HERO_H = 196;
+  const META_H = 88;
+  const FOOTER_H = 124;
 
   /** How much this area's width differs from the design width. */
   function scaleOf(area) {
@@ -86,59 +86,57 @@
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = K.COLORS.ink;
-    ctx.font = K.font(700, Math.round(27 * k));
+    ctx.font = K.font(700, Math.round(25 * k));
     ctx.fillText(K.BRAND, right, y + 1);
 
     // The quiet left end of the line: a gradient rule, no second wordmark.
-    const ruleW = 96 * k;
+    const ruleW = 92 * k;
     ctx.fillStyle = K.brandGradient(ctx, area.x, 0, area.x + ruleW, 0);
     K.roundRect(ctx, area.x, y - 2.5 * k, ruleW, 5 * k, 2.5 * k);
     ctx.fill();
   }
 
   /**
-   * The hero: an asymmetric composition — the headline, the class and its grade
-   * on the right, one very large Persian exam count on the left.
+   * The hero: the headline and the class across the whole panel, so both can be
+   * set as large as the artwork's width allows. The exam count is the list's own
+   * badge (src/ui/exam-poster-exams.js), not a rival to the headline here.
    */
   function drawHero(ctx, m, area, k) {
     const K = kit();
     const top = area.y + MASTHEAD_H * k;
     const right = area.x + area.width;
-    const left = area.x;
-    const counterW = 190 * k;
-    const availW = area.width - counterW - 30 * k;
 
     // Headline — the loudest line of the sheet.
     const headline = K.fitTextScaled(
       ctx,
       'برنامه آزمون‌های کلاس',
-      availW,
+      area.width,
       800,
-      Math.round(82 * k),
-      Math.round(50 * k)
+      Math.round(66 * k),
+      Math.round(40 * k)
     );
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = K.COLORS.ink;
     ctx.font = K.font(800, headline.size);
-    ctx.fillText(headline.text, right, top + 104 * k);
+    ctx.fillText(headline.text, right, top + 68 * k);
 
     // A gradient rule under it carries the brand colour into the type block.
-    const underlineW = 210 * k;
+    const underlineW = 236 * k;
     ctx.fillStyle = K.brandGradient(ctx, right - underlineW, 0, right, 0);
-    K.roundRect(ctx, right - underlineW, top + 128 * k, underlineW, 10 * k, 5 * k);
+    K.roundRect(ctx, right - underlineW, top + 86 * k, underlineW, 10 * k, 5 * k);
     ctx.fill();
 
     // The class, with the grade as a quiet outlined pill beside it.
-    const classY = top + 214 * k;
+    const classY = top + 148 * k;
     const gradeText = m.classGrade ? 'پایهٔ ' + m.classGrade : '';
     let pillW = 0;
     if (gradeText) {
-      ctx.font = K.font(700, Math.round(24 * k));
-      pillW = ctx.measureText(gradeText).width + 44 * k;
+      ctx.font = K.font(700, Math.round(23 * k));
+      pillW = ctx.measureText(gradeText).width + 40 * k;
       const pillX = right - pillW;
       ctx.fillStyle = 'rgba(109,59,245,0.06)';
-      K.roundRect(ctx, pillX, classY - 32 * k, pillW, 46 * k, 23 * k);
+      K.roundRect(ctx, pillX, classY - 30 * k, pillW, 42 * k, 21 * k);
       ctx.fill();
       ctx.strokeStyle = 'rgba(109,59,245,0.28)';
       ctx.lineWidth = 1.5;
@@ -151,10 +149,10 @@
     const classFit = K.fitTextScaled(
       ctx,
       m.className || 'کلاس بدون نام',
-      availW - (pillW ? pillW + 18 * k : 0),
+      area.width - (pillW ? pillW + 18 * k : 0),
       800,
       Math.round(52 * k),
-      Math.round(30 * k)
+      Math.round(28 * k)
     );
     ctx.textAlign = 'right';
     ctx.fillStyle = K.COLORS.ink;
@@ -162,31 +160,10 @@
     ctx.fillText(classFit.text, right - (pillW ? pillW + 18 * k : 0), classY);
 
     if (m.classSubject) {
-      ctx.font = K.font(500, Math.round(26 * k));
+      ctx.font = K.font(500, Math.round(24 * k));
       ctx.fillStyle = K.COLORS.muted;
-      ctx.fillText(K.fitText(ctx, 'درس ' + m.classSubject, availW), right, classY + 46 * k);
+      ctx.fillText(K.fitText(ctx, 'درس ' + m.classSubject, area.width), right, classY + 40 * k);
     }
-
-    // The counter: one oversized Persian numeral, half-visible behind it a ring.
-    const countText = K.faNumber(m.exams.length);
-    ctx.textAlign = 'left';
-    ctx.font = K.font(800, Math.round(150 * k));
-    const countW = ctx.measureText(countText).width;
-
-    ctx.save();
-    ctx.strokeStyle = 'rgba(109,59,245,0.16)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(left + countW / 2, top + 168 * k, 96 * k, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.fillStyle = K.brandGradient(ctx, left, top + 40 * k, left + countW, top + 200 * k);
-    ctx.fillText(countText, left, top + 200 * k);
-
-    ctx.font = K.font(600, Math.round(23 * k));
-    ctx.fillStyle = K.COLORS.muted;
-    ctx.fillText('آزمون جاری', left, top + 240 * k);
   }
 
   /**
@@ -203,27 +180,27 @@
     ctx.fillStyle = K.COLORS.line;
     ctx.fillRect(area.x, top, area.width, 1.5);
 
-    const gap = 44 * k;
+    const gap = 40 * k;
     const columnW = (area.width - gap * (items.length - 1)) / items.length;
     items.forEach((item, index) => {
       const columnRight = right - index * (columnW + gap);
-      K.drawIcon(ctx, item.icon, columnRight - 26 * k, top + 34 * k, 26 * k, K.COLORS.brand);
+      K.drawIcon(ctx, item.icon, columnRight - 24 * k, top + 22 * k, 24 * k, K.COLORS.brand);
       ctx.textAlign = 'right';
       ctx.textBaseline = 'alphabetic';
       ctx.fillStyle = K.COLORS.muted;
-      ctx.font = K.font(500, Math.round(19 * k));
-      ctx.fillText(item.label, columnRight - 40 * k, top + 52 * k);
+      ctx.font = K.font(500, Math.round(18 * k));
+      ctx.fillText(item.label, columnRight - 34 * k, top + 40 * k);
       const fitted = K.fitTextScaled(
         ctx,
         item.value,
-        columnW - 40 * k,
+        columnW - 34 * k,
         700,
-        Math.round(28 * k),
-        Math.round(18 * k)
+        Math.round(30 * k),
+        Math.round(17 * k)
       );
       ctx.fillStyle = K.COLORS.ink;
       ctx.font = K.font(700, fitted.size);
-      ctx.fillText(fitted.text, columnRight - 40 * k, top + 86 * k);
+      ctx.fillText(fitted.text, columnRight - 34 * k, top + 78 * k);
     });
   }
 
@@ -241,16 +218,16 @@
     ctx.textAlign = 'right';
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = K.COLORS.ink;
-    ctx.font = K.font(800, Math.round(32 * k));
-    ctx.fillText(K.BRAND, right, y + 68 * k);
+    ctx.font = K.font(800, Math.round(30 * k));
+    ctx.fillText(K.BRAND, right, y + 62 * k);
 
-    ctx.font = K.font(500, Math.round(22 * k));
+    ctx.font = K.font(500, Math.round(21 * k));
     ctx.fillStyle = K.COLORS.muted;
     const tagline = (CM && CM.brand && CM.brand.tagline) || 'برنامهٔ آزمون‌های کلاس';
-    ctx.fillText(tagline, right, y + 106 * k);
+    ctx.fillText(tagline, right, y + 100 * k);
 
     // Three gradient dots close the sheet on the left, quietly.
-    const dotY = y + 78 * k;
+    const dotY = y + 74 * k;
     [0, 1, 2].forEach((index) => {
       ctx.fillStyle = index === 0 ? K.COLORS.brand : index === 1 ? K.COLORS.brandMid : K.COLORS.pink;
       ctx.beginPath();

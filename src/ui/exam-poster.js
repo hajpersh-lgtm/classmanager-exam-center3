@@ -33,9 +33,9 @@
   const WIDTH = 1080;
 
   /** Spacing between the blocks is composition, so it lives in the engine. */
-  const HEADER_GAP_WITH_META = 26;
-  const HEADER_GAP = 10;
-  const FOOTER_GAP = 56;
+  const HEADER_GAP_WITH_META = 24;
+  const HEADER_GAP = 22;
+  const FOOTER_GAP = 40;
   const FOOTER_GAP_TIGHT = 12;
 
   function kit() {
@@ -135,14 +135,19 @@
     // The layers size themselves from the width the art allows, so a narrower
     // safe area shrinks the whole block instead of pushing it over the artwork.
     const headerH = content.measureHeader(m, { width: box.width });
-    const examBlock = exams.measure(m, { width: box.width, measure: opts.measure });
     const footerH = content.measureFooter({ width: box.width });
-
     const headerTop = box.y;
     const examsTop = headerTop + headerH + (content.hasMeta(m) ? HEADER_GAP_WITH_META : HEADER_GAP);
+
+    // The list gets every pixel the artwork leaves between the header and the
+    // signature, so seven exams fill the panel evenly instead of leaving a hole.
+    const floor = art.minHeight ? art.minHeight(theme, WIDTH) : 0;
+    const listRoom = floor ? floor - box.bottom - footerH - FOOTER_GAP - examsTop : 0;
+    const examBlock = exams.measure(m, { width: box.width, measure: opts.measure, available: listRoom });
+
     const footerTopIdeal = examsTop + examBlock.height + (examBlock.height ? FOOTER_GAP : FOOTER_GAP_TIGHT);
     const needed = footerTopIdeal + footerH + box.bottom;
-    const height = Math.max(needed, art.minHeight ? art.minHeight(theme, WIDTH) : 0);
+    const height = Math.max(needed, floor);
     // A taller artwork pushes the signature down to its own bottom edge instead
     // of leaving a gap in the middle of the sheet.
     const footerTop = Math.max(footerTopIdeal, height - box.bottom - footerH);
@@ -159,6 +164,8 @@
       footerTop,
       footerH,
       rows: examBlock.rows,
+      rowHeights: examBlock.heights,
+      extraLine: examBlock.extraLine,
       compact: examBlock.compact,
       cardH: examBlock.rowHeight,
       gap: 0,

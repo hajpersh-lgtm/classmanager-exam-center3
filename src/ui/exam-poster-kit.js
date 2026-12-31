@@ -19,11 +19,12 @@
   const FONT = 'Vazirmatn';
 
   /**
-   * The content width every layer's sizes were designed at. A background with a
+   * The content width every layer's sizes were designed at — the panel the
+   * approved artwork leaves for type (1080 − 260 − 150). A background with a
    * narrower safe area scales the whole sheet by its own width against this, so
    * the type keeps its proportions instead of overflowing the artwork.
    */
-  const REFERENCE_WIDTH = 952;
+  const REFERENCE_WIDTH = 670;
 
   /** The brand as type only — this string is the whole brand mark of the sheet. */
   const BRAND = 'مرکز آزمون ایکس‌درس';
@@ -111,25 +112,61 @@
   }
 
   /**
-   * A title as one line, or as two balanced lines when it cannot fit even at the
-   * smallest size. The row that holds it must allocate the extra line before it
-   * is drawn, so a long title is never cut and never spills into the next row.
+   * Splits a title into at most `count` lines of nearly equal width, breaking
+   * only between words. Null when there are too few words to break at all.
    */
-  function titleLines(ctx, value, maxWidth, weight, maxSize, minSize) {
+  function balancedLines(ctx, source, count, weight, size) {
+    const words = String(source).split(/\s+/).filter(Boolean);
+    if (words.length <= count) return null;
+    ctx.font = font(weight, size);
+    const widths = words.map((word) => ctx.measureText(word).width);
+    const space = ctx.measureText(' ').width;
+    const total = widths.reduce((sum, width) => sum + width, 0) + space * (words.length - 1);
+    const target = total / count;
+    const lines = [];
+    let current = [];
+    let currentWidth = 0;
+    words.forEach((word, index) => {
+      const addition = widths[index] + (current.length ? space : 0);
+      const full = current.length && currentWidth + addition > target * 1.06;
+      if (full && lines.length < count - 1) {
+        lines.push(current.join(' '));
+        current = [word];
+        currentWidth = widths[index];
+      } else {
+        current.push(word);
+        currentWidth += addition;
+      }
+    });
+    lines.push(current.join(' '));
+    return lines;
+  }
+
+  /**
+   * A title as one line, or as two (or, for a very long one, three) balanced
+   * lines when it cannot fit even at the smallest size. The row that holds it
+   * must allocate every extra line before it is drawn, so a long title is never
+   * cut and never spills into the next row.
+   */
+  function titleLines(ctx, value, maxWidth, weight, maxSize, minSize, maxLines) {
     const source = String(value == null ? '' : value);
+    const limit = Math.max(1, Math.min(3, maxLines || 2));
     const single = fitTextScaled(ctx, source, maxWidth, weight, maxSize, minSize);
     if (!single.text.endsWith('…')) return [single.text];
-    const words = source.split(/\s+/).filter(Boolean);
-    if (words.length < 2) return [single.text];
-    let best = null;
-    for (let index = 1; index < words.length; index += 1) {
-      const first = words.slice(0, index).join(' ');
-      const second = words.slice(index).join(' ');
-      ctx.font = font(weight, maxSize);
-      const balance = Math.max(ctx.measureText(first).width, ctx.measureText(second).width);
-      if (!best || balance < best.balance) best = { first, second, balance };
+
+    for (let count = 2; count <= limit; count += 1) {
+      for (let size = maxSize; size >= minSize; size -= 1) {
+        const lines = balancedLines(ctx, source, count, weight, size);
+        if (!lines) break;
+        ctx.font = font(weight, size);
+        if (lines.every((line) => ctx.measureText(line).width <= maxWidth)) return lines;
+      }
     }
-    return [best.first, best.second];
+
+    // Last resort: the deepest split at the smallest size, trimmed per line.
+    ctx.font = font(weight, minSize);
+    const lines = balancedLines(ctx, source, limit, weight, minSize) || [source];
+    return lines.map((line) => fitText(ctx, line, maxWidth));
   }
 
   /**
