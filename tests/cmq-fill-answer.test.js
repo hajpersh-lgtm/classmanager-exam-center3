@@ -39,12 +39,12 @@ test('the fill rule is stated once and both prompt modes carry its shared senten
   }
 });
 
-test('the prompt never lets a source question be forced into a blank', () => {test('only the copied automatic prompt sets the one-or-two-word limit', () => {
+test('only the copied automatic prompt sets the one-or-two-word limit', () => {
   assert.match(prompt.build(), /پاسخ هر جای خالی باید دقیقاً یک یا دو واژه باشد/);
   assert.doesNotMatch(prompt.build({ autoGradeOnly: false }), /پاسخ سه واژه یا بیشتر مطلقاً برای fill_blank مجاز نیست/);
 });
 
-
+test('the prompt never lets a source question be forced into a blank', () => {
   const text = prompt.build();
   assert.match(text, /اگر ساختار جمله اجازهٔ ساخت یک جملهٔ ناقص طبیعی و معنادار را نمی‌دهد، آن را به‌زور جای خالی نکن/);
   assert.match(text, /پاسخش در یک خط جدا نوشته شده است/);
