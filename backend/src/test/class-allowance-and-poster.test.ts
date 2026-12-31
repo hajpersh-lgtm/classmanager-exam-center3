@@ -87,7 +87,9 @@ test('class allowance and the class exam poster', async (t) => {
       workspaceName: name + ' workspace'
     });
     assert.equal(registered.status, 201, JSON.stringify(registered.body));
-    await helpers.activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id);
+    await helpers.activateTeacherFixture(ctx, registered.body.user.id, registered.body.workspace.id, {
+      allowMultipleClasses: false
+    });
     const login = await helpers.api(ctx, 'POST', '/auth/teacher/login', { email, password });
     assert.equal(login.status, 201, JSON.stringify(login.body));
     return {
