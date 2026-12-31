@@ -29,6 +29,7 @@ import { persianNameOrder } from '../../common/persian-sort';
 import { AuditService } from '../audit/audit.service';
 import { PlatformSettingsService } from '../settings/platform-settings.service';
 import { WorkspaceAccess } from './access.service';
+import { ClassAllowanceService } from './class-allowance.service';
 import { hashSecret } from '../auth/password';
 import { assertPassword, assertUsername } from '../auth/student-account';
 import { clearLegacyWorkspaceLink } from '../auth/student-identity';
@@ -138,6 +139,7 @@ function decodePhoto(part: unknown, label: string, maxBytes: number): { mime: st
 export class WorkspacesController {
   constructor(
     private readonly access: WorkspaceAccess,
+    private readonly allowance: ClassAllowanceService,
     private readonly audit: AuditService,
     private readonly dataSource: DataSource,
     @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
@@ -462,17 +464,33 @@ export class WorkspacesController {
     return rows.map((row) => ({ ...row, studentCount: byClass.get(row.id) || 0 }));
   }
 
+  /**
+   * The teacher's own view of the class allowance, so the panel can hide the
+   * "new class" action instead of letting the request fail. The server still
+   * decides: `createClass` re-applies the same rule under a lock.
+   */
+  @Get('workspaces/:id/class-allowance')
+  async classAllowance(@CurrentPrincipal() principal: Principal, @Param('id') id: string) {
+    await this.access.requireMember(teacherOnly(principal), id);
+    return this.allowance.read(id);
+  }
+
   @Post('workspaces/:id/classes')
   async createClass(@CurrentPrincipal() principal: Principal, @Param('id') id: string, @Body() dto: ClassDto) {
     const userId = teacherOnly(principal);
     await this.access.requireManager(userId, id);
-    const row = await this.classes.save({
-      workspaceId: id,
-      name: dto.name.trim(),
-      subject: dto.subject || '',
-      grade: dto.grade || '',
-      status: 'active'
-    });
+    // The one-class policy (unless the platform administrator granted this
+    // teacher more) is applied inside the insert's transaction, so a direct API
+    // call and two simultaneous calls both meet the same rule.
+    const row = await this.allowance.createClass(id, (manager) =>
+      manager.getRepository(ClassRoom).save({
+        workspaceId: id,
+        name: dto.name.trim(),
+        subject: dto.subject || '',
+        grade: dto.grade || '',
+        status: 'active'
+      })
+    );
     await this.audit.record({ workspaceId: id, actorUserId: userId, action: 'class.created', entity: 'class', entityId: row.id });
     return row;
   }

@@ -86,6 +86,27 @@ function ipOf(req: any): string {
   return req?.ip || req?.socket?.remoteAddress || '';
 }
 
+/**
+ * The ids of a batch operation, read from the body and checked as a set.
+ *
+ * A batch is bounded and every id must be a real question id: a duplicate id is
+ * collapsed (so one question is never published or removed twice) and anything
+ * that is not a question id refuses the whole request, so a malformed body can
+ * never be answered with a misleading partial success.
+ */
+const MAX_BULK_QUESTIONS = 200;
+function bulkIds(body: any): string[] {
+  const raw = body && Array.isArray(body.ids) ? body.ids : null;
+  if (!raw || !raw.length) throw errors.validation('هیچ سؤالی انتخاب نشده است.');
+  const ids: string[] = Array.from(new Set<string>(raw.map((value: unknown) => String(value == null ? '' : value).trim())));
+  if (ids.length > MAX_BULK_QUESTIONS) {
+    throw errors.validation('در هر عملیات گروهی حداکثر ' + MAX_BULK_QUESTIONS + ' سؤال قابل انتخاب است.');
+  }
+  const invalid = ids.filter((id: string) => !isUuid(id));
+  if (invalid.length) throw errors.validation('شناسهٔ سؤال انتخاب‌شده معتبر نیست.', { ids: invalid });
+  return ids;
+}
+
 /** The written reason every moderation decision must carry. */
 function requiredReason(value: unknown): string {
   const note = String(value == null ? '' : value).trim().slice(0, 1000);
@@ -1363,6 +1384,127 @@ export class QuestionsController {
     if (!row) throw errors.notFound('سؤال پیدا نشد.');
     const actor = userId(principal);
     await this.access.requireManager(actor, row.workspaceId);
+    return this.publishRow(actor, row);
+  }
+
+  /**
+   * Adds several of the teacher's own questions to the shared bank in one
+   * operation.
+   *
+   * Every id is checked on the server before anything is published: the row must
+   * belong to the workspace the request names (a question of another workspace
+   * or a shared original is refused, never published on the caller's behalf) and
+   * the caller must be a manager of that workspace. Each question then goes
+   * through exactly the same gate as a single publication — the CMQ bank gate,
+   * the draft validation and the content-hash duplicate detection — so a batch
+   * can never publish something the single route would refuse.
+   *
+   * The answer says what happened to each question: `published` (newly in the
+   * shared bank), `duplicate` (already published, or its content is already
+   * there) and `failed` with the server's own reason. One refused question never
+   * hides the result of the others, and nothing is reported as published unless
+   * the row really carries `publishStatus = published` afterwards.
+   */
+  @Post('workspaces/:workspaceId/questions/bulk-publish')
+  async bulkPublish(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Body() body: any
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const ids = bulkIds(body);
+    const rows = await this.questions.find({ where: { id: In(ids) } });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const published: any[] = [];
+    const duplicate: any[] = [];
+    const failed: any[] = [];
+    for (const id of ids) {
+      const row = byId.get(id);
+      if (!row || row.workspaceId !== workspaceId) {
+        failed.push({ id, message: 'این سؤال در بانک شما نیست.' });
+        continue;
+      }
+      if (row.publishStatus === 'published') {
+        duplicate.push({ id, message: 'این سؤال از قبل در بانک اشتراکی است.' });
+        continue;
+      }
+      try {
+        const result = await this.publishRow(actor, row);
+        if (result.duplicate) duplicate.push({ id, message: 'محتوای یکسان از قبل در بانک اشتراکی منتشر شده است.', canonicalId: result.duplicate.canonicalId });
+        else published.push({ id, title: String((row.payload || {}).text || '').slice(0, 120) });
+      } catch (error: any) {
+        failed.push({ id, message: (error && error.message) || 'انتشار این سؤال انجام نشد.' });
+      }
+    }
+    return {
+      ok: failed.length === 0,
+      publishedCount: published.length,
+      duplicateCount: duplicate.length,
+      failedCount: failed.length,
+      published,
+      duplicate,
+      failed
+    };
+  }
+
+  /**
+   * Removes several questions from the teacher's own bank in one operation.
+   *
+   * The whole batch is refused when any id is not an active question of the
+   * workspace the request names, so a half-applied selection can never be
+   * reported as done. Removal is the same soft archive a single removal does:
+   * the row leaves the personal and shared bank while every published exam keeps
+   * its own frozen snapshot, so past exams, answers, grading and reports are
+   * untouched.
+   */
+  @Post('workspaces/:workspaceId/questions/bulk-archive')
+  async bulkArchive(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Body() body: any
+  ) {
+    const actor = userId(principal);
+    await this.access.requireManager(actor, workspaceId);
+    const ids = bulkIds(body);
+    const rows = await this.questions.find({ where: { id: In(ids) } });
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const foreign = ids.filter((id) => {
+      const row = byId.get(id);
+      return !row || row.workspaceId !== workspaceId;
+    });
+    if (foreign.length) {
+      throw errors.validation('برخی از سؤال‌های انتخاب‌شده در بانک شما نیستند؛ هیچ سؤالی حذف نشد.', { ids: foreign });
+    }
+    const active = rows.filter((row) => row.status === 'active');
+    if (active.length) {
+      await this.dataSource.transaction(async (tx) => {
+        await tx
+          .getRepository(Question)
+          .update(
+            { id: In(active.map((row) => row.id)) },
+            { status: 'archived', visibility: 'private', publishStatus: 'private', sharedAt: null, updatedAt: new Date() }
+          );
+        for (const row of active) {
+          await this.audit.record(
+            {
+              workspaceId,
+              actorUserId: actor,
+              action: 'question.archived',
+              entity: 'question',
+              entityId: row.id
+            },
+            tx
+          );
+        }
+      });
+    }
+    return { ok: true, archivedCount: active.length, ids: active.map((row) => row.id) };
+  }
+
+  /** The body of one publication, after its permission checks. */
+  private async publishRow(actor: string, row: Question) {
+    const id = row.id;
     if (row.status !== 'active') throw errors.conflict('سؤال بایگانی‌شده قابل انتشار نیست.');
     // Publishing a bank question is a public CMQ boundary: the shared check asks
     // the registry what this question is, so removing its `cmq` block can not

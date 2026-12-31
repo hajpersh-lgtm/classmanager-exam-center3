@@ -59,14 +59,21 @@
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button(assignment ? 'ذخیره تغییرات' : 'ثبت تخصیص', {
           onclick: () => {
+            // The picker keeps its last valid instant when the typed text stops
+            // parsing, so validity is asked of the control itself: an invalid
+            // edit must stop the save, never fall back to the old time.
+            if (!startsAt.isValid()) {
+              D.toast('تاریخ و ساعت شروع معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
+            if (!dueAt.isValid()) {
+              D.toast('تاریخ و ساعت مهلت پایان معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
             const startIso = startsAt.getValue();
             const dueIso = dueAt.getValue();
             if (!startIso) {
               D.toast('زمان شروع معتبر نیست.', 'error');
-              return;
-            }
-            if (dueAt.hasText() && !dueIso) {
-              D.toast('مهلت پایان معتبر نیست.', 'error');
               return;
             }
             try {

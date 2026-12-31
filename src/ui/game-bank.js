@@ -301,6 +301,17 @@
 
     async function submitAssign() {
       errorHost.textContent = '';
+      // A typed start/end that no longer parses keeps the previous valid value
+      // inside the picker; saving would then store a time the teacher did not
+      // choose, so the save stops until the field is corrected.
+      if (!startInput.isValid()) {
+        errorHost.appendChild(D.notice('تاریخ و ساعت شروع معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error'));
+        return;
+      }
+      if (!endInput.isValid()) {
+        errorHost.appendChild(D.notice('تاریخ و ساعت پایان معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error'));
+        return;
+      }
       const classIds = Array.from(classBoxes.entries()).filter(([, box]) => box.checked).map(([id]) => id);
       const studentIds = Array.from(studentBoxes.entries()).filter(([, box]) => box.checked).map(([id]) => id);
       if (!classIds.length && !studentIds.length) {

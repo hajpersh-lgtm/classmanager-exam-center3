@@ -1,5 +1,5 @@
 import { Body, Controller, Delete, Get, Headers, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
-import { IsEmail, IsIn, IsOptional, IsString, Length, MaxLength } from 'class-validator';
+import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, Length, MaxLength } from 'class-validator';
 import { DataSource } from 'typeorm';
 import { CurrentPrincipal, Principal } from '../../common/principal';
 import { errors } from '../../common/errors';
@@ -53,6 +53,14 @@ class UpdateTeacherDto {
   @IsOptional() @IsString() @MaxLength(60) province?: string;
   @IsOptional() @IsString() @MaxLength(80) city?: string;
   @IsOptional() @IsString() @MaxLength(120) jobTitle?: string;
+}
+
+/**
+ * The class-count permission for one teacher account. A boolean is required, so
+ * a missing or textual value is refused instead of being read as "off".
+ */
+class ClassAllowanceDto {
+  @IsBoolean() allowMultipleClasses: boolean;
 }
 
 class ReauthDto {
@@ -225,6 +233,24 @@ export class AdminController {
     if (principal.kind !== 'user') throw errors.forbidden();
     await this.reauth.verify(principal.userId, REAUTH_SCOPES.TEACHER_PROFILE, reauthToken);
     return this.directory.update(principal.userId, id, dto as Record<string, unknown>, meta(req));
+  }
+
+  /**
+   * The permission for one teacher to own more than one class. Only this route
+   * writes it, it needs the teacher-management permission, and every change is
+   * recorded in the account's administrative trail.
+   */
+  @UseGuards(SessionGuard, PermissionsGuard)
+  @RequirePermissions(PERMISSIONS.TEACHERS_MANAGE)
+  @Patch('teachers/:id/class-allowance')
+  async updateClassAllowance(
+    @CurrentPrincipal() principal: Principal,
+    @Param('id') id: string,
+    @Body() dto: ClassAllowanceDto,
+    @Req() req: any
+  ) {
+    if (principal.kind !== 'user') throw errors.forbidden();
+    return this.directory.setClassAllowance(principal.userId, id, dto.allowMultipleClasses, meta(req));
   }
 
   @UseGuards(SessionGuard, PermissionsGuard)

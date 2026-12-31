@@ -55,7 +55,8 @@
     'admin.teacher.deleted': 'red',
     'admin.teacher.recovery.failed': 'red',
     'auth.teacher.registered': 'gray',
-    'admin.teacher.profile_updated': 'orange'
+    'admin.teacher.profile_updated': 'orange',
+    'admin.teacher.class_allowance': 'orange'
   };
 
   function statusMeta(status) {
@@ -534,6 +535,7 @@
           )
         )
       ),
+      classAllowanceCard(env, detail, reload),
       h('div', { class: 'card' },
         h('div', { class: 'card-head' },
           h('h3', { text: 'تاریخچهٔ مدیریتی' }),
@@ -543,6 +545,80 @@
       lifecycleActions(env, detail, reload)
     ]);
     drawHistory();
+  }
+
+  /**
+   * The class-count permission for one teacher account.
+   *
+   * The platform's policy is one active class per teacher; this card is the
+   * only place it is lifted. The switch reports the server's stored state — the
+   * card is redrawn from the API after every change, never from the click — and
+   * turning it off leaves every existing class, its students and its exams
+   * untouched: only the next class creation is refused.
+   */
+  function classAllowanceCard(env, detail, reload) {
+    const allowance = detail.classAllowance || {};
+    const allowed = allowance.allowMultipleClasses === true;
+    const activeClasses = Number(allowance.activeClasses) || 0;
+    const legacy = allowance.legacyMultiClass === true;
+    const errorHost = h('div');
+    const box = h('input', {
+      type: 'checkbox',
+      id: 'class-allowance-' + detail.id,
+      checked: allowed,
+      'aria-label': 'اجازهٔ داشتن چند کلاس'
+    });
+    box.addEventListener('change', async () => {
+      const next = box.checked === true;
+      box.disabled = true;
+      errorHost.textContent = '';
+      try {
+        await env.client.patch('/admin/teachers/' + detail.id + '/class-allowance', { allowMultipleClasses: next });
+        if (D.toast) {
+          D.toast(next ? 'مجوز چند کلاسه برای این معلم فعال شد.' : 'مجوز چند کلاسه برای این معلم خاموش شد.', 'success');
+        }
+        await reload();
+      } catch (error) {
+        // The stored value did not change, so the switch goes back to it.
+        box.checked = allowed;
+        box.disabled = false;
+        errorHost.appendChild(env.errorBox((error && error.message) || 'تغییر مجوز انجام نشد.'));
+      }
+    });
+    return h('div', { class: 'card class-allowance-card' },
+      h('div', { class: 'card-head' },
+        h('h3', { text: 'مجوز تعداد کلاس' }),
+        D.badge(allowed ? 'چند کلاسه' : 'یک کلاس', allowed ? 'violet' : 'gray')
+      ),
+      h('div', { class: 'class-allowance-body' },
+        h('label', { class: 'check class-allowance-switch', for: box.id },
+          box,
+          h('span', null,
+            h('b', { text: 'اجازهٔ داشتن چند کلاس' }),
+            h('span', {
+              class: 'sub',
+              text: allowed
+                ? 'این معلم می‌تواند کلاس تازه بسازد.'
+                : 'این معلم فقط یک کلاس فعال می‌تواند داشته باشد.'
+            })
+          )
+        ),
+        h('dl', { class: 'kv' },
+          kv('کلاس‌های فعال', U.faNum(activeClasses)),
+          kv('وضعیت فعلی', allowed ? 'مجاز به چند کلاس' : 'محدود به یک کلاس')
+        ),
+        legacy && !allowed
+          ? h('div', { class: 'notice notice-warn' },
+              D.icon('warning', 16),
+              h('span', { text: 'این حساب از قبل چند کلاس دارد؛ همهٔ کلاس‌ها، دانش‌آموزان و آزمون‌هایش حفظ می‌شوند و فقط ایجاد کلاس تازه محدود است.' })
+            )
+          : null,
+        legacy && allowed
+          ? h('p', { class: 'small muted', text: 'حساب قدیمی چندکلاسه است؛ خاموش کردن مجوز هیچ کلاسی را حذف نمی‌کند.' })
+          : null,
+        errorHost
+      )
+    );
   }
 
   /** One `<dt>/<dd>` pair; `.kv` is the grid that lays the pairs out. */
@@ -879,6 +955,7 @@
   CM.superAdminTeachers = {
     render: render,
     openProfile: openProfile,
+    classAllowanceCard: classAllowanceCard,
     buildProfilePatch: buildProfilePatch,
     statusMeta: statusMeta,
     historyTone: historyTone,

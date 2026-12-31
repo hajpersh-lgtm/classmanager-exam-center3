@@ -153,8 +153,28 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(approvalConstraintBeforeRollback.length, 1);
     assert.ok(approvalConstraintBeforeRollback[0].definition.includes('approved'), 'approval migration allows the approved item state');
 
+    // 4y. The class-allowance migration (#57) is the latest one: it adds the
+    // super-admin permission to own more than one class to the teacher profile.
+    // Its rollback removes that column and keeps the profile itself.
+    await dataSource.undoLastMigration({ transaction: 'each' });
+    const classAllowanceArtifacts = await dataSource.query(
+      `SELECT column_name AS name FROM information_schema.columns
+         WHERE table_schema = 'public' AND table_name = 'teacher_profiles'
+           AND column_name = 'allow_multiple_classes'`
+    );
+    assert.deepEqual(
+      classAllowanceArtifacts.map((row: any) => row.name),
+      [],
+      'class-allowance rollback removes only its permission column'
+    );
+    const teacherProfilesAfterRollback = await dataSource.query(
+      `SELECT table_name FROM information_schema.tables
+         WHERE table_schema = 'public' AND table_name = 'teacher_profiles'`
+    );
+    assert.equal(teacherProfilesAfterRollback.length, 1, 'and leaves the teacher profile table itself');
+
     // 4z. Provider cost consent (#56) was added after the teacher-approval
-    // migration (#55). Roll it back first so the next rollback targets #55.
+    // migration (#55). Roll it back next so the following rollback targets #55.
     await dataSource.undoLastMigration({ transaction: 'each' });
     const providerCostConsentArtifacts = await dataSource.query(
       `SELECT table_name AS name FROM information_schema.tables
@@ -486,16 +506,16 @@ test('migrations: a fresh database migrates completely and a second run applies 
     assert.equal(Number(sourceAfterRollback[0].permission_revision), 7);
 
     const reapplied = await dataSource.runMigrations({ transaction: 'each' });
-    // The seventeen migrations rolled back above are the newest seventeen in
-    // the registry: provider cost consent, teacher approval, exam-wide AI grading
+    // The eighteen migrations rolled back above are the newest eighteen in
+    // the registry: class allowance, provider cost consent, teacher approval, exam-wide AI grading
     // batches, task spend budgets, circuit breakers, AI task routing, per-provider
     // credential activation, assignment window, proctoring, navigation progress,
     // answer confirmation, question registry, CMQ integrity, source documents,
     // review policy, credential storage and content revision.
     assert.deepEqual(
       reapplied.map((migration: any) => migration.name),
-      migrationNames.slice(-17),
-      're-applying restores provider cost consent, teacher approval, exam-wide AI grading batches, task-spend-budget, circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
+      migrationNames.slice(-18),
+      're-applying restores class allowance, provider cost consent, teacher approval, exam-wide AI grading batches, task-spend-budget, circuit-breaker, AI-task-routing, credential-activation, assignment-window, proctoring, navigation-progress, answer-confirmation, registry, CMQ integrity, source-document, review-policy, credential-storage and content-revision migrations in order'
     );
     // The registry round trip rebuilds the table and both of its triggers.
     const rebuiltRegistry = await dataSource.query(

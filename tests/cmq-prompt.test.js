@@ -164,7 +164,22 @@ test('no prompt section still permits a single-statement true/false question', (
 test('the batch contract names the outer ZIP layout and every per-file report field', () => {
   const text = prompt.build();
   assert.match(text, /├── packages\//);
-  assert.match(text, /01-<نام-ایمن-فایل>\.cmq\.zip/);
+  assert.match(text, /01-<درس> <پایه> - درس <شمارهٔ درس>\.cmq\.zip/);
+  // A single package is named after the real subject, grade and lesson of that
+  // package, so the teacher sees a meaningful Persian name instead of a generic
+  // one. The exact shape is the sample the teacher asked for.
+  assert.match(text, /«<درس> <پایه> - درس <شمارهٔ درس>\.cmq\.zip»/);
+  assert.match(text, /ریاضی ششم - درس ۱\.cmq\.zip/);
+  // The lesson/chapter part is filled only from the package's own fields: an
+  // unknown lesson is never invented, and the name stops at grade when the
+  // source carries no lesson or chapter.
+  assert.match(text, /«ریاضی ششم - فصل ۲»/);
+  assert.match(text, /«ریاضی ششم\.cmq\.zip»/);
+  assert.match(text, /شمارهٔ درس، فصل یا پایه را هرگز حدس نزن/);
+  // A batch can span several grades and subjects, so only the inner packages
+  // carry the teacher-facing name.
+  assert.match(text, /نام بستهٔ مادر \(exam-batch\.zip\) عمومی می‌ماند/);
+  assert.match(text, /همهٔ نام‌های فارسی را با کدگذاری UTF-8 در ZIP بنویس/);
   assert.match(text, /├── batch-manifest\.json/);
   assert.match(text, /└── batch-report\.md/);
   for (const field of ['sourceFile', 'outputPackage', 'status', 'questionCount', 'grade', 'subject', 'chapter']) {
@@ -278,8 +293,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.2.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.2.0');
+test('prompt version 3.3.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.3.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });

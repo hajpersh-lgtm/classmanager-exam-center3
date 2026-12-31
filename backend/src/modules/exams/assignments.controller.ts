@@ -9,7 +9,10 @@ import {
   ExamAttempt,
   GradingRecord,
   PublishedResult,
-  Student
+  Student,
+  TeacherProfile,
+  User,
+  Workspace
 } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -46,10 +49,30 @@ function mayPurge(row: ExamAssignment, viewer: Viewer): boolean {
   return viewer.isPlatformAdmin || (row.createdBy !== null && row.createdBy === viewer.userId);
 }
 
-/** A timestamp from the request body, or null for "not set". */
+/**
+ * A full ISO-8601 instant (`2026-01-01T14:30:00.000Z`), never a bare date and
+ * never a time without its hour and minute.
+ *
+ * The sheet's start and end controls are an hour and a minute, so the server
+ * holds the same rule: the hour is 00–23 and the minute 00–59, and a value
+ * outside that range is refused instead of being normalized into a different
+ * moment. The instant keeps its own zone suffix, so the stored time is exactly
+ * the instant the teacher picked, in the system's existing time zone handling.
+ */
+const ISO_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 function parseTimestamp(value: unknown, message: string): Date | null {
   if (value === null || value === undefined || value === '') return null;
-  const parsed = new Date(String(value));
+  const text = String(value).trim();
+  const match = ISO_INSTANT.exec(text);
+  if (!match) throw errors.validation(message);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] == null ? 0 : Number(match[6]);
+  if (hour > 23 || minute > 59 || second > 59) {
+    throw errors.validation('ساعت باید بین ۰ و ۲۳ و دقیقه بین ۰ و ۵۹ باشد.');
+  }
+  const parsed = new Date(text);
   if (Number.isNaN(parsed.getTime())) throw errors.validation(message);
   return parsed;
 }
@@ -64,7 +87,22 @@ function assignmentSettings(value: unknown): Record<string, boolean> {
   const out: Record<string, boolean> = {};
   if (source.shuffleQuestions !== undefined) out.shuffleQuestions = source.shuffleQuestions === true;
   if (source.allowPreviousQuestion !== undefined) out.allowPreviousQuestion = source.allowPreviousQuestion !== false;
+  // This assignment's own answer-key rule, off unless the teacher turned it on.
+  // Only a real `true` enables it, so an assignment saved before the control
+  // existed keeps the behaviour it had.
+  if (source.showAnswerAfterEachQuestion !== undefined) {
+    out.showAnswerAfterEachQuestion = source.showAnswerAfterEachQuestion === true;
+  }
   return out;
+}
+
+/** The students of a batch assignment, or an empty list for a single target. */
+function parseStudentIds(value: unknown): string[] {
+  if (value === null || value === undefined) return [];
+  if (!Array.isArray(value)) throw errors.validation('فهرست دانش‌آموزان انتخاب‌شده معتبر نیست.');
+  const ids = Array.from(new Set(value.map((row) => String(row == null ? '' : row).trim()).filter(Boolean)));
+  if (ids.length > 200) throw errors.validation('در هر تخصیص گروهی حداکثر ۲۰۰ دانش‌آموز قابل انتخاب است.');
+  return ids;
 }
 
 /** A duration in whole minutes, or null for "use the exam's own duration". */
@@ -92,8 +130,111 @@ export class AssignmentsController {
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
-    @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>
+    @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>,
+    @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
+    @InjectRepository(TeacherProfile) private readonly profiles: Repository<TeacherProfile>,
+    @InjectRepository(User) private readonly users: Repository<User>
   ) {}
+
+  /**
+   * `GET /workspaces/:workspaceId/exam-poster?classId=…` — the data behind the
+   * class exam poster.
+   *
+   * Read-only, and only for one class the caller is a member of: the class id is
+   * resolved inside the caller's own workspace, so a class of another teacher is
+   * refused before anything is read. Only the class's *current* published exams
+   * are returned — an archived (cancelled) exam, an unpublished draft, an
+   * assignment that was switched off and one whose deadline has passed are all
+   * left out. No student row is read at all, so no student name, code or grade
+   * can travel with the poster.
+   */
+  @Get('workspaces/:workspaceId/exam-poster')
+  async examPoster(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Query('classId') classId?: string
+  ) {
+    await this.access.requireMember(actor(principal), workspaceId);
+    const wantedClassId = String(classId || '').trim();
+    if (!wantedClassId) throw errors.validation('کلاس موردنظر برای پوستر را انتخاب کنید.');
+    const classroom = await this.classes.findOne({ where: { id: wantedClassId, workspaceId } });
+    if (!classroom) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
+
+    const workspace = await this.workspaces.findOne({ where: { id: workspaceId } });
+    const ownerId = workspace?.ownerUserId || null;
+    const [owner, profile] = await Promise.all([
+      ownerId ? this.users.findOne({ where: { id: ownerId } }) : Promise.resolve(null),
+      ownerId ? this.profiles.findOne({ where: { userId: ownerId } }) : Promise.resolve(null)
+    ]);
+
+    const rows = await this.assignments.find({ where: { workspaceId, classId: wantedClassId, active: true } });
+    const examIds = Array.from(new Set(rows.map((row) => row.examId)));
+    const exams = examIds.length ? await this.exams.find({ where: { id: In(examIds) } }) : [];
+    const examById = new Map(exams.map((exam) => [exam.id, exam]));
+    const now = Date.now();
+
+    // One row per exam: a class that holds the same exam twice is one exam on
+    // the poster, at its earliest opening.
+    const byExam = new Map<string, { exam: Exam; startsAt: Date | null; dueAt: Date | null; durationMinutes: number }>();
+    for (const row of rows) {
+      const exam = examById.get(row.examId);
+      // Only this workspace's own published exam is current; an archived exam is
+      // the cancelled one, and a draft was never handed to the class.
+      if (!exam || exam.workspaceId !== workspaceId || exam.status !== 'published') continue;
+      // The deadline decides validity: no deadline means the window is open, a
+      // past deadline means the exam has expired.
+      if (row.dueAt && row.dueAt.getTime() <= now) continue;
+      const durationMinutes = row.durationMinutes ?? exam.durationMinutes ?? 0;
+      const current = byExam.get(exam.id);
+      const startsAt = row.startsAt || null;
+      if (!current) {
+        byExam.set(exam.id, { exam, startsAt, dueAt: row.dueAt || null, durationMinutes });
+        continue;
+      }
+      const earlier =
+        startsAt && (!current.startsAt || startsAt.getTime() < current.startsAt.getTime());
+      if (earlier) byExam.set(exam.id, { exam, startsAt, dueAt: row.dueAt || null, durationMinutes });
+    }
+
+    const items = Array.from(byExam.values())
+      .sort((left, right) => {
+        const a = left.startsAt ? left.startsAt.getTime() : Number.POSITIVE_INFINITY;
+        const b = right.startsAt ? right.startsAt.getTime() : Number.POSITIVE_INFINITY;
+        if (a !== b) return a - b;
+        return left.exam.title.localeCompare(right.exam.title, 'fa');
+      })
+      .map((entry) => {
+        // The end time is computed from the opening and the duration; when that
+        // cannot be computed the assignment's own deadline is the only real end.
+        const computedEnd =
+          entry.startsAt && entry.durationMinutes > 0
+            ? new Date(entry.startsAt.getTime() + entry.durationMinutes * 60000)
+            : null;
+        return {
+          id: entry.exam.id,
+          title: entry.exam.title,
+          startsAt: entry.startsAt,
+          dueAt: entry.dueAt,
+          durationMinutes: entry.durationMinutes,
+          endsAt: computedEnd || entry.dueAt || null
+        };
+      });
+
+    const teacherName =
+      String(profile?.displayName || '').trim() ||
+      [profile?.firstName, profile?.lastName].filter((part) => String(part || '').trim()).join(' ').trim() ||
+      String(owner?.name || '').trim();
+
+    return {
+      teacherName,
+      schoolName: String(profile?.schoolName || '').trim(),
+      className: classroom.name,
+      classGrade: String(classroom.grade || '').trim(),
+      classSubject: String(classroom.subject || '').trim(),
+      generatedAt: new Date(),
+      exams: items
+    };
+  }
 
   /**
    * The workspace assignment list. `?page`/`?pageSize` opt into the paginated
@@ -129,17 +270,37 @@ export class AssignmentsController {
 
     const classId = body?.classId ? String(body.classId) : null;
     const studentId = body?.studentId ? String(body.studentId) : null;
-    if (!classId && !studentId) throw errors.validation('کلاس یا دانش‌آموز مقصد را انتخاب کنید.');
+    const studentIds = parseStudentIds(body?.studentIds);
+    // A batch target and a single target are two ways of saying the same thing,
+    // so a body that carries both (or a class beside students) is refused
+    // instead of silently picking one.
+    if (classId && (studentId || studentIds.length)) {
+      throw errors.validation('هر تخصیص یا به یک کلاس است یا به دانش‌آموزان؛ هر دو را با هم انتخاب نکنید.');
+    }
+    if (studentId && studentIds.length) {
+      throw errors.validation('یک دانش‌آموز یا فهرست دانش‌آموزان را انتخاب کنید، نه هر دو.');
+    }
+    if (!classId && !studentId && !studentIds.length) throw errors.validation('کلاس یا دانش‌آموز مقصد را انتخاب کنید.');
 
     if (classId) {
       const classroom = await this.classes.findOne({ where: { id: classId, workspaceId } });
       if (!classroom) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
     }
-    if (studentId) {
+    if (studentId || studentIds.length) {
       // A student may belong through an enrollment rather than the legacy
-      // single-workspace column, so membership is resolved from both.
+      // single-workspace column, so membership is resolved from both. Every
+      // selected student is checked here, before anything is stored: a batch
+      // never creates assignments for a student this workspace does not hold.
       const members = await workspaceStudentIds(this.assignments.manager.connection, workspaceId);
-      if (!members.has(studentId)) throw errors.validation('دانش‌آموز انتخاب‌شده متعلق به این فضای کاری نیست.');
+      const unknown = (studentIds.length ? studentIds : [studentId as string]).filter((id) => !members.has(id));
+      if (unknown.length) {
+        throw errors.validation(
+          unknown.length > 1
+            ? 'برخی از دانش‌آموزان انتخاب‌شده متعلق به این فضای کاری نیستند.'
+            : 'دانش‌آموز انتخاب‌شده متعلق به این فضای کاری نیست.',
+          { ids: unknown }
+        );
+      }
     }
 
     const startsAt = parseTimestamp(body?.startsAt, 'زمان شروع واردشده معتبر نیست.');
@@ -149,6 +310,63 @@ export class AssignmentsController {
     // following the exam, which is what every older assignment does.
     const durationMinutes =
       body?.durationMinutes === undefined ? (exam.durationMinutes || null) : parseDuration(body.durationMinutes);
+    const settings = assignmentSettings(body?.settings);
+
+    // One exam to several students: one assignment per student, in one
+    // transaction. A student who already holds an active assignment of this exam
+    // is reported back instead of being assigned twice, so a repeated click or a
+    // mixed selection can never produce duplicate rows.
+    if (studentIds.length) {
+      const saved = await this.assignments.manager.transaction(async (manager) => {
+        const repo = manager.getRepository(ExamAssignment);
+        const existing = await repo.find({
+          where: { workspaceId, examId: exam.id, studentId: In(studentIds), active: true }
+        });
+        const taken = new Set(existing.map((row) => row.studentId));
+        const created: ExamAssignment[] = [];
+        const skipped: { studentId: string; message: string }[] = [];
+        for (const id of studentIds) {
+          if (taken.has(id)) {
+            skipped.push({ studentId: id, message: 'این آزمون از قبل به این دانش‌آموز تخصیص یافته است.' });
+            continue;
+          }
+          created.push(
+            await repo.save({
+              workspaceId,
+              examId: exam.id,
+              classId: null,
+              studentId: id,
+              type: exam.type,
+              startsAt,
+              dueAt,
+              durationMinutes,
+              settings,
+              active: true,
+              createdBy: userId
+            })
+          );
+        }
+        if (created.length) {
+          await this.audit.record(
+            {
+              workspaceId,
+              actorUserId: userId,
+              action: 'assignment.created',
+              entity: 'assignment',
+              entityId: created[0].id,
+              metadata: { examId: exam.id, studentIds: created.map((row) => row.studentId), count: created.length }
+            },
+            manager
+          );
+        }
+        return { created, skipped };
+      });
+      return {
+        ok: saved.created.length > 0,
+        created: await this.views(saved.created, viewerOf(principal)),
+        skipped: saved.skipped
+      };
+    }
 
     const row = await this.assignments.save({
       workspaceId,

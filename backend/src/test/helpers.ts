@@ -212,13 +212,25 @@ export async function resetAuthLimits(ctx: TestContext) {
  * the admin API in the identity suite; this helper only spares every unrelated
  * test from repeating that setup.
  */
-export async function activateTeacherFixture(ctx: TestContext, userId: string, workspaceId: string) {
+export async function activateTeacherFixture(
+  ctx: TestContext,
+  userId: string,
+  workspaceId: string,
+  options: { allowMultipleClasses?: boolean } = {}
+) {
   await ctx.dataSource.query(`UPDATE users SET status = 'active', approved_at = now() WHERE id = $1`, [userId]);
   await ctx.dataSource.query(`UPDATE workspaces SET status = 'active' WHERE id = $1`, [workspaceId]);
   // A teacher cannot reach the workspace APIs until their own profile is
   // complete. Tests about other features get a finished profile; the
   // completion workflow itself is asserted separately.
   await ensureTeacherProfile(ctx, userId);
+  // The platform allows one active class per teacher unless an administrator
+  // grants the permission. A suite that is not about that policy builds its
+  // classes as an already-granted account; the policy itself is asserted in
+  // class-allowance-and-poster, which asks for the default here.
+  if (options.allowMultipleClasses !== false) {
+    await ctx.dataSource.query(`UPDATE teacher_profiles SET allow_multiple_classes = true WHERE user_id = $1`, [userId]);
+  }
 }
 
 /** A valid Iranian national code for a fixture teacher, unique per seed. */

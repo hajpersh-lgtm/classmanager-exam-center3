@@ -188,6 +188,14 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     if (assignmentSettings.allowPreviousQuestion !== undefined) {
       effectiveSettings.allowPreviousQuestion = assignmentSettings.allowPreviousQuestion !== false;
     }
+    // The teacher's own choice for this assignment about showing the answer key
+    // right after each answered question. It is frozen onto the attempt with the
+    // other controls, so every later read (the sheet, a reload, a resumed
+    // attempt) sees exactly the rule the student sat with, and an attempt
+    // started before the control existed keeps the off default.
+    if (assignmentSettings.showAnswerAfterEachQuestion !== undefined) {
+      effectiveSettings.showAnswerAfterEachQuestion = assignmentSettings.showAnswerAfterEachQuestion === true;
+    }
     // The attempt's own frozen order. An exam that shuffles its questions is
     // shuffled once, here, and the order is stored on that attempt — never
     // recomputed when the sheet is rendered, so a reload, a resumed attempt and
@@ -331,11 +339,39 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
     // `answered` tells the sheet whether what the server stored is a real
     // answer: only then may the next question open. A cleared field or an empty
     // grouped answer is a successful save that still leaves the question blank.
+    const answered = this.hasStudentAnswer(answer);
+    // The answer key of this one question travels back only when the teacher
+    // turned the option on for this assignment, only after the server stored a
+    // real answer, and only for the question that was just answered. A failed or
+    // empty save, or an attempt under an assignment without the option, gets
+    // nothing: the sheet cannot reveal what the API never sent.
     return {
       savedAt: new Date().toISOString(),
       value: answer,
       furthestIndex: Math.max(furthest, Math.max(0, index)),
-      answered: this.hasStudentAnswer(answer)
+      answered,
+      correctAnswer: answered ? this.revealableAnswer(snapshot, question as any) : null
+    };
+  }
+
+  /**
+   * The answer key of one question, when this attempt may show it.
+   *
+   * `showAnswerAfterEachQuestion` is the assignment's own control, frozen on the
+   * attempt at start; with it off (the default, and the only value an older
+   * attempt can have) this returns null and no key ever reaches the student.
+   */
+  private revealableAnswer(
+    snapshot: ExamSnapshot,
+    question: { id: string; type: string } | null
+  ): { questionId: string; type: string; text: string } | null {
+    if (!question) return null;
+    const settings = (snapshot && snapshot.settings) || {};
+    if ((settings as Record<string, unknown>).showAnswerAfterEachQuestion !== true) return null;
+    return {
+      questionId: question.id,
+      type: question.type,
+      text: correctAnswerText(question as any)
     };
   }
 
@@ -1729,6 +1765,10 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       // next question on this list only, so a reload, a second tab or an
       // optimistic local edit can never be mistaken for a finished question.
       answeredIds: answers.filter((row) => this.hasStudentAnswer(row.answer)).map((row) => row.questionId),
+      // With the assignment's option on, a reload (or a sign-in on another
+      // device) rebuilds the keys of the questions this student already
+      // answered — and of no other question. With it off the map is empty.
+      revealedAnswers: this.revealedAnswers(snapshot, answers),
       exam: toStudentSnapshot(snapshot),
       answers: answers.reduce((acc: any, row) => {
         if (row.answer !== null && row.answer !== undefined) acc[row.questionId] = row.answer;
@@ -1736,6 +1776,27 @@ export class AttemptsService implements OnModuleInit, OnModuleDestroy {
       }, {}),
       flags: answers.filter((row) => row.flagged).map((row) => row.questionId)
     };
+  }
+
+  /**
+   * The answer keys the sheet may show again after a reload: one entry per
+   * question the student already answered, and none for a question that is still
+   * blank. Empty when the assignment did not turn the option on.
+   */
+  private revealedAnswers(
+    snapshot: ExamSnapshot,
+    answers: ExamAnswer[]
+  ): Record<string, { questionId: string; type: string; text: string }> {
+    const settings = (snapshot && snapshot.settings) || {};
+    if ((settings as Record<string, unknown>).showAnswerAfterEachQuestion !== true) return {};
+    const out: Record<string, { questionId: string; type: string; text: string }> = {};
+    for (const row of answers) {
+      if (!this.hasStudentAnswer(row.answer)) continue;
+      const question = findSnapshotQuestion(snapshot, row.questionId);
+      const revealed = this.revealableAnswer(snapshot, question as any);
+      if (revealed) out[row.questionId] = revealed;
+    }
+    return out;
   }
 
   /** Server-authoritative expiry: never trusts a browser clock. */

@@ -105,6 +105,41 @@ test('a referenced asset still has to exist, and travels with its question', asy
   assert.equal(missing.questions[0].status, 'invalid');
 });
 
+// --------------------------------------------- entry names and their encoding
+test('a Persian entry name written without the UTF-8 flag is decoded, not mangled', async () => {
+  // A ZIP tool that does not set general-purpose flag bit 11 writes entry names
+  // in the system code page; for a Persian asset that is the Arabic code page.
+  // Decoding those bytes as UTF-8 produced U+FFFD, so the asset the question
+  // referenced looked like an unexpected file and was dropped.
+  const persian = 'assets/سلام.png';
+  const legacyDecoder = new TextDecoder('windows-1256');
+  const toLegacy = (text) =>
+    Buffer.from(
+      Array.from(text).map((ch) => {
+        for (let byte = 0; byte < 256; byte += 1) {
+          if (legacyDecoder.decode(Uint8Array.of(byte)) === ch) return byte;
+        }
+        throw new Error('no windows-1256 byte for ' + ch);
+      })
+    );
+  const legacyName = toLegacy(persian);
+  const placeholder = Buffer.from('assets/xxxx.png');
+  assert.equal(legacyName.length, placeholder.length, 'the swap keeps every offset intact');
+
+  const raw = Buffer.from(pack([entry('assets/xxxx.png', PNG)], { assets: [persian] }));
+  let at = raw.indexOf(placeholder);
+  while (at >= 0) {
+    legacyName.copy(raw, at);
+    at = raw.indexOf(placeholder, at + legacyName.length);
+  }
+
+  const result = await CM.CMQ.validatePackage(raw);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.questions[0].assets.length, 1, 'the asset the question references is found');
+  assert.equal(result.questions[0].assets[0].path, persian);
+  assert.equal(result.ignored.indexOf(persian), -1, 'the Persian name is not an unexpected file');
+});
+
 // --------------------------------------------------- hostile paths still die
 test('a traversal file is refused', async () => {
   assertRejected(await CM.CMQ.validatePackage(pack([entry('../evil.png', PNG)])), 'PATH_TRAVERSAL', '../evil.png');

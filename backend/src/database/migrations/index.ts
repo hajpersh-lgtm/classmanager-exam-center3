@@ -55,6 +55,7 @@ import { AiTaskSpendBudgets1700000005300 } from './1700000005300-AiTaskSpendBudg
 import { AiExamGradingBatches1700000005400 } from './1700000005400-AiExamGradingBatches';
 import { AiExamGradingBatchApproval1700000005500 } from './1700000005500-AiExamGradingBatchApproval';
 import { AiProviderCostConsent1700000005600 } from './1700000005600-AiProviderCostConsent';
+import { ClassAllowance1700000005700 } from './1700000005700-ClassAllowance';
 
 /**
  * The one migration registry.
@@ -121,5 +122,6 @@ export const MIGRATIONS = [
   AiTaskSpendBudgets1700000005300,
   AiExamGradingBatches1700000005400,
   AiExamGradingBatchApproval1700000005500,
-  AiProviderCostConsent1700000005600
+  AiProviderCostConsent1700000005600,
+  ClassAllowance1700000005700
 ];

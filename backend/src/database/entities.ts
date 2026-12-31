@@ -74,6 +74,13 @@ export class TeacherProfile {
   /** The teacher's academic grade, used as the preset default in the UI. */
   @Column({ type: 'varchar', length: 40, default: '' }) grade: string;
   @Column({ name: 'default_class_id', type: 'uuid', nullable: true }) defaultClassId: string | null;
+  /**
+   * Super-admin permission to own more than one active class. Off by default,
+   * so every account starts on the platform's one-class policy. The flag only
+   * governs *creating* another class: an account that already holds several
+   * classes keeps and manages all of them when the permission is switched off.
+   */
+  @Column({ name: 'allow_multiple_classes', type: 'boolean', default: false }) allowMultipleClasses: boolean;
   @Column({ name: 'completed_at', ...ts, nullable: true }) completedAt: Date | null;
   /** Professional profile shown only to the account owner. */
   @Column({ name: 'display_name', type: 'varchar', length: 120, default: '' }) displayName: string;

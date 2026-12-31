@@ -242,11 +242,17 @@
     // topbar (banner) and the mobile bar (navigation) are the other landmarks,
     // and nothing outside them belongs to a landmark on its own.
     const body = h('main', { class: 'view' });
+    // Every navigation rebuilds the whole shell, so the sidebar's own scroll
+    // offset is carried across the rebuild: picking an item at the bottom of the
+    // menu never throws the list back to its first row.
+    const navScroll = (root.document.querySelector('.sidebar') || {}).scrollTop || 0;
     ctx().setView(host, [
       h('div', { class: 'app-shell' + (isCollapsed() ? ' nav-collapsed' : '') }, sidebar(), h('div', { class: 'main' }, topbar(view), body)),
       mobileNav(),
       drawer()
     ]);
+    const freshNav = root.document.querySelector('.sidebar');
+    if (freshNav && navScroll) freshNav.scrollTop = navScroll;
     root.document.body.classList.remove('nav-open');
     body.appendChild(h('div', { class: 'loading', text: 'در حال بارگذاری…' }));
     try {
@@ -678,6 +684,21 @@
     const tableHost = h('div');
     const countBadge = D.badge('…', 'violet');
     let drawing = 0;
+    // The one-class policy is the server's rule; this read only lets the panel
+    // say so before the teacher fills in a form that would be refused. A failed
+    // read leaves the action visible and the server still refuses it.
+    let allowance = null;
+    try {
+      allowance = await client().get(wsPath('/class-allowance'));
+    } catch (error) {
+      allowance = null;
+    }
+    const newClassBtn = D.button('کلاس جدید', {
+      icon: 'plus',
+      disabled: allowance ? allowance.canCreateClass !== true : false,
+      title: allowance && allowance.canCreateClass !== true ? 'برای هر معلم یک کلاس فعال مجاز است.' : '',
+      onclick: () => openClassForm(null)
+    });
 
     async function draw() {
       const mine = ++drawing;
@@ -755,9 +776,17 @@
 
     ctx().setView(body, [
       ctx().pageHead('کلاس‌ها', 'کلاس‌های فضای کاری «' + ((state().workspace || {}).name || '—') + '» را مدیریت کنید.', [
-        D.button('کلاس جدید', { icon: 'plus', onclick: () => openClassForm(null) }),
+        newClassBtn,
         D.button('مدیریت دانش‌آموزان', { variant: 'secondary', icon: 'users', onclick: () => refresh('students') })
       ]),
+      allowance && allowance.canCreateClass !== true
+        ? D.notice(
+            allowance.legacyMultiClass
+              ? 'این حساب چند کلاس دارد و همهٔ آن‌ها مانند قبل قابل مدیریت‌اند؛ ایجاد کلاس تازه به اجازهٔ مدیر کل سامانه نیاز دارد.'
+              : 'برای هر معلم یک کلاس فعال مجاز است. برای ساخت کلاس بیشتر، از مدیر کل سامانه درخواست مجوز کنید.',
+            'info'
+          )
+        : null,
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'فهرست کلاس‌ها' }), countBadge), tableHost)
     ]);
     await draw();
@@ -3182,7 +3211,7 @@
       const ok = await D.confirmDialog({
         title: 'ساخت آزمون از سؤال‌های تأییدشده',
         message: U.faNum(items.length) + ' سؤال تأییدشده وارد بانک سؤال می‌شود و مستقیماً در یک آزمون جدید قرار می‌گیرد.',
-        detail: 'سؤال‌های تأییدنشده، ردشده و کنارگذاشته‌شده وارد آزمون نمی‌شوند. پس از ساخت پیش‌نویس، تنظیمات آزمون را کامل می‌کنید و پیش از انتشار پیش‌نمایش را می‌بینید.',
+        detail: 'سؤال‌های تأییدنشده، ردشده و کنارگذاشته‌شده وارد آزمون نمی‌شوند. تنظیمات آزمون را کامل می‌کنید و با «ذخیره آزمون» پیش‌نویس ذخیره می‌شود؛ پیش‌نمایش اختیاری است و انتشار از فهرست آزمون‌ها انجام می‌شود.',
         confirmText: 'ساخت آزمون'
       });
       if (!ok) return;
@@ -3214,8 +3243,12 @@
       const previewHost = h('div', { class: 'cmq-exam-preview' });
       let examId = null;
 
-      const publishBtn = D.button('انتشار آزمون', { icon: 'check', disabled: true });
-      const previewBtn = D.button('پیش‌نمایش و انتشار', { variant: 'secondary', icon: 'eye' });
+      // Two independent actions: the draft is saved without ever asking for a
+      // preview, and the preview is a real read of the saved draft. Publishing
+      // stays on the exams page, where the score table and its 20-point rule are
+      // handled, so this dialog never becomes a second publishing path.
+      const saveBtn = D.button('ذخیره آزمون', { icon: 'check' });
+      const previewBtn = D.button('پیش‌نمایش', { variant: 'secondary', icon: 'eye' });
 
       function examPayload() {
         return {
@@ -3267,25 +3300,51 @@
         });
       }
 
-      async function previewExam() {
+      /**
+       * Creates the draft on the first save and updates it afterwards, so both
+       * buttons always act on exactly what the teacher has on screen.
+       */
+      async function persistDraft() {
         if (!title.value.trim()) {
           D.toast('عنوان آزمون الزامی است.', 'error');
-          return;
+          return false;
         }
         if (!plan.questions.length) {
           D.toast('سؤالی برای این آزمون وجود ندارد.', 'error');
-          return;
+          return false;
         }
+        if (!examId) {
+          const exam = await client().post(wsPath('/exams'), examPayload());
+          examId = exam.id;
+        } else {
+          await client().patch('/exams/' + examId, examPayload());
+        }
+        return true;
+      }
+
+      /** «ذخیره آزمون»: the draft is stored, with no preview required. */
+      async function saveExam() {
+        saveBtn.disabled = true;
+        try {
+          if (!(await persistDraft())) return;
+          D.toast('آزمون ذخیره شد؛ از فهرست آزمون‌ها می‌توانید آن را پیش‌نمایش و منتشر کنید.', 'success');
+          m.close();
+          refresh('exams');
+        } catch (error) {
+          D.toast(error.message || 'ذخیره آزمون انجام نشد.', 'error');
+        } finally {
+          saveBtn.disabled = false;
+        }
+      }
+
+      /** «پیش‌نمایش»: saves the draft, then shows what the student will read. */
+      async function previewExam() {
         previewBtn.disabled = true;
         try {
-          if (!examId) {
-            const exam = await client().post(wsPath('/exams'), examPayload());
-            examId = exam.id;
-          }
+          if (!(await persistDraft())) return;
           const preview = await client().get('/exams/' + examId + '/preview');
           renderPreview(preview);
-          publishBtn.disabled = false;
-          D.toast('پیش‌نمایش آماده است؛ پس از بررسی، آزمون را منتشر کنید.', 'success');
+          D.toast('پیش‌نمایش آماده است؛ برای ذخیره، «ذخیره آزمون» را بزنید.', 'success');
         } catch (error) {
           D.toast(error.message || 'پیش‌نمایش آزمون ممکن نشد.', 'error');
         } finally {
@@ -3293,94 +3352,17 @@
         }
       }
 
-      /**
-       * The server refuses to publish a table that is not exactly 20 points.
-       * When the marks can be rescaled, the proposal is shown with the per-question
-       * changes and applied only after the teacher confirms it; when they cannot,
-       * the reason is shown and the exam stays a draft for a manual fix.
-       */
-      async function handleScoreFailure(error) {
-        const issues = (error && error.details && error.details.issues) || [];
-        if (!issues.length) return false;
-        let proposal = null;
-        try {
-          proposal = await client().post('/exams/' + examId + '/score-plan', {});
-        } catch (planError) {
-          proposal = null;
-        }
-        if (!proposal || !proposal.ok || !proposal.changes.length) {
-          D.toast(
-            (proposal && proposal.message) || (issues[0] && issues[0].message) || error.message || 'بارم آزمون معتبر نیست.',
-            'error'
-          );
-          return true;
-        }
-        const positionOf = (questionId) => plan.questions.findIndex((row) => row.questionId === questionId) + 1;
-        const apply = D.button('اعمال پیشنهاد و انتشار', { icon: 'check' });
-        // The same proposal table the exams page shows: one row per question
-        // instead of a sentence that lists every change in a row.
-        const box = h(
-          'div',
-          { class: 'score-plan' },
-          h(
-            'div',
-            { class: 'card-head' },
-            h('h4', { text: 'پیشنهاد توزیع بارم' }),
-            D.badge('مجموع فعلی ' + U.faNum(proposal.total) + ' → هدف ' + U.faNum(proposal.target), 'gray')
-          ),
-          h('p', {
-            class: 'muted small',
-            text: 'برای رسیدن به ' + U.faNum(proposal.target) + ' نمره، بارم این سؤال‌ها به‌صورت متناسب تغییر می‌کند:'
-          }),
-          scorePlanTable(proposal, positionOf)
-        );
-        apply.addEventListener('click', async () => {
-          apply.disabled = true;
-          try {
-            await client().patch('/exams/' + examId, {
-              questions: proposal.items.map((item) => ({ questionId: item.questionId, points: item.points }))
-            });
-            await client().post('/exams/' + examId + '/publish', {});
-            D.toast('بارم‌ها به ۲۰ تنظیم و آزمون منتشر شد.', 'success');
-            m.close();
-            refresh('exams');
-          } catch (applyError) {
-            D.toast(applyError.message || 'اعمال پیشنهاد بارم انجام نشد.', 'error');
-            apply.disabled = false;
-          }
-        });
-        box.appendChild(apply);
-        previewHost.appendChild(box);
-        return true;
-      }
-
       previewBtn.addEventListener('click', previewExam);
-      publishBtn.addEventListener('click', async () => {
-        if (!examId) return;
-        publishBtn.disabled = true;
-        try {
-          await client().post('/exams/' + examId + '/publish', {});
-          D.toast('آزمون منتشر شد.', 'success');
-          m.close();
-          refresh('exams');
-        } catch (error) {
-          if (await handleScoreFailure(error)) {
-            publishBtn.disabled = false;
-            return;
-          }
-          D.toast(error.message || 'انتشار آزمون انجام نشد.', 'error');
-          publishBtn.disabled = false;
-        }
-      });
+      saveBtn.addEventListener('click', saveExam);
 
       const m = D.modal({
         title: 'آزمون جدید از سؤال‌های تأییدشده',
-        subtitle: 'تنظیمات آزمون را کامل کنید، پیش‌نمایش را ببینید و سپس منتشر کنید.',
+        subtitle: 'تنظیمات آزمون را کامل کنید و آن را ذخیره کنید؛ پیش‌نمایش اختیاری است و انتشار از فهرست آزمون‌ها انجام می‌شود.',
         wide: true,
         footer: [
           D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
           previewBtn,
-          publishBtn
+          saveBtn
         ]
       });
       D.append(m.body, [
@@ -4262,7 +4244,11 @@
     const published = exams.filter((exam) => exam.status === 'published');
     const examSelect = D.select(published.map((exam) => ({ value: exam.id, label: exam.title })), published[0] ? published[0].id : '');
     const target = D.select(
-      [{ value: 'class', label: 'کلاس' }, { value: 'student', label: 'دانش‌آموز' }],
+      [
+        { value: 'class', label: 'کلاس' },
+        { value: 'student', label: 'دانش‌آموز' },
+        { value: 'students', label: 'چند دانش‌آموز' }
+      ],
       'class'
     );
     const classSelect = D.select(
@@ -4273,6 +4259,42 @@
       students.map((row) => ({ value: row.id, label: row.fullName + ' (' + row.code + ')' })),
       students[0] ? students[0].id : ''
     );
+    // «چند دانش‌آموز»: one assignment per ticked student, created by the server
+    // in a single transaction. The ticks are the payload — nothing is inferred
+    // from the current class filter — and the server refuses a student this
+    // workspace does not hold.
+    const picked = new Set();
+    const pickList = h('div', { class: 'student-pick-list', role: 'group', 'aria-label': 'دانش‌آموزان تخصیص' });
+    const pickCount = h('span', { class: 'muted small', role: 'status' });
+    function drawPick() {
+      pickList.textContent = '';
+      if (!students.length) {
+        pickList.appendChild(D.emptyState('دانش‌آموزی ثبت نشده است.', 'ابتدا دانش‌آموز اضافه کنید.'));
+      }
+      students.forEach((row) => {
+        const box = h('input', {
+          type: 'checkbox',
+          checked: picked.has(row.id),
+          onchange: (event) => {
+            if (event.target.checked) picked.add(row.id);
+            else picked.delete(row.id);
+            drawPickCount();
+          }
+        });
+        pickList.appendChild(h('label', { class: 'check' }, box, h('span', { text: row.fullName + ' (' + row.code + ')' })));
+      });
+      drawPickCount();
+    }
+    function drawPickCount() {
+      pickCount.textContent = picked.size ? U.faNum(picked.size) + ' دانش‌آموز انتخاب شده' : 'دانش‌آموزی انتخاب نشده است.';
+    }
+    drawPick();
+    const pickField = D.field(
+      'دانش‌آموزان',
+      h('div', null, pickList, h('div', { class: 'inline' }, pickCount)),
+      'برای هر دانش‌آموز یک تخصیص ساخته می‌شود؛ دانش‌آموزی که همین آزمون را از قبل دارد دوباره تخصیص نمی‌گیرد.'
+    );
+    pickField.style.display = 'none';
     // Jalali pickers with an hour/minute pair; they hand the API the same ISO
     // instant the previous native input produced, in the device's local time.
     // The start is the assignment's own opening time, the deadline its end.
@@ -4283,6 +4305,10 @@
     const duration = D.input({ type: 'number', min: '0', step: '1', value: '' });
     const shuffle = h('input', { type: 'checkbox' });
     const lockBack = h('input', { type: 'checkbox' });
+    // The answer key of each question, shown right after the student answers it.
+    // Off unless the teacher turns it on: the key never reaches a question the
+    // student has not answered.
+    const reveal = h('input', { type: 'checkbox' });
     // The settings this assignment will carry, stated in one line before it is
     // saved — the same summary the list shows afterwards.
     const summaryHost = h('div', { class: 'assignment-summary-line', role: 'status' });
@@ -4295,7 +4321,8 @@
         to ? 'پایان ' + U.formatDateTime(to) : 'بدون مهلت',
         minutes ? U.faNum(minutes) + ' دقیقه' : 'بدون محدودیت زمانی',
         shuffle.checked ? 'ترتیب تصادفی' : 'ترتیب اصلی سؤال‌ها',
-        lockBack.checked ? 'بازگشت به سؤال قبلی بسته' : 'بازگشت به سؤال قبلی مجاز'
+        lockBack.checked ? 'بازگشت به سؤال قبلی بسته' : 'بازگشت به سؤال قبلی مجاز',
+        reveal.checked ? 'نمایش پاسخ صحیح پس از هر پاسخ' : 'پاسخ صحیح نمایش داده نمی‌شود'
       ].join(' · ');
     }
     function applyExamDefaults() {
@@ -4304,9 +4331,10 @@
       const settings = (exam && exam.settings) || {};
       shuffle.checked = settings.shuffleQuestions === true;
       lockBack.checked = settings.allowPreviousQuestion === false;
+      reveal.checked = settings.showAnswerAfterEachQuestion === true;
       updateSummary();
     }
-    [start.el, due.el, duration, shuffle, lockBack].forEach((el) => {
+    [start.el, due.el, duration, shuffle, lockBack, reveal].forEach((el) => {
       el.addEventListener('input', updateSummary);
       el.addEventListener('change', updateSummary);
     });
@@ -4316,9 +4344,11 @@
     const studentField = D.field('دانش‌آموز', studentSelect);
     studentField.style.display = 'none';
     target.addEventListener('change', () => {
-      const isClass = target.value === 'class';
-      classField.style.display = isClass ? '' : 'none';
-      studentField.style.display = isClass ? 'none' : '';
+      const mode = target.value;
+      classField.style.display = mode === 'class' ? '' : 'none';
+      studentField.style.display = mode === 'student' ? '' : 'none';
+      pickField.style.display = mode === 'students' ? '' : 'none';
+      updateSummary();
     });
 
     const m = D.modal({
@@ -4332,33 +4362,53 @@
               D.toast('ابتدا یک آزمون را منتشر کنید.', 'error');
               return;
             }
+            // A typed value that does not parse leaves the picker holding the
+            // previous valid instant, so the form must ask the control itself
+            // before reading it: otherwise an invalid edit would silently save
+            // the old time in its place.
+            if (!start.isValid()) {
+              D.toast('تاریخ و ساعت شروع معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
+            if (!due.isValid()) {
+              D.toast('تاریخ و ساعت مهلت شرکت معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
             const startIso = start.getValue();
             const dueIso = due.getValue();
-            if (start.hasText() && !startIso) {
-              D.toast('زمان شروع معتبر نیست.', 'error');
-              return;
-            }
-            if (due.hasText() && !dueIso) {
-              D.toast('مهلت شرکت معتبر نیست.', 'error');
-              return;
-            }
             if (startIso && dueIso && new Date(startIso).getTime() >= new Date(dueIso).getTime()) {
               D.toast('زمان شروع باید پیش از زمان پایان باشد.', 'error');
+              return;
+            }
+            const chosenStudents = Array.from(picked);
+            if (target.value === 'students' && !chosenStudents.length) {
+              D.toast('دست‌کم یک دانش‌آموز را انتخاب کنید.', 'error');
               return;
             }
             ctx().withBusy(null, async () => {
               const payload = { examId: examSelect.value };
               if (target.value === 'class') payload.classId = classSelect.value;
+              else if (target.value === 'students') payload.studentIds = chosenStudents;
               else payload.studentId = studentSelect.value;
               if (startIso) payload.startsAt = startIso;
               if (dueIso) payload.dueAt = dueIso;
               payload.durationMinutes = Math.max(0, Number(duration.value) || 0);
               payload.settings = {
                 shuffleQuestions: shuffle.checked,
-                allowPreviousQuestion: !lockBack.checked
+                allowPreviousQuestion: !lockBack.checked,
+                showAnswerAfterEachQuestion: reveal.checked
               };
-              await client().post(wsPath('/assignments'), payload);
-              D.toast('آزمون تخصیص یافت.', 'success');
+              const saved = await client().post(wsPath('/assignments'), payload);
+              const skipped = (saved && saved.skipped) || [];
+              const created = (saved && saved.created) || [];
+              if (target.value === 'students') {
+                if (created.length) D.toast(U.faNum(created.length) + ' تخصیص ساخته شد.', 'success');
+                if (skipped.length) {
+                  D.toast(U.faNum(skipped.length) + ' دانش‌آموز از قبل همین آزمون را داشت.', 'error');
+                }
+              } else {
+                D.toast('آزمون تخصیص یافت.', 'success');
+              }
               m.close();
               refresh('assignments');
             })();
@@ -4372,6 +4422,7 @@
       D.field('مقصد', target),
       classField,
       studentField,
+      pickField,
       h('div', { class: 'form-section-head' }, h('h4', { text: 'زمان‌بندی' })),
       h('div', { class: 'form-grid-3' },
         D.field('شروع تخصیص (اختیاری)', start.el, 'تا این زمان آزمون باز نمی‌شود.'),
@@ -4389,7 +4440,8 @@
         ),
         h('div', { class: 'check-grid' },
           h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
-          h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' }))
+          h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' })),
+          h('label', { class: 'check' }, reveal, h('span', { text: 'نمایش پاسخ صحیح پس از پاسخ به هر سؤال' }))
         )
       ),
       summaryHost
@@ -4410,6 +4462,7 @@
     const settings = row.settings || {};
     const shuffle = h('input', { type: 'checkbox', checked: settings.shuffleQuestions === true });
     const lockBack = h('input', { type: 'checkbox', checked: settings.allowPreviousQuestion === false });
+    const reveal = h('input', { type: 'checkbox', checked: settings.showAnswerAfterEachQuestion === true });
     const active = h('input', { type: 'checkbox', checked: row.active });
     const m = D.modal({
       title: 'ویرایش تخصیص',
@@ -4417,22 +4470,34 @@
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button('ذخیره', {
-          onclick: () =>
-            ctx().withBusy(null, async () => {
+          onclick: () => {
+            // Same rule as the create form: an unparsable typed time stops the
+            // save instead of quietly reusing the previously valid instant.
+            if (!start.isValid()) {
+              D.toast('تاریخ و ساعت شروع معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
+            if (!due.isValid()) {
+              D.toast('تاریخ و ساعت مهلت شرکت معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
+            return ctx().withBusy(null, async () => {
               await client().patch('/assignments/' + row.id, {
                 startsAt: start.getValue(),
                 dueAt: due.getValue(),
                 durationMinutes: Math.max(0, Number(duration.value) || 0),
                 settings: {
                   shuffleQuestions: shuffle.checked,
-                  allowPreviousQuestion: !lockBack.checked
+                  allowPreviousQuestion: !lockBack.checked,
+                  showAnswerAfterEachQuestion: reveal.checked
                 },
                 active: active.checked
               });
               D.toast('تخصیص به‌روزرسانی شد.', 'success');
               m.close();
               refresh('assignments');
-            })()
+            })();
+          }
         })
       ]
     });
@@ -4450,10 +4515,133 @@
         h('div', { class: 'check-grid' },
           h('label', { class: 'check' }, shuffle, h('span', { text: 'ترتیب تصادفی سؤال‌ها' })),
           h('label', { class: 'check' }, lockBack, h('span', { text: 'جلوگیری از بازگشت به سؤال قبلی' })),
+          h('label', { class: 'check' }, reveal, h('span', { text: 'نمایش پاسخ صحیح پس از پاسخ به هر سؤال' })),
           h('label', { class: 'check' }, active, h('span', { text: 'تخصیص فعال باشد' }))
         )
       )
     ]);
+  }
+
+  /**
+   * The class exam poster: one PNG of every current exam of the chosen class.
+   *
+   * The server decides which exams are current (published, assigned to this
+   * class, not expired) and never sends a student row, so the picture can only
+   * show what the teacher already sees. Generating it writes nothing.
+   */
+  function openExamPoster(classes) {
+    const list = (classes || []).filter((row) => row && row.id);
+    if (!list.length) {
+      D.toast('ابتدا یک کلاس بسازید؛ پوستر برای آزمون‌های یک کلاس ساخته می‌شود.', 'error');
+      return;
+    }
+    const initial = CM.teacherDefaults.resolveClass(list, state().session) || list[0].id;
+    // One class means no choice: the poster is built for it straight away, so a
+    // single-class teacher gets the image with one click.
+    const select = list.length > 1
+      ? D.select(list.map((row) => ({ value: row.id, label: row.name })), initial)
+      : null;
+    const preview = h('div', { class: 'poster-preview' });
+    const message = h('div');
+    let blob = null;
+    let posterName = '';
+    let posterModel = null;
+
+    const downloadBtn = D.button('دانلود PNG', {
+      variant: 'secondary',
+      icon: 'download',
+      disabled: true,
+      onclick: () => {
+        if (blob) CM.examPoster.download(blob, posterName);
+      }
+    });
+    const shareBtn = D.button('اشتراک‌گذاری', {
+      variant: 'secondary',
+      icon: 'share',
+      disabled: true,
+      onclick: () => {
+        if (!blob) return;
+        CM.examPoster.share(blob, posterName).catch((error) => {
+          // A dismissed share sheet is not a failure; a real one still leaves
+          // the download button next to it.
+          if (error && error.name === 'AbortError') return;
+          D.toast((error && error.message) || 'اشتراک‌گذاری انجام نشد؛ از دانلود استفاده کنید.', 'error');
+        });
+      }
+    });
+    const buildBtn = D.button('دریافت پوستر', { icon: 'poster' });
+
+    function reset() {
+      blob = null;
+      posterName = '';
+      posterModel = null;
+      preview.textContent = '';
+      message.textContent = '';
+      downloadBtn.disabled = true;
+      shareBtn.disabled = true;
+    }
+
+    async function generate() {
+      const classId = select ? select.value : list[0].id;
+      reset();
+      D.setBusy(buildBtn, true);
+      try {
+        const payload = await client().get(wsPath('/exam-poster?classId=' + encodeURIComponent(classId)));
+        const model = CM.examPoster.model(payload);
+        if (!model.exams.length) {
+          message.appendChild(
+            D.notice('برای این کلاس آزمون جاری و معتبری وجود ندارد؛ پوستر خالی ساخته نمی‌شود.', 'warn')
+          );
+          return;
+        }
+        const canvas = await CM.examPoster.render(payload);
+        blob = await CM.examPoster.toBlob(canvas);
+        posterName = CM.examPoster.fileName(model);
+        posterModel = model;
+        preview.appendChild(
+          h('img', {
+            src: canvas.toDataURL('image/png'),
+            alt: 'پوستر برنامهٔ آزمون‌های کلاس ' + (model.className || '')
+          })
+        );
+        downloadBtn.disabled = false;
+        if (CM.examPoster.canShare(blob)) {
+          shareBtn.disabled = false;
+          message.appendChild(D.notice('پوستر آماده است؛ می‌توانید آن را به اشتراک بگذارید یا دانلود کنید.', 'ok'));
+        } else {
+          // No native share in this browser: the download is the delivery.
+          CM.examPoster.download(blob, posterName);
+          message.appendChild(D.notice('پوستر آماده و دانلود شد.', 'ok'));
+        }
+      } catch (error) {
+        message.appendChild(D.notice((error && error.message) || 'ساخت پوستر ممکن نشد.', 'error'));
+      } finally {
+        D.setBusy(buildBtn, false);
+        buildBtn.disabled = false;
+      }
+    }
+
+    buildBtn.addEventListener('click', generate);
+    if (select) select.addEventListener('change', reset);
+
+    const m = D.modal({
+      title: 'پوستر برنامهٔ آزمون‌ها',
+      subtitle: 'یک تصویر از آزمون‌های جاری یک کلاس، آمادهٔ انتشار در گروه دانش‌آموزان.',
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() }), shareBtn, downloadBtn, buildBtn]
+    });
+    D.append(m.body, [
+      D.notice(
+        'فقط آزمون‌های جاری و معتبر همین کلاس در پوستر می‌آیند؛ آزمون لغوشده، منقضی و پیش‌نویس حذف می‌شوند و اطلاعات دانش‌آموزان در تصویر نیست.',
+        'info'
+      ),
+      select
+        ? D.field('کلاس', select, 'پوستر فقط برای یک کلاس ساخته می‌شود.')
+        : h('p', { class: 'small muted', text: 'پوستر برای کلاس «' + list[0].name + '» ساخته می‌شود.' }),
+      message,
+      preview
+    ]);
+    if (!select) generate();
   }
 
   async function renderAssignments(body) {
@@ -4503,6 +4691,9 @@
                         row.settings && row.settings.shuffleQuestions ? D.badge('ترتیب تصادفی', 'violet') : null,
                         row.settings && row.settings.allowPreviousQuestion === false
                           ? D.badge('بدون بازگشت', 'orange')
+                          : null,
+                        row.settings && row.settings.showAnswerAfterEachQuestion
+                          ? D.badge('نمایش پاسخ صحیح', 'violet')
                           : null
                       )
                     )
@@ -4572,6 +4763,11 @@
 
     ctx().setView(body, [
       ctx().pageHead('تخصیص آزمون', 'آزمون منتشرشده را به کلاس یا دانش‌آموز تخصیص دهید.', [
+        D.button('دریافت پوستر برنامهٔ آزمون‌ها', {
+          variant: 'secondary',
+          icon: 'poster',
+          onclick: () => openExamPoster(classes)
+        }),
         D.button('تخصیص جدید', { icon: 'plus', onclick: () => openAssignmentForm(exams, classes, students) })
       ]),
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'تخصیص‌های فعلی' }), countBadge), tableHost)

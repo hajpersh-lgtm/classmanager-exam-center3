@@ -21,6 +21,7 @@ import {
 import { AuditModule } from '../audit/audit.module';
 import { SettingsModule } from '../settings/settings.module';
 import { WorkspaceAccess } from './access.service';
+import { ClassAllowanceService } from './class-allowance.service';
 import { WorkspacesController } from './workspaces.controller';
 
 @Module({
@@ -47,7 +48,7 @@ import { WorkspacesController } from './workspaces.controller';
     SettingsModule
   ],
   controllers: [WorkspacesController],
-  providers: [WorkspaceAccess],
-  exports: [WorkspaceAccess]
+  providers: [WorkspaceAccess, ClassAllowanceService],
+  exports: [WorkspaceAccess, ClassAllowanceService]
 })
 export class WorkspacesModule {}

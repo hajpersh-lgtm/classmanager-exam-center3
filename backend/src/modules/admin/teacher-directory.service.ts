@@ -61,6 +61,7 @@ export const TEACHER_HISTORY_ACTIONS: Record<string, { label: string; category: 
   'admin.teacher.reactivated': { label: 'فعال‌سازی مجدد حساب', category: 'lifecycle' },
   'admin.teacher.deleted': { label: 'حذف نرم حساب معلم', category: 'lifecycle' },
   'admin.teacher.profile_updated': { label: 'ویرایش اطلاعات پروفایل', category: 'profile' },
+  'admin.teacher.class_allowance': { label: 'تغییر مجوز چند کلاسه', category: 'profile' },
   'admin.teacher.recovery.issued': { label: 'صدور کد بازیابی گذرواژه', category: 'security' },
   'admin.teacher.recovery.reset': { label: 'بازنشانی گذرواژه با کد بازیابی', category: 'security' },
   'admin.teacher.recovery.failed': { label: 'تلاش ناموفق بازیابی گذرواژه', category: 'security' },
@@ -189,11 +190,15 @@ export class TeacherDirectoryService {
       this.profiles.findOne({ where: { userId: user.id } }),
       this.workspaces.findOne({ where: { ownerUserId: user.id } })
     ]);
-    const [counts, activeSessions, pendingRecovery] = await Promise.all([
+    const [counts, activeSessions, pendingRecovery, activeClasses] = await Promise.all([
       this.contentCounts(workspace ? workspace.id : null),
       this.sessions.count({ where: { userId: user.id, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) } }),
-      this.pendingRecovery(user.id)
+      this.pendingRecovery(user.id),
+      workspace
+        ? this.dataSource.getRepository(ClassRoom).count({ where: { workspaceId: workspace.id, status: 'active' } })
+        : Promise.resolve(0)
     ]);
+    const allowMultipleClasses = profile?.allowMultipleClasses === true;
 
     return {
       id: user.id,
@@ -226,11 +231,90 @@ export class TeacherDirectoryService {
         ? { id: workspace.id, name: workspace.name, slug: workspace.slug, status: workspace.status, createdAt: workspace.createdAt }
         : null,
       counts,
+      /**
+       * The class-count permission, read from the account itself. `legacyMultiClass`
+       * marks an account that already holds more than one class: switching the
+       * permission off never removes those classes, it only stops a new one.
+       */
+      classAllowance: {
+        allowMultipleClasses,
+        activeClasses,
+        legacyMultiClass: activeClasses > 1,
+        canCreateClass: allowMultipleClasses || activeClasses < 1
+      },
       security: {
         activeSessions,
         lastLoginAt: user.lastLoginAt,
         mustChangePassword: user.mustChangePassword === true,
         pendingRecovery
+      }
+    };
+  }
+
+  /**
+   * `PATCH /admin/teachers/:id/class-allowance` — the platform administrator's
+   * permission for one teacher to own more than one class.
+   *
+   * Only this method writes the flag; no teacher-facing route accepts it, so an
+   * account cannot grant itself more classes. Turning it off never deletes,
+   * merges or reassigns a class: the classes, their students, assignments and
+   * results stay exactly as they are, and only the next creation is refused.
+   */
+  async setClassAllowance(actorId: string, teacherId: string, value: unknown, meta: Meta = {}) {
+    const user = await this.requireTeacher(actorId, teacherId);
+    if (typeof value !== 'boolean') throw errors.validation('مقدار مجوز باید روشن یا خاموش باشد.');
+    const profile = await this.profiles.findOne({ where: { userId: user.id } });
+    const before = profile?.allowMultipleClasses === true;
+    if (before === value) {
+      const workspace = await this.workspaces.findOne({ where: { ownerUserId: user.id } });
+      const activeClasses = workspace
+        ? await this.dataSource.getRepository(ClassRoom).count({ where: { workspaceId: workspace.id, status: 'active' } })
+        : 0;
+      return {
+        ok: true,
+        changed: false,
+        classAllowance: {
+          allowMultipleClasses: before,
+          activeClasses,
+          legacyMultiClass: activeClasses > 1,
+          canCreateClass: before || activeClasses < 1
+        }
+      };
+    }
+
+    await this.dataSource.transaction(async (tx) => {
+      if (profile) {
+        await tx.update(TeacherProfile, { userId: user.id }, { allowMultipleClasses: value, updatedAt: new Date() } as any);
+      } else {
+        // A profile row is not a security object; it is created on demand so the
+        // permission can be granted before the teacher finishes their profile.
+        await tx.getRepository(TeacherProfile).save({ userId: user.id, allowMultipleClasses: value });
+      }
+    });
+
+    await this.audit.record({
+      actorUserId: actorId,
+      action: 'admin.teacher.class_allowance',
+      entity: 'user',
+      entityId: user.id,
+      metadata: {
+        changes: [{ field: 'allowMultipleClasses', from: String(before), to: String(value) }]
+      },
+      ip: meta.ip || ''
+    });
+
+    const workspace = await this.workspaces.findOne({ where: { ownerUserId: user.id } });
+    const activeClasses = workspace
+      ? await this.dataSource.getRepository(ClassRoom).count({ where: { workspaceId: workspace.id, status: 'active' } })
+      : 0;
+    return {
+      ok: true,
+      changed: true,
+      classAllowance: {
+        allowMultipleClasses: value,
+        activeClasses,
+        legacyMultiClass: activeClasses > 1,
+        canCreateClass: value || activeClasses < 1
       }
     };
   }

@@ -4948,6 +4948,18 @@ test('Xdars API — integration', async (t) => {
 
   await t.test('the last chosen class is stored as the teacher default', async () => {
     const { token, workspaceId } = state.profileTeacher;
+    // Choosing between classes needs a second one, and the platform allows only
+    // one active class per teacher unless an administrator grants more. The
+    // permission is granted through the real admin route; the policy itself is
+    // asserted in class-allowance-and-poster.
+    const granted = await api(
+      ctx,
+      'PATCH',
+      `/admin/teachers/${state.profileTeacher.userId}/class-allowance`,
+      { allowMultipleClasses: true },
+      state.superToken
+    );
+    assert.equal(granted.status, 200, JSON.stringify(granted.body));
     const cls = await api(ctx, 'POST', `/workspaces/${workspaceId}/classes`, { name: 'ششم الف', grade: 'ششم' }, token);
     assert.equal(cls.status, 201);
     const other = await api(ctx, 'POST', `/workspaces/${workspaceId}/classes`, { name: 'ششم ب', grade: 'ششم' }, token);
