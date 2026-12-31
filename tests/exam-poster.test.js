@@ -5,8 +5,9 @@
  * The sheet is drawn on a canvas, so what can be checked without a browser is
  * the part the drawing depends on: which exams reach the picture, the Persian
  * date and time each row shows, that a class with many exams gets one taller
- * sheet instead of a second image, and that a long school name shrinks to fit
- * its chip instead of losing its tail.
+ * sheet instead of a second image, that a long school name shrinks to fit its
+ * column instead of losing its tail, and that the brand on the sheet is type
+ * only — no logo image is ever drawn on it.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -44,6 +45,59 @@ function fakeContext() {
     }
   };
   return ctx;
+}
+
+/**
+ * A canvas context that records what the sheet actually draws: the strings, and
+ * any image — the poster must never place one.
+ */
+function recordingContext() {
+  const texts = [];
+  const images = [];
+  const gradient = { addColorStop() {} };
+  const ctx = {
+    font: '700 27px Vazirmatn, Tahoma, sans-serif',
+    textAlign: 'right',
+    textBaseline: 'alphabetic',
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
+    direction: 'ltr',
+    save() {},
+    restore() {},
+    translate() {},
+    rotate() {},
+    scale() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    closePath() {},
+    arc() {},
+    fill() {},
+    stroke() {},
+    strokeRect() {},
+    fillRect() {},
+    createLinearGradient() {
+      return gradient;
+    },
+    createRadialGradient() {
+      return gradient;
+    },
+    fillText(value) {
+      texts.push(String(value));
+    },
+    drawImage() {
+      images.push(true);
+    },
+    measureText(value) {
+      const size = Number((/(\d+(?:\.\d+)?)px/.exec(ctx.font) || [0, 0])[1]) || 10;
+      return { width: String(value).length * size * 0.55 };
+    }
+  };
+  return { ctx, texts, images };
 }
 
 const payload = {
@@ -108,7 +162,7 @@ test('more exams make one taller sheet, never a second image', () => {
   assert.ok(many.footerTop + many.footerH <= many.height, 'the footer is inside the sheet');
 });
 
-test('a long school name shrinks to fit its chip instead of being cut', () => {
+test('a long school name shrinks to fit its column instead of being cut', () => {
   const ctx = fakeContext();
   const fitted = poster.fitTextScaled(ctx, 'دبیرستان نمونهٔ فرزانگان', 225, 700, 27, 17);
   assert.equal(fitted.text, 'دبیرستان نمونهٔ فرزانگان', 'the whole name is kept');
@@ -120,6 +174,23 @@ test('a long school name shrinks to fit its chip instead of being cut', () => {
 test('the poster file name is Latin letters with a Jalali stamp', () => {
   const name = poster.fileName(poster.model(payload));
   assert.match(name, /^xdars-exam-poster-\d{4}-\d{2}-\d{2}\.png$/, 'no Gregorian slice and no Persian letters in the name');
+});
+
+test('the sheet carries the typographic brand and never draws a logo image', () => {
+  const { ctx, texts, images } = recordingContext();
+  const m = poster.model(payload);
+  poster.draw(ctx, m, { plan: poster.layout(m) });
+
+  assert.ok(texts.includes(poster.BRAND), 'the brand is drawn as the line «مرکز آزمون ایکس‌درس»');
+  assert.equal(images.length, 0, 'no image asset reaches the poster');
+
+  for (const exam of m.exams) {
+    assert.ok(texts.includes(exam.title), 'every exam title is drawn in full: ' + exam.title);
+  }
+  assert.ok(texts.includes(m.className), 'the class name is drawn');
+  assert.ok(texts.includes('پایهٔ ششم'), 'the grade is drawn beside the class');
+  assert.ok(texts.includes(m.teacherName), 'the teacher is drawn');
+  assert.ok(texts.includes(m.schoolName), 'the school is drawn');
 });
 
 test('a value that cannot fit even at the smallest size is trimmed', () => {
