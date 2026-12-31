@@ -152,10 +152,65 @@ function readObjects(buffer: Buffer): Map<number, PdfObject> {
       if (body[start] === '\n') start += 1;
       let end = body.indexOf('endstream', start);
       if (end < 0) end = body.length;
-      const data = Buffer.from(body.slice(start, end), 'latin1');
-      stream = data;
+      stream = Buffer.from(body.slice(start, end), 'latin1');
     }
     map.set(id, { id, body: streamIndex >= 0 ? body.slice(0, streamIndex) : body, stream });
+  }
+
+  // PDF 1.5+ may store Catalog, Pages, Page and Font dictionaries inside
+  // compressed /ObjStm containers. A regex over indirect objects alone never
+  // sees those dictionaries, so otherwise-valid modern PDFs look like they
+  // contain zero pages. Expand bounded Flate object streams before walking the
+  // page tree. The stream is data only; no PDF actions are interpreted.
+  const objectStreams = Array.from(map.values()).filter(
+    (obj) => obj.stream && /\/Type\s*\/ObjStm\b/.test(obj.body)
+  );
+  // Enforce an aggregate expansion budget as well as a per-container limit;
+  // otherwise many individually-small object streams could amplify one upload.
+  let objectStreamBudget = MAX_PDF_DECODED_BYTES;
+  for (const container of objectStreams) {
+    if (objectStreamBudget <= 0) break;
+    const countMatch = /\/N\s+(\d+)\b/.exec(container.body);
+    const firstMatch = /\/First\s+(\d+)\b/.exec(container.body);
+    if (!countMatch || !firstMatch || !container.stream) continue;
+    const count = Number(countMatch[1]);
+    const first = Number(firstMatch[1]);
+    if (!Number.isSafeInteger(count) || count < 1 || count > 20000 ||
+        !Number.isSafeInteger(first) || first < 0) continue;
+
+    const expansionLimit = Math.min(MAX_PDF_STREAM_BYTES, objectStreamBudget);
+    let decoded: Buffer;
+    try {
+      if (/\/FlateDecode\b/.test(container.body)) {
+        decoded = zlib.inflateSync(container.stream, { maxOutputLength: expansionLimit });
+      } else if (!/\/Filter\b/.test(container.body)) {
+        if (container.stream.length > expansionLimit) continue;
+        decoded = container.stream;
+      } else {
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    if (decoded.length > expansionLimit || first > decoded.length) continue;
+    objectStreamBudget -= decoded.length;
+    const header = decoded.subarray(0, first).toString('latin1').trim();
+    const pairs = header.match(/\d+\s+\d+/g) || [];
+    if (pairs.length < count) continue;
+    const entries = pairs.slice(0, count).map((pair) => {
+      const values = pair.split(/\s+/).map(Number);
+      return { id: values[0], offset: values[1] };
+    });
+    for (let index = 0; index < entries.length; index += 1) {
+      const entry = entries[index];
+      const nextOffset = entries[index + 1]?.offset ?? (decoded.length - first);
+      if (!Number.isSafeInteger(entry.id) || entry.id < 1 ||
+          !Number.isSafeInteger(entry.offset) || entry.offset < 0 ||
+          nextOffset < entry.offset || first + nextOffset > decoded.length ||
+          map.has(entry.id)) continue;
+      const body = decoded.subarray(first + entry.offset, first + nextOffset).toString('latin1').trim();
+      if (body) map.set(entry.id, { id: entry.id, body, stream: null });
+    }
   }
   return map;
 }
