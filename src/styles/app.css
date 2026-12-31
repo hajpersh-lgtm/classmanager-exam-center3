@@ -3411,3 +3411,16 @@ input.runner-answer { min-height: 48px; }
 
 .ai-custom-provider-card{border-color:#dcd4f6;background:linear-gradient(135deg,#fff 0%,#faf7ff 60%,#fff5fb 100%)}
 .ai-cost-consent-card [dir="ltr"]{max-width:100%;overflow-wrap:anywhere;word-break:break-word}
+
+
+/* ------------------------------------------------- exam poster + class allowance */
+.poster-preview { display:grid; gap:10px; margin-top:10px; }
+.poster-preview img {
+  width:100%; height:auto; display:block; border-radius:14px;
+  border:1px solid var(--line); background:var(--surface); box-shadow:var(--shadow);
+}
+.class-allowance-body { display:grid; gap:12px; }
+.class-allowance-switch { align-items:flex-start; gap:10px; }
+.class-allowance-switch span { display:grid; gap:2px; }
+.class-allowance-switch .sub { color:var(--muted); font-size:var(--text-sm); }
+@media(max-width:600px) { .poster-preview img { border-radius:10px; } }

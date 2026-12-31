@@ -684,6 +684,21 @@
     const tableHost = h('div');
     const countBadge = D.badge('…', 'violet');
     let drawing = 0;
+    // The one-class policy is the server's rule; this read only lets the panel
+    // say so before the teacher fills in a form that would be refused. A failed
+    // read leaves the action visible and the server still refuses it.
+    let allowance = null;
+    try {
+      allowance = await client().get(wsPath('/class-allowance'));
+    } catch (error) {
+      allowance = null;
+    }
+    const newClassBtn = D.button('کلاس جدید', {
+      icon: 'plus',
+      disabled: allowance ? allowance.canCreateClass !== true : false,
+      title: allowance && allowance.canCreateClass !== true ? 'برای هر معلم یک کلاس فعال مجاز است.' : '',
+      onclick: () => openClassForm(null)
+    });
 
     async function draw() {
       const mine = ++drawing;
@@ -761,9 +776,17 @@
 
     ctx().setView(body, [
       ctx().pageHead('کلاس‌ها', 'کلاس‌های فضای کاری «' + ((state().workspace || {}).name || '—') + '» را مدیریت کنید.', [
-        D.button('کلاس جدید', { icon: 'plus', onclick: () => openClassForm(null) }),
+        newClassBtn,
         D.button('مدیریت دانش‌آموزان', { variant: 'secondary', icon: 'users', onclick: () => refresh('students') })
       ]),
+      allowance && allowance.canCreateClass !== true
+        ? D.notice(
+            allowance.legacyMultiClass
+              ? 'این حساب چند کلاس دارد و همهٔ آن‌ها مانند قبل قابل مدیریت‌اند؛ ایجاد کلاس تازه به اجازهٔ مدیر کل سامانه نیاز دارد.'
+              : 'برای هر معلم یک کلاس فعال مجاز است. برای ساخت کلاس بیشتر، از مدیر کل سامانه درخواست مجوز کنید.',
+            'info'
+          )
+        : null,
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'فهرست کلاس‌ها' }), countBadge), tableHost)
     ]);
     await draw();
@@ -4499,6 +4522,128 @@
     ]);
   }
 
+  /**
+   * The class exam poster: one PNG of every current exam of the chosen class.
+   *
+   * The server decides which exams are current (published, assigned to this
+   * class, not expired) and never sends a student row, so the picture can only
+   * show what the teacher already sees. Generating it writes nothing.
+   */
+  function openExamPoster(classes) {
+    const list = (classes || []).filter((row) => row && row.id);
+    if (!list.length) {
+      D.toast('ابتدا یک کلاس بسازید؛ پوستر برای آزمون‌های یک کلاس ساخته می‌شود.', 'error');
+      return;
+    }
+    const initial = CM.teacherDefaults.resolveClass(list, state().session) || list[0].id;
+    // One class means no choice: the poster is built for it straight away, so a
+    // single-class teacher gets the image with one click.
+    const select = list.length > 1
+      ? D.select(list.map((row) => ({ value: row.id, label: row.name })), initial)
+      : null;
+    const preview = h('div', { class: 'poster-preview' });
+    const message = h('div');
+    let blob = null;
+    let posterName = '';
+    let posterModel = null;
+
+    const downloadBtn = D.button('دانلود PNG', {
+      variant: 'secondary',
+      icon: 'download',
+      disabled: true,
+      onclick: () => {
+        if (blob) CM.examPoster.download(blob, posterName);
+      }
+    });
+    const shareBtn = D.button('اشتراک‌گذاری', {
+      variant: 'secondary',
+      icon: 'share',
+      disabled: true,
+      onclick: () => {
+        if (!blob) return;
+        CM.examPoster.share(blob, posterName).catch((error) => {
+          // A dismissed share sheet is not a failure; a real one still leaves
+          // the download button next to it.
+          if (error && error.name === 'AbortError') return;
+          D.toast((error && error.message) || 'اشتراک‌گذاری انجام نشد؛ از دانلود استفاده کنید.', 'error');
+        });
+      }
+    });
+    const buildBtn = D.button('دریافت پوستر', { icon: 'poster' });
+
+    function reset() {
+      blob = null;
+      posterName = '';
+      posterModel = null;
+      preview.textContent = '';
+      message.textContent = '';
+      downloadBtn.disabled = true;
+      shareBtn.disabled = true;
+    }
+
+    async function generate() {
+      const classId = select ? select.value : list[0].id;
+      reset();
+      D.setBusy(buildBtn, true);
+      try {
+        const payload = await client().get(wsPath('/exam-poster?classId=' + encodeURIComponent(classId)));
+        const model = CM.examPoster.model(payload);
+        if (!model.exams.length) {
+          message.appendChild(
+            D.notice('برای این کلاس آزمون جاری و معتبری وجود ندارد؛ پوستر خالی ساخته نمی‌شود.', 'warn')
+          );
+          return;
+        }
+        const canvas = await CM.examPoster.render(payload);
+        blob = await CM.examPoster.toBlob(canvas);
+        posterName = CM.examPoster.fileName(model);
+        posterModel = model;
+        preview.appendChild(
+          h('img', {
+            src: canvas.toDataURL('image/png'),
+            alt: 'پوستر برنامهٔ آزمون‌های کلاس ' + (model.className || '')
+          })
+        );
+        downloadBtn.disabled = false;
+        if (CM.examPoster.canShare(blob)) {
+          shareBtn.disabled = false;
+          message.appendChild(D.notice('پوستر آماده است؛ می‌توانید آن را به اشتراک بگذارید یا دانلود کنید.', 'ok'));
+        } else {
+          // No native share in this browser: the download is the delivery.
+          CM.examPoster.download(blob, posterName);
+          message.appendChild(D.notice('پوستر آماده و دانلود شد.', 'ok'));
+        }
+      } catch (error) {
+        message.appendChild(D.notice((error && error.message) || 'ساخت پوستر ممکن نشد.', 'error'));
+      } finally {
+        D.setBusy(buildBtn, false);
+        buildBtn.disabled = false;
+      }
+    }
+
+    buildBtn.addEventListener('click', generate);
+    if (select) select.addEventListener('change', reset);
+
+    const m = D.modal({
+      title: 'پوستر برنامهٔ آزمون‌ها',
+      subtitle: 'یک تصویر از آزمون‌های جاری یک کلاس، آمادهٔ انتشار در گروه دانش‌آموزان.',
+      wide: true,
+      footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() }), shareBtn, downloadBtn, buildBtn]
+    });
+    D.append(m.body, [
+      D.notice(
+        'فقط آزمون‌های جاری و معتبر همین کلاس در پوستر می‌آیند؛ آزمون لغوشده، منقضی و پیش‌نویس حذف می‌شوند و اطلاعات دانش‌آموزان در تصویر نیست.',
+        'info'
+      ),
+      select
+        ? D.field('کلاس', select, 'پوستر فقط برای یک کلاس ساخته می‌شود.')
+        : h('p', { class: 'small muted', text: 'پوستر برای کلاس «' + list[0].name + '» ساخته می‌شود.' }),
+      message,
+      preview
+    ]);
+    if (!select) generate();
+  }
+
   async function renderAssignments(body) {
     // The form's dropdowns need every published exam, class and student, so
     // those three lists are read in full (paged in the background); the
@@ -4618,6 +4763,11 @@
 
     ctx().setView(body, [
       ctx().pageHead('تخصیص آزمون', 'آزمون منتشرشده را به کلاس یا دانش‌آموز تخصیص دهید.', [
+        D.button('دریافت پوستر برنامهٔ آزمون‌ها', {
+          variant: 'secondary',
+          icon: 'poster',
+          onclick: () => openExamPoster(classes)
+        }),
         D.button('تخصیص جدید', { icon: 'plus', onclick: () => openAssignmentForm(exams, classes, students) })
       ]),
       h('div', { class: 'card' }, h('div', { class: 'card-head' }, h('h3', { text: 'تخصیص‌های فعلی' }), countBadge), tableHost)

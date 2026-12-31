@@ -1,6 +1,18 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
-import { ClassRoom, CmqSourceDocument, Exam, ExamAssignment, ExamAttempt, ExamQuestion, Question, Student } from '../../database/entities';
+import {
+  ClassRoom,
+  CmqSourceDocument,
+  Exam,
+  ExamAssignment,
+  ExamAttempt,
+  ExamQuestion,
+  Question,
+  Student,
+  TeacherProfile,
+  User,
+  Workspace
+} from '../../database/entities';
 import { AuditModule } from '../audit/audit.module';
 import { WorkspacesModule } from '../workspaces/workspaces.module';
 import { CmqSourceDocumentsService } from '../questions/cmq-source-documents.service';
@@ -9,7 +21,19 @@ import { AssignmentsController } from './assignments.controller';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Exam, ExamQuestion, Question, ExamAttempt, ExamAssignment, ClassRoom, Student, CmqSourceDocument]),
+    TypeOrmModule.forFeature([
+      Exam,
+      ExamQuestion,
+      Question,
+      ExamAttempt,
+      ExamAssignment,
+      ClassRoom,
+      Student,
+      CmqSourceDocument,
+      Workspace,
+      TeacherProfile,
+      User
+    ]),
     AuditModule,
     WorkspacesModule
   ],

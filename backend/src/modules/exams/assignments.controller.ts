@@ -9,7 +9,10 @@ import {
   ExamAttempt,
   GradingRecord,
   PublishedResult,
-  Student
+  Student,
+  TeacherProfile,
+  User,
+  Workspace
 } from '../../database/entities';
 import { SessionGuard } from '../auth/session.guard';
 import { CurrentPrincipal, Principal } from '../../common/principal';
@@ -127,8 +130,111 @@ export class AssignmentsController {
     @InjectRepository(Exam) private readonly exams: Repository<Exam>,
     @InjectRepository(ClassRoom) private readonly classes: Repository<ClassRoom>,
     @InjectRepository(Student) private readonly students: Repository<Student>,
-    @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>
+    @InjectRepository(ExamAttempt) private readonly attempts: Repository<ExamAttempt>,
+    @InjectRepository(Workspace) private readonly workspaces: Repository<Workspace>,
+    @InjectRepository(TeacherProfile) private readonly profiles: Repository<TeacherProfile>,
+    @InjectRepository(User) private readonly users: Repository<User>
   ) {}
+
+  /**
+   * `GET /workspaces/:workspaceId/exam-poster?classId=…` — the data behind the
+   * class exam poster.
+   *
+   * Read-only, and only for one class the caller is a member of: the class id is
+   * resolved inside the caller's own workspace, so a class of another teacher is
+   * refused before anything is read. Only the class's *current* published exams
+   * are returned — an archived (cancelled) exam, an unpublished draft, an
+   * assignment that was switched off and one whose deadline has passed are all
+   * left out. No student row is read at all, so no student name, code or grade
+   * can travel with the poster.
+   */
+  @Get('workspaces/:workspaceId/exam-poster')
+  async examPoster(
+    @CurrentPrincipal() principal: Principal,
+    @Param('workspaceId') workspaceId: string,
+    @Query('classId') classId?: string
+  ) {
+    await this.access.requireMember(actor(principal), workspaceId);
+    const wantedClassId = String(classId || '').trim();
+    if (!wantedClassId) throw errors.validation('کلاس موردنظر برای پوستر را انتخاب کنید.');
+    const classroom = await this.classes.findOne({ where: { id: wantedClassId, workspaceId } });
+    if (!classroom) throw errors.validation('کلاس انتخاب‌شده متعلق به این فضای کاری نیست.');
+
+    const workspace = await this.workspaces.findOne({ where: { id: workspaceId } });
+    const ownerId = workspace?.ownerUserId || null;
+    const [owner, profile] = await Promise.all([
+      ownerId ? this.users.findOne({ where: { id: ownerId } }) : Promise.resolve(null),
+      ownerId ? this.profiles.findOne({ where: { userId: ownerId } }) : Promise.resolve(null)
+    ]);
+
+    const rows = await this.assignments.find({ where: { workspaceId, classId: wantedClassId, active: true } });
+    const examIds = Array.from(new Set(rows.map((row) => row.examId)));
+    const exams = examIds.length ? await this.exams.find({ where: { id: In(examIds) } }) : [];
+    const examById = new Map(exams.map((exam) => [exam.id, exam]));
+    const now = Date.now();
+
+    // One row per exam: a class that holds the same exam twice is one exam on
+    // the poster, at its earliest opening.
+    const byExam = new Map<string, { exam: Exam; startsAt: Date | null; dueAt: Date | null; durationMinutes: number }>();
+    for (const row of rows) {
+      const exam = examById.get(row.examId);
+      // Only this workspace's own published exam is current; an archived exam is
+      // the cancelled one, and a draft was never handed to the class.
+      if (!exam || exam.workspaceId !== workspaceId || exam.status !== 'published') continue;
+      // The deadline decides validity: no deadline means the window is open, a
+      // past deadline means the exam has expired.
+      if (row.dueAt && row.dueAt.getTime() <= now) continue;
+      const durationMinutes = row.durationMinutes ?? exam.durationMinutes ?? 0;
+      const current = byExam.get(exam.id);
+      const startsAt = row.startsAt || null;
+      if (!current) {
+        byExam.set(exam.id, { exam, startsAt, dueAt: row.dueAt || null, durationMinutes });
+        continue;
+      }
+      const earlier =
+        startsAt && (!current.startsAt || startsAt.getTime() < current.startsAt.getTime());
+      if (earlier) byExam.set(exam.id, { exam, startsAt, dueAt: row.dueAt || null, durationMinutes });
+    }
+
+    const items = Array.from(byExam.values())
+      .sort((left, right) => {
+        const a = left.startsAt ? left.startsAt.getTime() : Number.POSITIVE_INFINITY;
+        const b = right.startsAt ? right.startsAt.getTime() : Number.POSITIVE_INFINITY;
+        if (a !== b) return a - b;
+        return left.exam.title.localeCompare(right.exam.title, 'fa');
+      })
+      .map((entry) => {
+        // The end time is computed from the opening and the duration; when that
+        // cannot be computed the assignment's own deadline is the only real end.
+        const computedEnd =
+          entry.startsAt && entry.durationMinutes > 0
+            ? new Date(entry.startsAt.getTime() + entry.durationMinutes * 60000)
+            : null;
+        return {
+          id: entry.exam.id,
+          title: entry.exam.title,
+          startsAt: entry.startsAt,
+          dueAt: entry.dueAt,
+          durationMinutes: entry.durationMinutes,
+          endsAt: computedEnd || entry.dueAt || null
+        };
+      });
+
+    const teacherName =
+      String(profile?.displayName || '').trim() ||
+      [profile?.firstName, profile?.lastName].filter((part) => String(part || '').trim()).join(' ').trim() ||
+      String(owner?.name || '').trim();
+
+    return {
+      teacherName,
+      schoolName: String(profile?.schoolName || '').trim(),
+      className: classroom.name,
+      classGrade: String(classroom.grade || '').trim(),
+      classSubject: String(classroom.subject || '').trim(),
+      generatedAt: new Date(),
+      exams: items
+    };
+  }
 
   /**
    * The workspace assignment list. `?page`/`?pageSize` opt into the paginated

@@ -72,6 +72,8 @@
     down: '<path d="m6 10 6 6 6-6"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="m16 16 5 5"/>',
     download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/>',
+    poster: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15l4-4 3 3 3-4 5 6"/><circle cx="8.5" cy="8.5" r="1.5"/>',
+    share: '<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="m8.4 10.7 7.2-4.2M8.4 13.3l7.2 4.2"/>',
     upload: '<path d="M12 20V9"/><path d="m7 14 5-5 5 5"/><path d="M4 4h16"/>',
     logout: '<path d="M10 4H5v16h5"/><path d="M14 8l4 4-4 4"/><path d="M8 12h10"/>',
     lock: '<rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
