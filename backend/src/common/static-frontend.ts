@@ -226,7 +226,13 @@ export function installStaticFrontend(app: INestApplication, options: StaticFron
 
   app.use((req: any, res: any, next: any) => {
     const decision = classifyStaticPath(req.url || '/');
-    if (decision === 'api') return next();
+    if (decision === 'api') {
+      // This layer runs before Nest's global API middleware on cPanel. Set
+      // the same noindex header before handing the request to the API; the
+      // main.ts middleware remains the fallback when this layer is not mounted.
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      return next();
+    }
     if (decision === 'deny') {
       sendNotFound(res);
       return undefined;
