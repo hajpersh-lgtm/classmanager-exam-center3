@@ -275,9 +275,12 @@ states this once, in the block both generation modes include
   blank, the completed sentence must read grammatically, contain no duplicated word, and match
   the sentence in the PDF. A key that fails the test is shortened, or the question is dropped and
   reported;
-- a sentence with several removed parts becomes **one question per blank**, each with its own
-  exact answer — the bank stores one blank per question, so `answer.value` is the answer or the
-  equivalent spellings of that single answer;
+- in **automatic grading mode**, the exact answer is **one or two words only**; a key of three
+  words or more is not a `fill_blank` candidate and the extractor must choose another supported
+  automatic type or omit that source question and report why;
+- one source question creates at most **one** fill-in-the-blank question. If several short
+  omissions are possible, keep only the one that best preserves the source question's learning
+  objective — never split one source question into multiple blank questions;
 - when the source can not yield a natural incomplete sentence, the question is **not forced**
   into `fill_blank`: a better type is chosen, or the question is dropped and reported.
 
@@ -293,6 +296,12 @@ question errors, so the question can not be approved as-is:
 | `FILL_ANSWER_REPEATS_CONTEXT` | inserting the key repeats the words already beside the blank, so the completed sentence reads twice |
 
 The blank itself is a run of underscores. An ellipsis counts as a blank only when the question
+
+The two-word cap is specific to conversion-only/automatic-grading sessions. The shared
+client gate (`autoGradeConversionIssues` → `isAutoGradableDraft`) and the server approval/import
+gate (`assertAutoGradeOnlyDraft`) both enforce it; a copied prompt or direct API request cannot
+approve a three-word fill key in automatic mode. The keep-original-types/manual path retains its
+existing answer-length behavior, and no existing bank question or legacy package is rewritten.
 carries no underscore blank, so a sentence that ends with «…» has one blank, not two.
 
 A key that is merely **long** is not refused on its word count: `FILL_ANSWER_TOO_LONG` is a
