@@ -1165,6 +1165,19 @@ export class QuestionsController {
     if (!draft || !gradableTypes.has(String(draft.type || ''))) {
       throw errors.validation('حالت تبدیل خودکار فقط سؤال‌های دارای نوع قابل تصحیح خودکار را می‌پذیرد؛ سؤال پاسخ کوتاه، تشریحی یا پشتیبانی‌نشده رد شد.');
     }
+    // Fill-in-the-blank belongs to the auto-grader only when its exact key is
+    // short enough to compare reliably: one or two words, never three or more.
+    if (String(draft.type || '') === 'fill') {
+      const accepted = Array.isArray(draft.acceptedAnswers) ? draft.acceptedAnswers : [];
+      const tooLong = !accepted.length || accepted.some((answer: unknown) =>
+        String(answer == null ? '' : answer).trim().split(/\s+/).filter(Boolean).length > 2
+      );
+      if (tooLong) {
+        throw errors.validation(
+          'در تصحیح خودکار، پاسخ جای خالی باید حداکثر یک یا دو واژه باشد؛ پاسخ سه‌واژه‌ای یا بلندتر را به‌نوع دیگری تبدیل کنید یا سؤال را حذف کنید.'
+        );
+      }
+    }
     // The type alone is not enough: the answer's origin must be traceable. This
     // is the same rule the review screen applies before it lets a teacher press
     // approve, re-decided here on the server's own sanitized block, so a direct
