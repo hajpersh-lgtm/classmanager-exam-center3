@@ -1025,6 +1025,13 @@
     // edit enters this set only after its save succeeded, so an optimistic value
     // — or one the server refused — never counts as a finished question.
     const answered = new Set(attempt.answeredIds || []);
+    // The answer keys this attempt may show: the assignment's own option, on,
+    // and only for questions the server already holds a real answer for. It is
+    // built from the server's response and never from a local guess, so a
+    // question the student has not answered has no key on screen.
+    const revealed = new Map(
+      Object.keys(attempt.revealedAnswers || {}).map((id) => [id, attempt.revealedAnswers[id]])
+    );
     // Resuming a «no going back» exam opens the question the student last
     // reached; behind it the server would refuse the write anyway.
     let active = initialQuestionIndex(
@@ -1044,6 +1051,24 @@
     // The footer of the question on screen, rendered on its own so a save can
     // refresh the «بعدی» button without re-rendering the answer being read.
     const footerHost = h('div');
+    // Where the answer key of the question on screen is shown. It is its own
+    // host for the same reason: a save reveals the key without rebuilding the
+    // field the student just used.
+    let keyHost = null;
+    function renderKey() {
+      if (!keyHost) return;
+      const question = attempt.exam.questions[active];
+      const entry = question ? revealed.get(question.id) : null;
+      keyHost.textContent = '';
+      if (!entry) return;
+      keyHost.appendChild(
+        h(
+          'div',
+          { class: 'notice notice-info', role: 'status' },
+          h('span', { text: 'پاسخ صحیح: ' + entry.text })
+        )
+      );
+    }
     // A move the student asked for while the question on screen has no saved
     // answer. It waits for an explicit confirmation: opening a question, or an
     // optimistic local edit, is never treated as answering it.
@@ -1194,12 +1219,18 @@
           }
           if (result && result.answered === true) answered.add(questionId);
           else answered.delete(questionId);
+          // The key of this one question arrives only when the teacher turned
+          // the option on and the server stored an answer; an empty save, a
+          // refused write or an assignment without the option clears it.
+          if (result && result.correctAnswer) revealed.set(questionId, result.correctAnswer);
+          else if (result && result.answered !== true) revealed.delete(questionId);
           const reported = Number(result && result.furthestIndex);
           if (Number.isFinite(reported) && reported > furthest) furthest = reported;
           renderNav();
           // The question on screen is untouched, only its footer follows the
-          // progress the server just reported.
+          // progress the server just reported and the key it may now show.
           renderFooter();
+          renderKey();
         })
         .catch((error) => {
           // The answer is not stored: the move waits for nothing and the sheet
@@ -1241,6 +1272,8 @@
             Object.assign(answers, fresh.answers || {});
             answered.clear();
             (fresh.answeredIds || []).forEach((id) => answered.add(id));
+            revealed.clear();
+            Object.keys(fresh.revealedAnswers || {}).forEach((id) => revealed.set(id, fresh.revealedAnswers[id]));
             flags.clear();
             (fresh.flags || []).forEach((id) => flags.add(id));
             furthest = Number(fresh.furthestIndex) || 0;
@@ -1386,6 +1419,12 @@
         input.addEventListener('change', () => save(question.id, input.value));
         body.appendChild(input);
       }
+
+      // The key of this question, when the assignment allows it and the server
+      // already holds the student's answer. A blank question shows nothing.
+      keyHost = h('div');
+      body.appendChild(keyHost);
+      renderKey();
 
       setView(questionHost, [body, footerHost]);
       renderFooter();

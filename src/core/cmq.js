@@ -210,7 +210,23 @@
       return Promise.resolve({ entries: [], errors: [issue('ZIP_INVALID', 'فهرست محتوای ZIP از محدوده فایل بیرون است.')] });
     }
 
-    const decoder = new TextDecoder('utf-8');
+    // ZIP entry names are UTF-8 only when the entry says so (general-purpose
+    // flag bit 11). Tools that do not set it write the name in the system code
+    // page, which for a Persian asset name is the Arabic code page; decoding
+    // those bytes as UTF-8 turned the name into U+FFFD and the asset was then
+    // reported as an unexpected file. The name is therefore read strictly as
+    // UTF-8 first and falls back to that legacy code page instead of guessing.
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    const legacyDecoder = new TextDecoder('windows-1256');
+    function decodeEntryName(start, length, flags) {
+      const raw = bytes.subarray(start, start + length);
+      if (flags & 0x800) return new TextDecoder('utf-8').decode(raw);
+      try {
+        return decoder.decode(raw);
+      } catch (err) {
+        return legacyDecoder.decode(raw);
+      }
+    }
     const entries = [];
     let cursor = cdOffset;
     let totalUncompressed = 0;
@@ -229,7 +245,7 @@
       const extraLen = u16(bytes, cursor + 30);
       const commentLen = u16(bytes, cursor + 32);
       const localOffset = u32(bytes, cursor + 42);
-      const name = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen));
+      const name = decodeEntryName(cursor + 46, nameLen, flags);
       cursor += 46 + nameLen + extraLen + commentLen;
 
       if (flags & 0x1) {

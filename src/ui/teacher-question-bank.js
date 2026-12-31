@@ -1486,8 +1486,13 @@
       const pagerHost = h('div');
       const errorHost = h('div');
       const sortSelect = D.select(SORT_OPTIONS, 'newest');
+      // The same starting grade as the personal tab: the class the teacher
+      // works in, or their own pick from either tab. Switching tabs therefore
+      // keeps one grade instead of resetting the shared list to every grade.
       const filters = createFilters(catalog, {
+        values: { grade: bankGrade(await loadContextGrade()) },
         onChange: () => {
+          chosenGrade = filters.tax.values().grade;
           view.page = 1;
           load();
         }

@@ -67,7 +67,10 @@
     instance.input = input;
 
     const hourSelect = withTime ? buildTimeSelect('ساعت', 0, 23, 1) : null;
-    const minuteSelect = withTime ? buildTimeSelect('دقیقه', 0, 55, 5) : null;
+    // Every minute is selectable: an assignment may start at ۱۴:۰۷, and the
+    // server validates the same 0..59 range. A coarser step silently changed the
+    // moment the teacher picked.
+    const minuteSelect = withTime ? buildTimeSelect('دقیقه', 0, 59, 1) : null;
     const timeRow = withTime
       ? h('div', { class: 'dp-time' }, h('span', { text: 'ساعت' }), hourSelect, h('span', { text: ':' }), minuteSelect)
       : null;

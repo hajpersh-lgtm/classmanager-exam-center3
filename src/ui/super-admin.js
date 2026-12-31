@@ -86,20 +86,24 @@
   async function render(tab) {
     state().adminTab = tab || state().adminTab || 'overview';
     const host = ctx().app();
+    // The tab strip is rebuilt on every tab change, so its horizontal offset is
+    // carried across the rebuild: a tab chosen at the far end of the strip stays
+    // where the administrator left it instead of snapping back to the start.
+    const tabsScroll = (host.querySelector('.page .tabs') || {}).scrollLeft || 0;
     ctx().setView(host, [shell(), h('div', { class: 'page' }, h('div', { class: 'loading', text: 'در حال بارگذاری وضعیت سامانه…' }))]);
     const page = host.querySelector('.page');
     page.textContent = '';
-    page.appendChild(
-      h('div', { class: 'tabs', role: 'tablist' }, TABS.map((item) =>
-        h('button', {
-          type: 'button',
-          class: 'tab' + (state().adminTab === item.id ? ' active' : ''),
-          role: 'tab',
-          'aria-selected': state().adminTab === item.id ? 'true' : 'false',
-          onclick: () => render(item.id)
-        }, h('span', { text: item.label }))
-      ))
-    );
+    const tabsEl = h('div', { class: 'tabs', role: 'tablist' }, TABS.map((item) =>
+      h('button', {
+        type: 'button',
+        class: 'tab' + (state().adminTab === item.id ? ' active' : ''),
+        role: 'tab',
+        'aria-selected': state().adminTab === item.id ? 'true' : 'false',
+        onclick: () => render(item.id)
+      }, h('span', { text: item.label }))
+    ));
+    page.appendChild(tabsEl);
+    if (tabsScroll) tabsEl.scrollLeft = tabsScroll;
     const body = h('div');
     page.appendChild(body);
     try {
