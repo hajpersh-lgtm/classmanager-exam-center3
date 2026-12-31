@@ -1108,6 +1108,9 @@
   // A phrase longer than this is not refused — a genuinely long removed part is
   // allowed — but its boundary has to be looked at by the teacher.
   const FILL_ANSWER_MAX_WORDS = 12;
+  // Auto-grade conversion accepts fill keys of one or two words only. The wider
+  // legacy/manual fill-answer rule above remains unchanged.
+  const FILL_AUTO_GRADE_MAX_WORDS = 2;
 
   function fillBlankPattern(text) {
     return String(text == null ? '' : text).match(FILL_BLANK_UNDERSCORES)
@@ -2157,6 +2160,20 @@
         issues.push(issue('AUTO_GRADE_TYPE_REQUIRED', 'سؤال ' + number + ' از نوع قابل تصحیح خودکار نیست؛ نوع پاسخ کوتاه، تشریحی یا پشتیبانی‌نشده در این حالت مجاز نیست.', 'error'));
         return;
       }
+      // A fill key is auto-gradable only when its exact answer is one or two
+      // words. Longer keys must use another auto-grade type or be omitted.
+      if (draft.type === 'fill') {
+        const accepted = Array.isArray(draft.acceptedAnswers) ? draft.acceptedAnswers : [];
+        const tooLong = !accepted.length || accepted.some((answer) => fillWordCount(answer) > FILL_AUTO_GRADE_MAX_WORDS);
+        if (tooLong) {
+          issues.push(issue(
+            'AUTO_GRADE_FILL_ANSWER_TOO_LONG',
+            'در تصحیح خودکار، پاسخ جای خالی باید حداکثر یک یا دو واژه باشد؛ پاسخ سه‌واژه‌ای یا بلندتر را به‌نوع دیگری تبدیل کنید یا سؤال را حذف کنید.',
+            'error'
+          ));
+          return;
+        }
+      }
       // A structurally valid answer is not enough: its origin must be
       // traceable. Unknown provenance is never allowed through the
       // conversion-only approval and import gates.
@@ -2181,7 +2198,7 @@
    * instead of a generic refusal.
    */
   const AUTO_GRADE_BLOCK_MESSAGE =
-    'این سؤال هنوز در قالب کاملاً قابل تصحیح خودکار نیست. نوع سؤال، ساختار پاسخ یا منشأ پاسخ آن باید اصلاح شود.';
+    'این سؤال هنوز در قالب کاملاً قابل تصحیح خودکار نیست. نوع سؤال، ساختار و منشأ پاسخ یا شرط یک‌/دوواژه‌ای جای خالی باید اصلاح شود.';
 
   /** Why this draft can not be approved in auto-grade mode, or `null`. */
   function autoGradeBlockReason(draft) {
