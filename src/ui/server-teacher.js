@@ -4339,16 +4339,20 @@
               D.toast('ابتدا یک آزمون را منتشر کنید.', 'error');
               return;
             }
+            // A typed value that does not parse leaves the picker holding the
+            // previous valid instant, so the form must ask the control itself
+            // before reading it: otherwise an invalid edit would silently save
+            // the old time in its place.
+            if (!start.isValid()) {
+              D.toast('تاریخ و ساعت شروع معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
+            if (!due.isValid()) {
+              D.toast('تاریخ و ساعت مهلت شرکت معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
             const startIso = start.getValue();
             const dueIso = due.getValue();
-            if (start.hasText() && !startIso) {
-              D.toast('زمان شروع معتبر نیست.', 'error');
-              return;
-            }
-            if (due.hasText() && !dueIso) {
-              D.toast('مهلت شرکت معتبر نیست.', 'error');
-              return;
-            }
             if (startIso && dueIso && new Date(startIso).getTime() >= new Date(dueIso).getTime()) {
               D.toast('زمان شروع باید پیش از زمان پایان باشد.', 'error');
               return;
@@ -4443,8 +4447,18 @@
       footer: [
         D.button('انصراف', { variant: 'ghost', onclick: () => m.close() }),
         D.button('ذخیره', {
-          onclick: () =>
-            ctx().withBusy(null, async () => {
+          onclick: () => {
+            // Same rule as the create form: an unparsable typed time stops the
+            // save instead of quietly reusing the previously valid instant.
+            if (!start.isValid()) {
+              D.toast('تاریخ و ساعت شروع معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
+            if (!due.isValid()) {
+              D.toast('تاریخ و ساعت مهلت شرکت معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error');
+              return;
+            }
+            return ctx().withBusy(null, async () => {
               await client().patch('/assignments/' + row.id, {
                 startsAt: start.getValue(),
                 dueAt: due.getValue(),
@@ -4459,7 +4473,8 @@
               D.toast('تخصیص به‌روزرسانی شد.', 'success');
               m.close();
               refresh('assignments');
-            })()
+            })();
+          }
         })
       ]
     });

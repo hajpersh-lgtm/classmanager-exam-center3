@@ -69,6 +69,16 @@
     });
     async function save() {
       errorHost.textContent = '';
+      // Same rule as every other dated form: an unparsable typed time stops the
+      // save instead of quietly reusing the previously valid instant.
+      if (!startInput.isValid()) {
+        errorHost.appendChild(D.notice('تاریخ و ساعت شروع معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error'));
+        return;
+      }
+      if (!endInput.isValid()) {
+        errorHost.appendChild(D.notice('تاریخ و ساعت پایان معتبر نیست؛ ابتدا آن را اصلاح کنید.', 'error'));
+        return;
+      }
       try {
         await client().patch('/game-assignments/' + assignment.id, {
           startAt: startInput.getValue(),
