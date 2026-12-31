@@ -27,19 +27,24 @@ const FILE_HASH = 'b'.repeat(64);
 
 // ------------------------------------------------------------------ prompt
 
-test('the fill rule is stated once and both prompt modes carry it', () => {
+test('the fill rule is stated once and both prompt modes carry its shared sentence rules', () => {
   for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
     assert.equal((text.match(/## سؤال جای خالی: صورت سؤال و پاسخ دقیق/g) || []).length, 1);
     assert.match(text, /صورت سؤال باید همان جملهٔ ناقص باشد، نه یک پرسش کامل/);
     assert.match(text, /کوتاه‌ترین عبارت کامل و دقیق، بدون ادامهٔ جمله، توضیح، علت، نتیجه، مثال یا اطلاعات مجاور/);
     assert.match(text, /مرز پاسخ را از ساختار جمله پیدا کن/);
     assert.match(text, /آزمون جایگذاری/);
-    assert.match(text, /برای هر جای خالی یک سؤال جدا بساز/);
+    assert.match(text, /پاسخ هر جای خالی فقط همان عبارت یا واژه‌ای است/);
     assert.match(text, /مسجد شیخ لطف‌الله به فرمان ______ ساخته شد/);
   }
 });
 
-test('the prompt never lets a source question be forced into a blank', () => {
+test('the prompt never lets a source question be forced into a blank', () => {test('only the copied automatic prompt sets the one-or-two-word limit', () => {
+  assert.match(prompt.build(), /پاسخ هر جای خالی باید دقیقاً یک یا دو واژه باشد/);
+  assert.doesNotMatch(prompt.build({ autoGradeOnly: false }), /پاسخ سه واژه یا بیشتر مطلقاً برای fill_blank مجاز نیست/);
+});
+
+
   const text = prompt.build();
   assert.match(text, /اگر ساختار جمله اجازهٔ ساخت یک جملهٔ ناقص طبیعی و معنادار را نمی‌دهد، آن را به‌زور جای خالی نکن/);
   assert.match(text, /پاسخش در یک خط جدا نوشته شده است/);
@@ -72,7 +77,29 @@ test('a single-word key and a long but necessary key are both accepted', () => {
   );
 });
 
-test('a decimal key is one phrase, not a paragraph', () => {
+test('a decimal key is one phrase, not a paragraph', () => {test('auto-grade conversion accepts one or two word fill keys and rejects three or more', () => {
+  const base = {
+    type: 'fill',
+    text: 'این بنا به فرمان ______ ساخته شد.',
+    acceptedAnswers: ['تهران'],
+    points: 1,
+    scoreState: 'ok',
+    provenance: 'explicit',
+    confidence: { overall: 0.95, text: 0.95, answer: 0.95, score: 0.95 },
+    structureStrict: true
+  };
+  assert.deepEqual(Q.autoGradeConversionIssues([base]), [], 'one-word answers are eligible');
+  assert.deepEqual(
+    Q.autoGradeConversionIssues([Object.assign({}, base, { acceptedAnswers: ['شاه عباس'] })]),
+    [],
+    'two-word answers are eligible'
+  );
+  const rejected = Q.autoGradeConversionIssues([Object.assign({}, base, { acceptedAnswers: ['شاه عباس صفوی'] })]);
+  assert.deepEqual(rejected.map((row) => row.code), ['AUTO_GRADE_FILL_ANSWER_TOO_LONG']);
+  assert.equal(Q.isAutoGradableDraft(Object.assign({}, base, { acceptedAnswers: ['شاه عباس صفوی'] })), false);
+});
+
+
   assert.deepEqual(fillIssues({ text: 'نسبت طلایی تقریباً ______ است.', acceptedAnswers: ['1.5'] }), []);
   assert.deepEqual(fillIssues({ text: 'نسبت طلایی تقریباً ______ است.', acceptedAnswers: ['۱٫۵'] }), []);
 });
