@@ -36,13 +36,15 @@ name: Approved production publish
 # The deployed baseline the migration gate diffs against is read from the same
 # FTP account, so it is never believed as-is: the agent signs its state with an
 # Ed25519 key kept outside the chroot, this workflow verifies that signature with
-# the trusted public key in the STATE_SIGNING_PUBLIC_KEY repository variable, and
-# it also requires the state to name the newest publish run in which the publish
-# job itself ran and succeeded, as GitHub Actions records it — a run whose job
-# was skipped (another branch, no deploy confirmation) or that could not be
-# interrogated proves nothing either way. A forged, incomplete, replayed or
-# inconsistent state, and a migration diff that cannot be computed, are both
-# "no baseline", and the gate then treats the release as High Risk.
+# the trusted public key in the STATE_SIGNING_PUBLIC_KEY repository variable,
+# and it matches that state to the newest confirmed publish attempt. A green
+# publish job counts normally; a failed attempt counts only if the signed
+# deployedRun/deployedSha pair names that exact attempt and GitHub confirms the
+# owner-validation job plus successful exact-commit CI, package validation and
+# FTPS upload steps. Skipped, incomplete and merely failed attempts prove
+# nothing. A forged, incomplete, replayed or inconsistent state, and a migration
+# diff that cannot be computed, are both "no baseline", and the gate treats the
+# release as High Risk.
 #
 # Before any of that, the state signing key itself is pre-flighted. A wrong or
 # missing STATE_SIGNING_PUBLIC_KEY used to surface only at the end of a run —
