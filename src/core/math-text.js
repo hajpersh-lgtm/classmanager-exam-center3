@@ -121,7 +121,10 @@
     for (let i = 0; i < segments.length; i += 1) {
       const segment = segments[i];
       if (segment.type !== 'math') continue;
-      if (at > segment.start && at <= segment.end) return 'math';
+      // The delimiters are the boundary: a caret just inside the opening one is
+      // inside the formula, a caret just after the closing one is back in the
+      // prose. Otherwise a key pressed there would write LaTeX outside `$…$`.
+      if (at > segment.start && at < segment.end) return 'math';
     }
     return 'text';
   }

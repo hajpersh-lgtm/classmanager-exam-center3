@@ -23,6 +23,16 @@
   const Q = CM.CMQ;
   const h = D.h;
 
+  // The math keyboard is its own module. A host that renders the card without
+  // it still gets a working text area, so the attachment is optional here.
+  function mathField(el, options) {
+    return CM.mathField ? CM.mathField.attach(el, options) : null;
+  }
+
+  function latexField(el, options) {
+    return CM.mathField ? CM.mathField.attachLatex(el, options) : null;
+  }
+
   function teacherChip(options) {
     const opts = options || {};
     if (opts.approved) return D.badge('تأییدشده', 'green');
@@ -402,7 +412,7 @@
     // The same math keyboard and preview the question form uses: a formula the
     // package put in the text stays editable in place here too.
     const text = D.textarea({ rows: 3, value: q.text, placeholder: 'متن سؤال…' });
-    const textMath = CM.mathField.attach(text, {});
+    const textMath = mathField(text, {});
     const textControl = h('div', { class: 'math-field-host' }, text, textMath ? textMath.el : null);
     const typeSelect = D.select(
       Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })),
@@ -459,11 +469,11 @@
       q.difficulty || ''
     );
     const explanation = D.textarea({ rows: 2, value: q.explanation || '', placeholder: 'توضیح یا معیار تصحیح (اختیاری)' });
-    const explanationMath = CM.mathField.attach(explanation, {});
+    const explanationMath = mathField(explanation, {});
     const explanationControl = h('div', { class: 'math-field-host' }, explanation, explanationMath ? explanationMath.el : null);
 
     const optionsArea = D.textarea({ rows: Math.max(2, (q.options || []).length), value: (q.options || []).join('\n'), placeholder: 'هر گزینه در یک خط' });
-    const optionsMath = CM.mathField.attach(optionsArea, { preview: false });
+    const optionsMath = mathField(optionsArea, { preview: false });
     const optionsControl = h('div', { class: 'math-field-host' }, optionsArea, optionsMath ? optionsMath.el : null);
     const correct = D.select([], '');
     const accepted = D.textarea({ rows: 2, value: (q.acceptedAnswers || []).join('\n'), placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
@@ -613,7 +623,7 @@
     };
     formulas.addEventListener('input', paintFormulas);
     paintFormulas();
-    const formulasMath = CM.mathField.attachLatex(formulas);
+    const formulasMath = latexField(formulas);
     const formulasControl = h('div', { class: 'math-field-host' }, formulas, formulasMath ? formulasMath.el : null);
 
     // The package's images are editable here: the teacher can add one the

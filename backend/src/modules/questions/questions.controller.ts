@@ -2367,9 +2367,10 @@ export class QuestionsController {
   }
 
   /**
-   * Inline question images carried by a CMQ package. The offline app keeps the
-   * same bounded set (8 files, 200 KB each, 1.5 MB total) so a package image
-   * travels with its question. Anything the server cannot store is reported in
+   * Inline question images carried by a CMQ package or added by the teacher.
+   * The offline app keeps the same bounded set (8 files, 280 KB of data URL
+   * each, 1.6 MB in total) so an image travels with its question. Anything the
+   * server cannot store is reported in
    * `warnings` — an image is never dropped silently — and bytes whose signature
    * contradicts the declared type are rejected outright.
    */

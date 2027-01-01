@@ -293,8 +293,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.3.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.3.0');
+test('prompt version 3.4.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.4.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
