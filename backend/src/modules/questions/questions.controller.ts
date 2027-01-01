@@ -2367,9 +2367,10 @@ export class QuestionsController {
   }
 
   /**
-   * Inline question images carried by a CMQ package. The offline app keeps the
-   * same bounded set (8 files, 200 KB each, 1.5 MB total) so a package image
-   * travels with its question. Anything the server cannot store is reported in
+   * Inline question images carried by a CMQ package or added by the teacher.
+   * The offline app keeps the same bounded set (8 files, 280 KB of data URL
+   * each, 1.6 MB in total) so an image travels with its question. Anything the
+   * server cannot store is reported in
    * `warnings` — an image is never dropped silently — and bytes whose signature
    * contradicts the declared type are rejected outright.
    */
@@ -2379,7 +2380,7 @@ export class QuestionsController {
     if (all.length > 8) {
       warnings.push({ code: 'ASSET_LIMIT', path: '', message: 'حداکثر ۸ تصویر برای هر سؤال منتقل می‌شود.' });
     }
-    const out: Array<{ path: string; mime: string; size: number; dataUrl: string }> = [];
+    const out: Array<{ path: string; mime: string; size: number; dataUrl: string; alt: string }> = [];
     let total = 0;
     for (const row of all.slice(0, 8)) {
       if (!row || typeof row !== 'object') continue;
@@ -2407,11 +2408,16 @@ export class QuestionsController {
         continue;
       }
       total += dataUrl.length;
+      // The teacher's own alternative text travels with the picture, so a screen
+      // reader (and a student who cannot see the diagram) reads what the image
+      // is for. It is plain text, bounded, and never markup.
+      const alt = String(row.alt == null ? '' : row.alt).replace(/\s+/g, ' ').trim().slice(0, 200);
       out.push({
         path,
         mime,
         size: Number(row.size) || 0,
-        dataUrl
+        dataUrl,
+        alt
       });
     }
     return { assets: out, warnings };

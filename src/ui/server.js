@@ -1322,7 +1322,7 @@
       if (!canOpen(active)) {
         body.appendChild(h('div', { class: 'notice notice-warn', role: 'alert' }, h('span', { text: lockReason(active) })));
       }
-      body.appendChild(h('p', { class: 'question-text', text: question.text }));
+      body.appendChild(D.mathText(question.text, { class: 'question-text math-text' }));
       // `formulas()` answers null when the question has none, so append through
       // the null-safe helper: a plain appendChild(null) failed the whole sheet.
       D.append(body, D.formulas(question));

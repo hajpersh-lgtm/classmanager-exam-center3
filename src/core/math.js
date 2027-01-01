@@ -80,6 +80,11 @@
     errorColor: '#b42318'
   };
 
+  // The same policy for a formula that sits inside a sentence: identical
+  // `trust: false` and identical bounds, only the layout differs (no display
+  // block, so the line keeps its height and the surrounding text keeps flowing).
+  const RENDER_INLINE_OPTIONS = Object.assign({}, RENDER_OPTIONS, { displayMode: false });
+
   function engine() {
     const katex = root.katex;
     return katex && typeof katex.renderToString === 'function' ? katex : null;
@@ -222,6 +227,25 @@
     }
   }
 
+  /**
+   * Typesets one formula for a position inside a sentence. The policy is the
+   * same one `typeset` applies (no trust, bounded work, unsafe commands refused);
+   * only the layout differs, so text and formula share a line without the
+   * formula turning into its own block.
+   */
+  function typesetInline(source) {
+    const katex = engine();
+    const text = String(source == null ? '' : source);
+    if (!katex || (DEFERRED_PRODUCTION && !stylesheetLoaded) || !text.trim() || isUnsafe(text)) return null;
+    try {
+      const html = katex.renderToString(text, RENDER_INLINE_OPTIONS);
+      if (!html || html.indexOf('katex-error') >= 0 || /<script|\son[a-z]+\s*=|javascript:/i.test(html)) return null;
+      return html;
+    } catch (error) {
+      return null;
+    }
+  }
+
   /** The readable fallback: the original source, LTR, never dropped. */
   function fallback(source) {
     const code = document.createElement('code');
@@ -273,9 +297,27 @@
     return box;
   }
 
+  /**
+   * One formula as a span that can sit inside a sentence: typeset with the
+   * inline policy, or the readable source. The span always declares `dir="ltr"`
+   * so a formula next to Persian text keeps its own direction.
+   */
+  function inlineNode(source) {
+    const holder = document.createElement('span');
+    holder.className = 'math-inline';
+    holder.setAttribute('dir', 'ltr');
+    const text = String(source == null ? '' : source);
+    const html = typesetInline(text);
+    if (html) holder.innerHTML = html;
+    else holder.appendChild(fallback(text));
+    return holder;
+  }
+
   CM.math = {
     isUnsafe: isUnsafe,
     typeset: typeset,
+    typesetInline: typesetInline,
+    inlineNode: inlineNode,
     fallback: fallback,
     formulaNode: formulaNode,
     appendFormulas: appendFormulas

@@ -35,7 +35,8 @@ export interface SnapshotQuestion {
   mediaUrl?: string;
   /** LaTeX sources typeset by the bundled offline renderer. */
   formulas?: string[];
-  assets?: Array<{ path: string; mime: string; size?: number; dataUrl: string }>;
+  /** The teacher's own alternative text travels with the picture. */
+  assets?: Array<{ path: string; mime: string; size?: number; dataUrl: string; alt?: string }>;
   subject?: string;
   difficulty?: string;
   tags?: string[];

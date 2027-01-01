@@ -156,3 +156,13 @@ test('the server result and grading surfaces call the shared renderer', () => {
   assert.match(teacherSource, /D\.formulas\(row\)/, 'the server question list renders formulas');
   assert.match(teacherSource, /D\.formulas\(item\)/, 'the exam builder question list renders formulas');
 });
+
+test('the personal bank list typesets the formula inside the question text', () => {
+  const bankSource = fs.readFileSync(path.join(root, 'src', 'ui', 'teacher-question-bank.js'), 'utf8');
+  // The row is a summary, so the text is shortened first — but through the
+  // math-aware helper, which never cuts inside `$…$` and renders what is left.
+  assert.match(bankSource, /function mathSnippet/, 'the bank row shortens through one math-aware helper');
+  assert.match(bankSource, /CM\.mathText\.truncate/, 'the shortening keeps formulas whole');
+  assert.match(bankSource, /mathSnippet\(row\.text, 150/, 'the personal and shared bank rows render the question text');
+  assert.doesNotMatch(bankSource, /h\('strong', \{ text: snippet\(row\.text/, 'no row falls back to raw source text');
+});

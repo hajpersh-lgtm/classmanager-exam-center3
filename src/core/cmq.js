@@ -989,6 +989,10 @@
     }
 
     const assetPaths = [];
+    // The teacher's own alternative text for each picture, keyed by its path;
+    // it travels to the gallery and to the student's page, so a diagram is
+    // never an unlabelled image.
+    const assetAlts = {};
     const rawAssets = Array.isArray(q.assets) ? q.assets : (q.assets ? [q.assets] : []);
     rawAssets.slice(0, LIMITS.maxAssetsPerQuestion).forEach((asset) => {
       const path = typeof asset === 'string' ? asset : (asset && asset.path) || '';
@@ -1003,9 +1007,24 @@
         return;
       }
       assetPaths.push(clean);
+      if (asset && typeof asset === 'object') {
+        const alt = U.safeText(String(asset.alt == null ? '' : asset.alt).replace(/\s+/g, ' ').trim(), 200);
+        if (alt) assetAlts[clean] = alt;
+      }
     });
     if (rawAssets.length > LIMITS.maxAssetsPerQuestion) {
       warnings.push(issue('ASSET_LIMIT', 'تعداد تصاویر سؤال بیش از حد مجاز است؛ بقیه نادیده گرفته شد.', 'warn'));
+    }
+    // A question the package itself says needs a figure, with no picture
+    // attached, is exactly the question that would reach a student unreadable.
+    // It stays reviewable, and the review says what is missing.
+    const imageNeeded = q.imageNeeded === true || q.needsImage === true;
+    if (imageNeeded && !assetPaths.length) {
+      warnings.push(issue(
+        'ASSET_REQUIRED_MISSING',
+        'این سؤال به تصویر یا نمودار نیاز دارد، اما هیچ تصویری به آن پیوست نشده است؛ تصویر را از PDF جدا کنید یا دستی بیفزایید.',
+        'warn'
+      ));
     }
 
     // Bounded, normalized by the shared schema so the offline review, the
@@ -1072,6 +1091,8 @@
       page: toNumber(q.page != null ? q.page : q.sourcePage),
       formulas: formulas,
       assets: assetPaths,
+      assetAlts: assetAlts,
+      imageNeeded: imageNeeded,
       provenance: provenance,
       confidence: confidence,
       extractorWarnings: extractorWarnings,
@@ -2395,7 +2416,18 @@
 
     const pageCount = manifest.source ? manifest.source.pageCount : null;
     drafts.forEach((draft) => {
-      draft.assets = draft.assets.map((path) => assets.get(path)).filter(Boolean);
+      draft.assets = draft.assets
+        .map((path) => {
+          const asset = assets.get(path);
+          if (!asset) return null;
+          const alt = draft.assetAlts && draft.assetAlts[path];
+          // The shared map entry is never mutated: a copy carries the teacher's
+          // own alternative text for this question's picture.
+          return alt ? Object.assign({}, asset, { alt: alt }) : asset;
+        })
+        .filter(Boolean);
+      // The alt map has done its work; the asset objects carry it from here.
+      delete draft.assetAlts;
       draft.assets.forEach((asset) => {
         if (!asset.persisted) {
           draft.warnings.push(issue('ASSET_NOT_PERSISTED', 'تصویر «' + asset.path + '» از سقف حجم مجاز بزرگ‌تر است و منتقل نشد؛ آن را کوچک‌تر یا دستی پیوست کنید.', 'warn'));
@@ -2950,7 +2982,9 @@
       tags: ['CMQ'],
       assets: (draft.assets || [])
         .filter((asset) => asset && asset.dataUrl)
-        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl })),
+        // The teacher's own alternative text travels with the picture, so the
+        // bank, the exam and the student's page label it the same way.
+        .map((asset) => ({ path: asset.path, mime: asset.mime, size: asset.size, dataUrl: asset.dataUrl, alt: asset.alt || '' })),
       // Where the question came from and how sure the extractor was. The server
       // re-validates every field and stamps the import moment itself, so a
       // package can never talk its way into a stronger provenance claim.

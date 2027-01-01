@@ -117,6 +117,23 @@
     return value.length > max ? value.slice(0, max - 1) + '…' : value;
   }
 
+  /**
+   * A list row's text, typeset the way the exam preview and the student's page
+   * typeset it.
+   *
+   * The row is a summary, so the text is shortened first — but only at a
+   * boundary the renderer can still read: cutting inside `$…$` would leave a
+   * stray delimiter and show the row's formula as broken source instead of the
+   * fraction the teacher wrote.
+   */
+  function mathSnippet(text, max, tag, className) {
+    const shortened =
+      CM.mathText && typeof CM.mathText.truncate === 'function'
+        ? CM.mathText.truncate(text, max)
+        : snippet(text, max);
+    return D.mathText(shortened, { tag: tag || 'strong', class: (className || '') + ' math-text' });
+  }
+
   function splitLines(value) {
     return String(value || '')
       .split(/\r?\n/)
@@ -404,6 +421,21 @@
 
   // -------------------------------------------------------------- question form
 
+  /**
+   * A text area with the shared math keyboard and its preview.
+   *
+   * The teacher writes the sentence and presses the keyboard where the formula
+   * belongs; the stored value is still one plain string, so the same text
+   * travels to the bank, the exam and the student's page unchanged. A host that
+   * carries no keyboard module still gets its text area.
+   */
+  function withMathField(el, options) {
+    const math = CM.mathField && typeof CM.mathField.attach === 'function'
+      ? CM.mathField.attach(el, options || {})
+      : null;
+    return math ? h('div', { class: 'math-field-host' }, el, math.el) : el;
+  }
+
   function answerControls(data, typeSelect, existingPairs, readPoints) {
     const dynamic = h('div', { class: 'form-grid' });
     const currentPoints = () => (typeof readPoints === 'function' ? Number(readPoints()) || 0 : 0);
@@ -422,7 +454,9 @@
       const type = typeSelect.value;
       if (type === 'mcq' || type === 'multi') {
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
-        dynamic.appendChild(D.field('گزینه‌ها *', controls.options));
+        // A choice is often a formula on its own, so every option line takes
+        // the keyboard too; the row previews stay off so the list stays short.
+        dynamic.appendChild(D.field('گزینه‌ها *', withMathField(controls.options, { preview: false })));
         if (type === 'mcq') {
           // Numbered from ۱ for the teacher; the stored key stays zero-based so
           // «گزینه ۲» is always the second option in the bank, the exam and the
@@ -482,14 +516,14 @@
         syncTfMode();
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
-        dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', controls.accepted));
+        dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', withMathField(controls.accepted, { preview: false })));
       } else if (type === 'numeric') {
         controls.answer = D.input({ type: 'number', step: 'any', value: data.numericAnswer == null ? '' : String(data.numericAnswer) });
         controls.tolerance = D.input({ type: 'number', step: 'any', min: '0', value: String(data.tolerance || 0) });
         dynamic.appendChild(h('div', { class: 'form-grid' }, D.field('پاسخ عددی *', controls.answer), D.field('تلورانس مجاز', controls.tolerance)));
       } else if (type === 'matching') {
         controls.pairs = D.textarea({ rows: 4, value: pairsToText(existingPairs), placeholder: 'هر خط: چپ = راست' });
-        dynamic.appendChild(D.field('جفت‌ها *', controls.pairs));
+        dynamic.appendChild(D.field('جفت‌ها *', withMathField(controls.pairs, { preview: false })));
       } else {
         dynamic.appendChild(D.notice('این سؤال پس از ارسال با تصحیح دستی معلم نمره می‌گیرد.', 'info'));
       }
@@ -545,6 +579,21 @@
   }
 
   async function openForm(question, onSaved) {
+    // The bank list carries a count of a question's images, not the images
+    // themselves, so an edit opens on the full row: the field then starts from
+    // the pictures the question really has, and saving keeps them instead of
+    // replacing them with the empty list a list row would have given it.
+    let assetsKnown = true;
+    if (question && question.id && !Array.isArray(question.assets)) {
+      try {
+        question = Object.assign({}, question, await client().get('/questions/' + question.id));
+      } catch (error) {
+        /* the row as it came from the list is still editable */
+      }
+      // Without the full row the pictures are unknown; saving must not send an
+      // empty list, which would delete the pictures the question already has.
+      assetsKnown = Array.isArray(question.assets);
+    }
     const data = question || {};
     let catalog;
     try {
@@ -556,6 +605,15 @@
 
     const typeSelect = D.select(TYPE_OPTIONS, data.type || 'mcq');
     const text = D.textarea({ rows: 3, value: data.text || '', placeholder: 'متن سؤال' });
+    // The images the question already carries, plus the ones the teacher adds
+    // here. They are stored in the same `assets` shape the CMQ import produces,
+    // so the bank, the exam snapshot and the student's page read one format.
+    const images = CM.questionImageField
+      ? CM.questionImageField.create({
+          assets: Array.isArray(data.assets) ? data.assets : [],
+          pasteTargets: [text]
+        })
+      : null;
     // A new question starts on the teacher's last saved grade/subject, or the
     // grade of their profile; editing keeps the question's own classification.
     const seeds = question
@@ -619,6 +677,9 @@
           explanation: explanation.value.trim(),
           mediaUrl: mediaUrl.value.trim()
         },
+        // The pictures the teacher kept, added, replaced or reordered travel
+        // with the question, so saving never drops one.
+        images && assetsKnown ? { assets: images.assets() } : {},
         answers.values(type)
       );
     }
@@ -664,13 +725,15 @@
     D.append(m.body, [
       errorHost,
       D.field('نوع سؤال', typeSelect),
-      D.field('متن سؤال *', text),
+      D.field('متن سؤال *', withMathField(text)),
       taxonomy.el,
       h('div', { class: 'form-grid' }, D.field('سطح دشواری', difficulty), D.field('بارم پیش‌فرض', points)),
       answers.el,
       D.field('برچسب‌ها', tags),
+      images ? images.el : null,
+      assetsKnown ? null : D.notice('تصویرهای این سؤال بارگیری نشد؛ ذخیره، تصویرهای موجود را حذف نمی‌کند اما تغییر تصویر هم اعمال نمی‌شود.', 'warn'),
       D.field('نشانی تصویر سؤال', mediaUrl, 'تصویر از نشانی امن https بارگذاری می‌شود.'),
-      D.field('توضیح پاسخ', explanation),
+      D.field('توضیح پاسخ', withMathField(explanation)),
       h('label', { class: 'check' }, publish, h('span', { text: 'انتشار در بانک سؤال اشتراکی (برای همه معلمان قابل مشاهده)' }))
     ]);
   }
@@ -756,7 +819,7 @@
       ]
     });
     D.append(m.body, [
-      h('p', { class: 'question-text', text: row.text }),
+      D.mathText(row.text, { class: 'question-text math-text' }),
       D.formulas(row),
       metaChips(row),
       optionsView(row),
@@ -772,7 +835,7 @@
     const detail = await client().get('/questions/' + row.id);
     const m = D.modal({
       title: 'تصاویر سؤال',
-      subtitle: snippet(row.text, 80),
+      subtitle: CM.mathText ? CM.mathText.plain(snippet(row.text, 80)) : snippet(row.text, 80),
       wide: true,
       footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
     });
@@ -897,7 +960,7 @@
         'label',
         { class: 'bank-pick' + (selected || already ? ' is-selected' : '') },
         check,
-        h('div', { class: 'grow' }, h('b', { text: snippet(row.text, 140) }), h('small', { text: meta }), badges)
+        h('div', { class: 'grow' }, mathSnippet(row.text, 140, 'b', 'bank-pick-text'), h('small', { text: meta }), badges)
       );
     }
 
@@ -1369,7 +1432,7 @@
             h(
               'div',
               { class: 'bank-card-title' },
-              h('strong', { text: snippet(row.text, 150) }),
+              mathSnippet(row.text, 150, 'strong', 'bank-card-text'),
               h(
                 'div',
                 { class: 'bank-meta' },
@@ -1383,7 +1446,7 @@
           ),
           metaChips(row),
           provenanceReason(row),
-          row.explanation ? h('p', { class: 'bank-explanation', text: snippet(row.explanation, 150) }) : null,
+          row.explanation ? mathSnippet(row.explanation, 150, 'p', 'bank-explanation') : null,
           h(
             'div',
             { class: 'bank-actions' },
@@ -1558,11 +1621,11 @@
           h(
             'div',
             { class: 'bank-card-head' },
-            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(S.typeLabel(row), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
+            h('div', { class: 'bank-card-title' }, mathSnippet(row.text, 150, 'strong', 'bank-card-text'), h('div', { class: 'bank-meta' }, D.badge(S.typeLabel(row), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
             pointsBadge(row)
           ),
           metaChips(row),
-          row.explanation ? h('p', { class: 'bank-explanation', text: snippet(row.explanation, 150) }) : null,
+          row.explanation ? mathSnippet(row.explanation, 150, 'p', 'bank-explanation') : null,
           D.assetGallery(row.assets, { alt: 'تصویر سؤال' }),
           h(
             'div',
@@ -1655,7 +1718,7 @@
             h(
               'div',
               { class: 'bank-card-head' },
-              h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 140) }), h('div', { class: 'bank-meta' }, D.badge('گزارش: ' + (report.reason || '—'), 'orange'), report.publishStatus === 'rejected' ? D.badge('ردشده', 'red') : D.badge('منتشرشده', 'green'))),
+              h('div', { class: 'bank-card-title' }, mathSnippet(row.text, 140, 'strong', 'bank-card-text'), h('div', { class: 'bank-meta' }, D.badge('گزارش: ' + (report.reason || '—'), 'orange'), report.publishStatus === 'rejected' ? D.badge('ردشده', 'red') : D.badge('منتشرشده', 'green'))),
               pointsBadge(row)
             ),
             report.note ? h('p', { class: 'bank-explanation', text: report.note }) : null,

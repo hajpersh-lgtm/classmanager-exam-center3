@@ -170,7 +170,7 @@
         (answer.statements || []).length
           ? h('div', { class: 'result-statements' },
             ...answer.statements.map((statement, sIndex) => h('div', { class: 'result-statement' },
-              h('p', { text: U.faNum(sIndex + 1) + '. ' + (statement.text || '') }),
+              D.mathText(U.faNum(sIndex + 1) + '. ' + (statement.text || ''), { class: 'math-text' }),
               h('div', { class: 'inline' },
                 D.badge('پاسخ شما: ' + (statement.answer === true ? 'درست' : statement.answer === false ? 'نادرست' : 'بدون پاسخ'), statement.answer == null ? 'gray' : 'violet'),
                 // A blank statement has no verdict: «نادرست» would read as a
@@ -549,7 +549,9 @@
           })
         )
       );
-      const text = h('div', { class: 'runner-question', style: { whiteSpace: 'pre-wrap' }, text: q.text });
+      // The student reads the same sentence the teacher wrote, with every
+      // formula typeset where it stands inside it.
+      const text = D.mathText(q.text, { class: 'runner-question math-text' });
       questionHost.appendChild(head);
       questionHost.appendChild(text);
       D.append(questionHost, D.formulas(q));
@@ -566,7 +568,7 @@
           : {};
         const box = h('div', { class: 'match-rows' });
         groupedStatements.forEach((statement) => {
-          const row = h('div', { class: 'match-row' }, h('div', { class: 'match-left', text: statement.text }));
+          const row = h('div', { class: 'match-row' }, D.mathText(statement.text, { class: 'match-left math-text' }));
           const group = h('div', { class: 'inline' });
           [true, false].forEach((value) => {
             const btn = optionButton(value ? '✓' : '✗', savedMap[statement.id] === value, () => {
@@ -603,7 +605,7 @@
               markDirty(q.id);
               renderCurrent();
             });
-            btn.appendChild(h('span', { text: opt }));
+            btn.appendChild(D.mathText(opt, { tag: 'span', class: 'option-text math-text' }));
             box.appendChild(btn);
             return;
           }
@@ -614,7 +616,7 @@
             markDirty(q.id);
             renderCurrent();
           });
-          btn.appendChild(h('span', { text: opt }));
+          btn.appendChild(D.mathText(opt, { tag: 'span', class: 'option-text math-text' }));
           box.appendChild(btn);
         });
         if (q.type === 'multi') {
@@ -627,8 +629,13 @@
           : {};
         const rows = h('div', { class: 'match-rows' });
         (q.pairs || []).forEach((pair, index) => {
+          // A native select can only hold text, so the right column is listed
+          // with its formula sources readable rather than with `$` delimiters.
           const options = [{ value: '', label: '— انتخاب کنید —' }].concat(
-            (q.rightOptions || []).map((item) => ({ value: item.id, label: item.text }))
+            (q.rightOptions || []).map((item) => ({
+              value: item.id,
+              label: CM.mathText ? CM.mathText.plain(item.text) : item.text
+            }))
           );
           const select = D.select(options, map[pair.id] || '', {});
           select.setAttribute('aria-label', 'پاسخ مورد ' + U.faNum(index + 1));
@@ -639,7 +646,7 @@
             markDirty(q.id);
           });
           rows.appendChild(h('div', { class: 'match-row' },
-            h('div', { class: 'match-left', text: pair.left }),
+            D.mathText(pair.left, { class: 'match-left math-text' }),
             select
           ));
         });

@@ -2068,6 +2068,11 @@
     }
     const typeSelect = D.select(TYPE_OPTIONS, data.type || 'mcq');
     const text = D.textarea({ rows: 3, value: data.text || '', placeholder: 'متن سؤال' });
+    // A formula belongs inside the sentence: the teacher writes the text and
+    // presses the math keyboard where the formula goes, and the same keyboard
+    // and preview serve every other text field of this form.
+    const textMath = CM.mathField.attach(text, {});
+    const textControl = h('div', { class: 'math-field-host' }, text, textMath ? textMath.el : null);
     // Formula sources (LaTeX), one per line. They are preserved on every save
     // and typeset by the bundled offline renderer.
     const formulas = D.textarea({
@@ -2076,6 +2081,8 @@
       placeholder: 'هر فرمول LaTeX در یک خط (اختیاری)'
     });
     formulas.setAttribute('dir', 'ltr');
+    const formulasMath = CM.mathField.attachLatex(formulas);
+    const formulasControl = h('div', { class: 'math-field-host' }, formulas, formulasMath ? formulasMath.el : null);
     // A new question starts on the teacher's profile grade and last subject;
     // editing keeps the question's own classification.
     const seeds = question
@@ -2096,6 +2103,8 @@
     });
     const difficulty = D.select(S.DIFFICULTIES.map((value) => ({ value: value, label: value })), data.difficulty || 'آسان');
     const explanation = D.textarea({ rows: 2, value: data.explanation || '', placeholder: 'توضیح پاسخ (اختیاری)' });
+    const explanationMath = CM.mathField.attach(explanation, {});
+    const explanationControl = h('div', { class: 'math-field-host' }, explanation, explanationMath ? explanationMath.el : null);
     const dynamic = h('div', { class: 'form-grid' });
     const existingPairs = Array.isArray(data.pairs) ? data.pairs : [];
     let controls = {};
@@ -2113,7 +2122,14 @@
       const type = typeSelect.value;
       if (type === 'mcq' || type === 'multi') {
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
-        dynamic.appendChild(D.field('گزینه‌ها', controls.options));
+        const optionsMath = CM.mathField.attach(controls.options, { preview: false });
+        dynamic.appendChild(
+          D.field(
+            'گزینه‌ها',
+            optionsMath ? h('div', { class: 'math-field-host' }, controls.options, optionsMath.el) : controls.options,
+            'در هر گزینه هم می‌توانید فرمول بگذارید؛ هر خط یک گزینه.'
+          )
+        );
         if (type === 'mcq') {
           // Options are numbered from ۱ for the teacher while the stored key
           // stays a zero-based index, so choosing «گزینه ۲» always records the
@@ -2192,7 +2208,14 @@
           value: existingPairs.map((pair) => pair.left + ' = ' + (pair.right || '')).join('\n'),
           placeholder: 'هر خط: چپ = راست'
         });
-        dynamic.appendChild(D.field('جفت‌ها', controls.pairs));
+        const pairsMath = CM.mathField.attach(controls.pairs, { preview: false });
+        dynamic.appendChild(
+          D.field(
+            'جفت‌ها',
+            pairsMath ? h('div', { class: 'math-field-host' }, controls.pairs, pairsMath.el) : controls.pairs,
+            'در هر دو طرف جفت می‌توانید فرمول بگذارید.'
+          )
+        );
       }
     }
 
@@ -2212,6 +2235,10 @@
         explanation: explanation.value.trim(),
         formulas: splitLines(formulas.value)
       };
+      // The question's images travel with it: the same `assets` array the CMQ
+      // import already produces, so the bank, the snapshot and the student page
+      // read one image format whichever way the picture arrived.
+      if (images) payload.assets = images.assets();
       if (type === 'mcq' || type === 'multi') {
         payload.options = splitLines(controls.options.value);
         if (type === 'mcq') payload.correct = Number(controls.correct.value) || 0;
@@ -2255,6 +2282,15 @@
     typeSelect.addEventListener('change', buildDynamic);
     buildDynamic();
 
+    // Images: pick from the device, drop, paste a screenshot, reorder, replace
+    // or remove — and write the alternative text a screen reader reads.
+    const images = CM.questionImageField
+      ? CM.questionImageField.create({
+          assets: Array.isArray(data.assets) ? data.assets : [],
+          pasteTargets: [text]
+        })
+      : null;
+
     const m = D.modal({
       title: question ? 'ویرایش سؤال' : 'سؤال جدید',
       subtitle: 'سؤال در بانک فضای کاری ذخیره می‌شود و کلید پاسخ فقط سمت سرور می‌ماند.',
@@ -2289,18 +2325,15 @@
         })
       ]
     });
-    const assetCount = Array.isArray(data.assets) ? data.assets.length : 0;
     D.append(m.body, [
       D.field('نوع سؤال', typeSelect),
-      D.field('متن سؤال *', text, 'متن آزاد است؛ فرمول را با نمادهای استاندارد یا LaTeX بنویسید.'),
-      D.field('فرمول‌ها (LaTeX)', formulas, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
+      D.field('متن سؤال *', textControl, 'فرمول را با کیبورد ریاضی در هر جای متن درج کنید؛ هر فرمول بین دو علامت $ می‌نشیند.'),
+      D.field('فرمول‌های مستقل (LaTeX)', formulasControl, 'برای فرمول چندخطی جدا از متن؛ هر فرمول در یک خط و متن اصلی دست‌نخورده می‌ماند.'),
       taxonomy.el,
       D.field('سطح', difficulty),
       dynamic,
-      D.field('توضیح پاسخ', explanation),
-      assetCount
-        ? D.notice(U.faNum(assetCount) + ' تصویر از بسته CMQ به این سؤال وابسته است و با ذخیره تغییرات حفظ می‌شود.', 'info')
-        : null
+      D.field('توضیح پاسخ', explanationControl),
+      images ? images.el : null
     ]);
   }
 
@@ -3292,7 +3325,7 @@
           previewHost.appendChild(h('div', { class: 'cmq-exam-q' },
             h('span', { class: 'num', text: U.faNum(index + 1) }),
             h('div', null,
-              h('p', { text: question.text || '' }),
+              D.mathText(question.text || '', { class: 'math-text' }),
               key ? h('div', { class: 'key', text: 'پاسخ: ' + key }) : null
             ),
             h('span', { class: 'pts', text: 'بارم ' + U.faNum(question.points) })
@@ -3900,7 +3933,7 @@
               'div',
               { class: 'grow' },
               h('b', { text: 'سؤال ' + U.faNum(index + 1) + ' — ' + typeLabel(question.type) + ' (' + U.faNum(question.points) + ' نمره)' }),
-              h('div', { text: question.text }),
+              D.mathText(question.text, { class: 'math-text' }),
               D.formulas(question),
               media,
               gallery,
@@ -3979,7 +4012,7 @@
       ),
       D.dataTable({
         columns: [
-          { title: 'سؤال', render: (item) => h('div', null, h('span', { text: item.text }), D.formulas(item)) },
+          { title: 'سؤال', render: (item) => h('div', null, D.mathText(item.text, { tag: 'span', class: 'math-text' }), D.formulas(item)) },
           { title: 'نوع', render: (item) => typeLabel(item.type) },
           { title: 'بارم', render: (item) => U.faNum(item.points) }
         ],
@@ -5020,7 +5053,7 @@
                 D.badge('نمرهٔ خودکار: ' + U.faNum(autoMark), 'gray'),
                 finalBadge)
             ),
-            h('p', { text: question.text }),
+            D.mathText(question.text, { class: 'math-text' }),
             D.formulas(question),
             h('p', { class: 'muted', text: 'پاسخ دانش‌آموز: ' + (answerText || '—') }),
             h('p', { class: 'muted', text: 'کلید: ' + (question.correctAnswer || '—') }),
@@ -5187,7 +5220,7 @@
       const table = (items, countTitle, count, tone) =>
         D.dataTable({
           columns: [
-            { title: 'سؤال', render: (row) => h('div', { class: 'report-q', text: row.text || '—' }) },
+            { title: 'سؤال', render: (row) => D.mathText(row.text || '—', { class: 'report-q math-text' }) },
             {
               title: countTitle,
               render: (row) => U.faNum(count(row)) + ' از ' + U.faNum(row.answered)
