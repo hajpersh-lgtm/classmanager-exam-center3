@@ -109,15 +109,14 @@ monotonic counter), `stateId` (random per write), `issuedAt`, `deployedRun` and 
 `previousDeployedSha`/`previousDeployedSequence` pair are what make a replayed, ambiguous or
 truncated state detectable.
 
-The workflow verifies all of that with `tools/verify-deployed-state.mjs` and the trusted public key,
-and additionally requires the state to name the **newest publish run whose publish job really ran
-and succeeded** — a record the FTP account cannot write. The anchor is job-level on purpose: a run
-can conclude `success` while its only job was skipped (not on `main`, or dispatched without the
-deploy confirmation), and such a run published nothing, so it must not invalidate the state the
-host really wrote. The workflow and job names come from `.github/workflows/publish.yml`, and a run
-whose job outcome GitHub cannot confirm is never counted as a deployment — the baseline is refused
-instead (fail-closed). Only then does `deployedSha` become the baseline the migration gate diffs
-against. A missing, forged, truncated, replayed, self-contradicting or unsigned mirror is "no
+The workflow verifies all of that with `tools/verify-deployed-state.mjs` and the trusted
+public key, then matches it to the newest confirmed publish attempt. A green publish job counts
+normally. A failed or cancelled attempt counts only when the signed `deployedRun`/`deployedSha`
+pair names that exact attempt and commit, and GitHub confirms the owner-validation job plus successful
+exact-commit CI, package validation and FTPS upload steps for that attempt. The validation job exists
+to prove the owner dispatch and exact SHA; a skipped, incomplete or merely failed attempt is never
+an anchor. A run whose evidence GitHub cannot provide stays unconfirmed and makes the baseline fail
+closed. Only then does `deployedSha` become the baseline the migration gate diffs against. A missing, forged, truncated, replayed, self-contradicting or unsigned mirror is "no
 baseline", and the gate then treats the release as **High Risk**.
 
 The state also carries the host's `environment` (from `CMEC_ENV`), and the workflow states the one
