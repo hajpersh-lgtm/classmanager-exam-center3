@@ -111,7 +111,7 @@ delete a question's pictures (`tests/question-bank-image-retention.test.js`).
 
 ## 4. CMQ extraction
 
-Prompt version **3.9.0** (`src/core/cmq-prompt.js`) states the rules the importer
+Prompt version **3.10.0** (`src/core/cmq-prompt.js`) states the rules the importer
 enforces:
 
 - keep every formula in place inside the question text, `$…$` when it sits in a

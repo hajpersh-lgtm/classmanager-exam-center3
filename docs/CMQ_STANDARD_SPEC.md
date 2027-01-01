@@ -25,9 +25,13 @@ note: it can never quietly become an exam.
 
 ## 1. Design rules
 
-- A package is a ZIP file; suggested name `exam-import.cmq.zip`. The teacher-facing
-  name the prompt asks for is `<subject> <grade> - درس <lesson>.cmq.zip`, e.g.
-  `ریاضی ششم - درس ۱.cmq.zip`; the lesson/chapter part is left out rather than guessed.
+- A package is a ZIP file; suggested name `exam-import.cmq.zip`. The name the prompt asks
+  for is Finglish ASCII built from the package's real subject, grade and lesson, e.g.
+  `riazi-sheshom-dars-1.cmq.zip` or `riazi-sheshom-fasl-2.cmq.zip`: lowercase Latin
+  letters, Latin digits and hyphens only, with the exact `.cmq.zip` suffix. A Persian or
+  Arabic letter, a Persian digit, a space or any other non-ASCII character is not allowed;
+  the lesson/chapter part is left out rather than guessed, and the visible content of the
+  package stays Persian.
 - Required content: `manifest.json`, `questions.json`, optional `assets/` folder.
 - All asset paths are relative to the package root and never leave it.
 - The format is versioned. `schemaVersion` is `MAJOR.MINOR.PATCH`; a consumer accepts

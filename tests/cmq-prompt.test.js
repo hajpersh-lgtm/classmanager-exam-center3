@@ -164,22 +164,20 @@ test('no prompt section still permits a single-statement true/false question', (
 test('the batch contract names the outer ZIP layout and every per-file report field', () => {
   const text = prompt.build();
   assert.match(text, /├── packages\//);
-  assert.match(text, /01-<درس> <پایه> - درس <شمارهٔ درس>\.cmq\.zip/);
-  // A single package is named after the real subject, grade and lesson of that
-  // package, so the teacher sees a meaningful Persian name instead of a generic
-  // one. The exact shape is the sample the teacher asked for.
-  assert.match(text, /«<درس> <پایه> - درس <شمارهٔ درس>\.cmq\.zip»/);
-  assert.match(text, /ریاضی ششم - درس ۱\.cmq\.zip/);
+  assert.match(text, /01-riazi-sheshom-dars-1\.cmq\.zip/);
+  // A single package is named from the real subject, grade and lesson of that
+  // package, written in Finglish ASCII so the file opens on every system.
+  assert.match(text, /riazi-sheshom-dars-1\.cmq\.zip/);
   // The lesson/chapter part is filled only from the package's own fields: an
   // unknown lesson is never invented, and the name stops at grade when the
   // source carries no lesson or chapter.
-  assert.match(text, /«ریاضی ششم - فصل ۲»/);
-  assert.match(text, /«ریاضی ششم\.cmq\.zip»/);
+  assert.match(text, /riazi-sheshom-fasl-2\.cmq\.zip/);
+  assert.match(text, /riazi-panjom\.cmq\.zip/);
   assert.match(text, /شمارهٔ درس، فصل یا پایه را هرگز حدس نزن/);
   // A batch can span several grades and subjects, so only the inner packages
-  // carry the teacher-facing name.
+  // carry the per-package name.
   assert.match(text, /نام بستهٔ مادر \(exam-batch\.zip\) عمومی می‌ماند/);
-  assert.match(text, /همهٔ نام‌های فارسی را با کدگذاری UTF-8 در ZIP بنویس/);
+  assert.doesNotMatch(text, /همهٔ نام‌های فارسی را با کدگذاری UTF-8 در ZIP بنویس/);
   assert.match(text, /├── batch-manifest\.json/);
   assert.match(text, /└── batch-report\.md/);
   for (const field of ['sourceFile', 'outputPackage', 'status', 'questionCount', 'grade', 'subject', 'chapter']) {
@@ -191,6 +189,49 @@ test('the batch contract names the outer ZIP layout and every per-file report fi
   assert.match(text, /ZIP خالی یا گمراه‌کننده نساز/);
   assert.match(text, /ZIPهای تو در تو را باز نکن/);
   assert.match(text, /هیچ فایل اجرایی یا محتوای فعال را اجرا نکن/);
+});
+
+test('every CMQ package file name in the prompt is Finglish ASCII with the exact .cmq.zip suffix', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // Every name the prompt shows, wherever it appears, is bare ASCII.
+    const names = [...text.matchAll(/[^\s"'«»()`؛:،\/\\]+\.cmq\.zip/g)].map((match) => match[0]);
+    assert.ok(names.length >= 6, 'the prompt shows the package names it asks for');
+    for (const name of names) {
+      assert.match(name, /^[a-z0-9-]*\.cmq\.zip$/, name + ' is lowercase ASCII with the exact suffix');
+      assert.doesNotMatch(name, /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/, name + ' carries no Persian or Arabic letter');
+      assert.doesNotMatch(name, /[\u0660-\u0669\u06F0-\u06F9]/, name + ' carries no Persian or Arabic digit');
+      assert.equal(name.includes(' '), false, name + ' carries no space');
+      assert.ok(name.endsWith('.cmq.zip'), name + ' keeps the exact .cmq.zip suffix');
+      assert.doesNotMatch(name, /[A-Z]/, name + ' is lowercase only');
+    }
+    for (const expected of [
+      'riazi-sheshom-dars-1.cmq.zip',
+      'riazi-sheshom-dars-3-ta-5.cmq.zip',
+      'riazi-sheshom-fasl-2.cmq.zip',
+      'riazi-panjom.cmq.zip',
+      '02-oloom-hashtom-fasl-2.cmq.zip',
+      '01-riazi-sheshom-dars-1.cmq.zip'
+    ]) {
+      assert.match(expected, /^[a-z0-9-]+\.cmq\.zip$/);
+      assert.ok(names.includes(expected), 'the prompt shows ' + expected);
+    }
+    // The inner packages of a batch ZIP are numbered and stay unique.
+    const inner = [...text.matchAll(/[├└]── ([a-z0-9-]+\.cmq\.zip)/g)].map((match) => match[1]);
+    assert.ok(inner.length >= 2, 'the batch layout lists numbered inner packages');
+    assert.equal(new Set(inner).size, inner.length, 'no two inner packages share a name');
+    assert.match(text, /هیچ دو بسته‌ای در یک خروجی نام یکسان نگیرند/);
+    // The manifest points at the real file inside the ZIP, character for character.
+    assert.match(text, /مقدار outputPackage باید مو‌به‌مو با مسیر و نام واقعی همان فایل داخل packages\/ یکی باشد/);
+    assert.match(text, /"packages\/01-riazi-sheshom-dars-1\.cmq\.zip"/);
+    // The old Persian-name rule is gone from every instruction line.
+    assert.doesNotMatch(text, /با نام فارسی|همهٔ نام‌های فارسی را با کدگذاری UTF-8/);
+    assert.doesNotMatch(text, /ریاضی ششم - درس|ریاضی ششم - فصل|ریاضی ششم\.cmq\.zip/);
+    assert.match(text, /نام فایل همیشه فینگلیش است/);
+    assert.match(text, /فقط حروف کوچک لاتین \(a-z\)، ارقام لاتین \(0-9\) و خط تیره مجاز است/);
+    assert.match(text, /پسوند دقیقاً \.cmq\.zip است و هیچ بخشی بعد از آن نمی‌آید/);
+    // Only the file name changes: the visible content stays Persian.
+    assert.match(text, /این قاعده فقط برای نام فایل و مسیر خروجی است؛ متن فارسی سؤال‌ها، manifest، گزارش معلم و عنوان‌های نمایشی بدون تغییر و فارسی می‌مانند/);
+  }
 });
 
 test('the original-type mode still preserves essays and short answers', () => {
@@ -295,8 +336,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.9.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.9.0');
+test('prompt version 3.10.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.10.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
