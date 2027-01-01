@@ -108,7 +108,7 @@ delete a question's pictures (`tests/question-bank-image-retention.test.js`).
 
 ## 4. CMQ extraction
 
-Prompt version **3.4.1** (`src/core/cmq-prompt.js`) states the rules the importer
+Prompt version **3.5.0** (`src/core/cmq-prompt.js`) states the rules the importer
 enforces:
 
 - keep every formula in place inside the question text, `$…$` when it sits in a
@@ -122,7 +122,7 @@ enforces:
 ### The answer sheet the student reads
 
 `explanation` is the answer sheet, not a note for the teacher, so one block
-(«پاسخ‌نامهٔ دانش‌آموز», both prompt modes) states what it must be:
+(«توضیح آموزشی قابل نمایش به دانش‌آموز», both prompt modes) states what it must be:
 
 - written for the student: simple, fluent, matched to the grade, explaining the steps
   of the method instead of reporting what the document said;
