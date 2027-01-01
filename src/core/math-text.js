@@ -221,6 +221,36 @@
   }
 
   /**
+   * Shortens a text for a list row without ever splitting a formula.
+   *
+   * A plain `slice` in the middle of `$\frac{1}{2}$` leaves a stray delimiter,
+   * and the row then shows broken source instead of a fraction. This walks the
+   * parsed segments and stops at a boundary: prose is cut to the room left, and
+   * a formula that does not fit is left out whole with the ellipsis.
+   */
+  function truncate(input, max) {
+    const text = String(input == null ? '' : input);
+    const limit = Number(max) > 0 ? Number(max) : text.length;
+    if (text.length <= limit) return text;
+    const segments = parse(text);
+    let out = '';
+    for (let i = 0; i < segments.length; i += 1) {
+      const segment = segments[i];
+      const piece =
+        segment.type === 'math'
+          ? (segment.display ? DISPLAY : INLINE) + segment.latex + (segment.display ? DISPLAY : INLINE)
+          : segment.value;
+      if (out.length + piece.length > limit - 1) {
+        if (segment.type === 'math') break;
+        out += piece.slice(0, Math.max(0, limit - 1 - out.length));
+        break;
+      }
+      out += piece;
+    }
+    return out.replace(/\s+$/, '') + '…';
+  }
+
+  /**
    * A ready-made element for one piece of text. `className` and any other
    * attribute may be passed; the direction is the text's own (`rtl` for Persian
    * prose) while each formula inside keeps `ltr`.
@@ -252,6 +282,7 @@
     expandTemplate: expandTemplate,
     insertFormula: insertFormula,
     renderInto: renderInto,
+    truncate: truncate,
     element: element
   };
 

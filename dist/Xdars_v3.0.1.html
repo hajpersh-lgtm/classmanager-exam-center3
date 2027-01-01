@@ -30515,6 +30515,21 @@ input.runner-answer { min-height: 48px; }
 
   // -------------------------------------------------------------- question form
 
+  /**
+   * A text area with the shared math keyboard and its preview.
+   *
+   * The teacher writes the sentence and presses the keyboard where the formula
+   * belongs; the stored value is still one plain string, so the same text
+   * travels to the bank, the exam and the student's page unchanged. A host that
+   * carries no keyboard module still gets its text area.
+   */
+  function withMathField(el, options) {
+    const math = CM.mathField && typeof CM.mathField.attach === 'function'
+      ? CM.mathField.attach(el, options || {})
+      : null;
+    return math ? h('div', { class: 'math-field-host' }, el, math.el) : el;
+  }
+
   function answerControls(data, typeSelect, existingPairs, readPoints) {
     const dynamic = h('div', { class: 'form-grid' });
     const currentPoints = () => (typeof readPoints === 'function' ? Number(readPoints()) || 0 : 0);
@@ -30533,7 +30548,9 @@ input.runner-answer { min-height: 48px; }
       const type = typeSelect.value;
       if (type === 'mcq' || type === 'multi') {
         controls.options = D.textarea({ rows: 4, value: (data.options || []).join('\n'), placeholder: 'هر خط یک گزینه' });
-        dynamic.appendChild(D.field('گزینه‌ها *', controls.options));
+        // A choice is often a formula on its own, so every option line takes
+        // the keyboard too; the row previews stay off so the list stays short.
+        dynamic.appendChild(D.field('گزینه‌ها *', withMathField(controls.options, { preview: false })));
         if (type === 'mcq') {
           // Numbered from ۱ for the teacher; the stored key stays zero-based so
           // «گزینه ۲» is always the second option in the bank, the exam and the
@@ -30593,14 +30610,14 @@ input.runner-answer { min-height: 48px; }
         syncTfMode();
       } else if (type === 'short' || type === 'fill') {
         controls.accepted = D.textarea({ rows: 3, value: (data.acceptedAnswers || []).join('\n'), placeholder: 'هر خط یک پاسخ قابل قبول' });
-        dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', controls.accepted));
+        dynamic.appendChild(D.field('پاسخ‌های قابل قبول *', withMathField(controls.accepted, { preview: false })));
       } else if (type === 'numeric') {
         controls.answer = D.input({ type: 'number', step: 'any', value: data.numericAnswer == null ? '' : String(data.numericAnswer) });
         controls.tolerance = D.input({ type: 'number', step: 'any', min: '0', value: String(data.tolerance || 0) });
         dynamic.appendChild(h('div', { class: 'form-grid' }, D.field('پاسخ عددی *', controls.answer), D.field('تلورانس مجاز', controls.tolerance)));
       } else if (type === 'matching') {
         controls.pairs = D.textarea({ rows: 4, value: pairsToText(existingPairs), placeholder: 'هر خط: چپ = راست' });
-        dynamic.appendChild(D.field('جفت‌ها *', controls.pairs));
+        dynamic.appendChild(D.field('جفت‌ها *', withMathField(controls.pairs, { preview: false })));
       } else {
         dynamic.appendChild(D.notice('این سؤال پس از ارسال با تصحیح دستی معلم نمره می‌گیرد.', 'info'));
       }
@@ -30667,6 +30684,15 @@ input.runner-answer { min-height: 48px; }
 
     const typeSelect = D.select(TYPE_OPTIONS, data.type || 'mcq');
     const text = D.textarea({ rows: 3, value: data.text || '', placeholder: 'متن سؤال' });
+    // The images the question already carries, plus the ones the teacher adds
+    // here. They are stored in the same `assets` shape the CMQ import produces,
+    // so the bank, the exam snapshot and the student's page read one format.
+    const images = CM.questionImageField
+      ? CM.questionImageField.create({
+          assets: Array.isArray(data.assets) ? data.assets : [],
+          pasteTargets: [text]
+        })
+      : null;
     // A new question starts on the teacher's last saved grade/subject, or the
     // grade of their profile; editing keeps the question's own classification.
     const seeds = question
@@ -30730,6 +30756,9 @@ input.runner-answer { min-height: 48px; }
           explanation: explanation.value.trim(),
           mediaUrl: mediaUrl.value.trim()
         },
+        // The pictures the teacher kept, added, replaced or reordered travel
+        // with the question, so saving never drops one.
+        images ? { assets: images.assets() } : {},
         answers.values(type)
       );
     }
@@ -30775,13 +30804,14 @@ input.runner-answer { min-height: 48px; }
     D.append(m.body, [
       errorHost,
       D.field('نوع سؤال', typeSelect),
-      D.field('متن سؤال *', text),
+      D.field('متن سؤال *', withMathField(text)),
       taxonomy.el,
       h('div', { class: 'form-grid' }, D.field('سطح دشواری', difficulty), D.field('بارم پیش‌فرض', points)),
       answers.el,
       D.field('برچسب‌ها', tags),
+      images ? images.el : null,
       D.field('نشانی تصویر سؤال', mediaUrl, 'تصویر از نشانی امن https بارگذاری می‌شود.'),
-      D.field('توضیح پاسخ', explanation),
+      D.field('توضیح پاسخ', withMathField(explanation)),
       h('label', { class: 'check' }, publish, h('span', { text: 'انتشار در بانک سؤال اشتراکی (برای همه معلمان قابل مشاهده)' }))
     ]);
   }

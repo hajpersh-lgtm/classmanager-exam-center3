@@ -16,7 +16,12 @@
   'use strict';
   const CM = (root.CM = root.CM || {});
 
-  function h(tag, props, children) {
+  /**
+   * A small element builder. Every argument after `props` is a child, so a
+   * caller can pass the row's parts in order instead of packing an array; a
+   * falsy child is skipped and a nested array is flattened one level.
+   */
+  function h(tag, props) {
     const el = document.createElement(tag);
     const attrs = props || {};
     Object.keys(attrs).forEach((key) => {
@@ -42,7 +47,8 @@
       }
       el.setAttribute(key, value === true ? '' : value);
     });
-    (Array.isArray(children) ? children : children ? [children] : []).forEach((child) => {
+    const children = Array.prototype.slice.call(arguments, 2);
+    [].concat.apply([], children).forEach((child) => {
       if (!child) return;
       el.appendChild(typeof child === 'string' ? document.createTextNode(child) : child);
     });

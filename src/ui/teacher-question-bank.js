@@ -117,6 +117,23 @@
     return value.length > max ? value.slice(0, max - 1) + '…' : value;
   }
 
+  /**
+   * A list row's text, typeset the way the exam preview and the student's page
+   * typeset it.
+   *
+   * The row is a summary, so the text is shortened first — but only at a
+   * boundary the renderer can still read: cutting inside `$…$` would leave a
+   * stray delimiter and show the row's formula as broken source instead of the
+   * fraction the teacher wrote.
+   */
+  function mathSnippet(text, max, tag, className) {
+    const shortened =
+      CM.mathText && typeof CM.mathText.truncate === 'function'
+        ? CM.mathText.truncate(text, max)
+        : snippet(text, max);
+    return D.mathText(shortened, { tag: tag || 'strong', class: (className || '') + ' math-text' });
+  }
+
   function splitLines(value) {
     return String(value || '')
       .split(/\r?\n/)
@@ -562,6 +579,17 @@
   }
 
   async function openForm(question, onSaved) {
+    // The bank list carries a count of a question's images, not the images
+    // themselves, so an edit opens on the full row: the field then starts from
+    // the pictures the question really has, and saving keeps them instead of
+    // replacing them with the empty list a list row would have given it.
+    if (question && question.id && !Array.isArray(question.assets)) {
+      try {
+        question = Object.assign({}, question, await client().get('/questions/' + question.id));
+      } catch (error) {
+        /* the row as it came from the list is still editable */
+      }
+    }
     const data = question || {};
     let catalog;
     try {
@@ -802,7 +830,7 @@
     const detail = await client().get('/questions/' + row.id);
     const m = D.modal({
       title: 'تصاویر سؤال',
-      subtitle: snippet(row.text, 80),
+      subtitle: CM.mathText ? CM.mathText.plain(snippet(row.text, 80)) : snippet(row.text, 80),
       wide: true,
       footer: [D.button('بستن', { variant: 'ghost', onclick: () => m.close() })]
     });
@@ -927,7 +955,7 @@
         'label',
         { class: 'bank-pick' + (selected || already ? ' is-selected' : '') },
         check,
-        h('div', { class: 'grow' }, h('b', { text: snippet(row.text, 140) }), h('small', { text: meta }), badges)
+        h('div', { class: 'grow' }, mathSnippet(row.text, 140, 'b', 'bank-pick-text'), h('small', { text: meta }), badges)
       );
     }
 
@@ -1399,7 +1427,7 @@
             h(
               'div',
               { class: 'bank-card-title' },
-              h('strong', { text: snippet(row.text, 150) }),
+              mathSnippet(row.text, 150, 'strong', 'bank-card-text'),
               h(
                 'div',
                 { class: 'bank-meta' },
@@ -1413,7 +1441,7 @@
           ),
           metaChips(row),
           provenanceReason(row),
-          row.explanation ? h('p', { class: 'bank-explanation', text: snippet(row.explanation, 150) }) : null,
+          row.explanation ? mathSnippet(row.explanation, 150, 'p', 'bank-explanation') : null,
           h(
             'div',
             { class: 'bank-actions' },
@@ -1588,11 +1616,11 @@
           h(
             'div',
             { class: 'bank-card-head' },
-            h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 150) }), h('div', { class: 'bank-meta' }, D.badge(S.typeLabel(row), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
+            h('div', { class: 'bank-card-title' }, mathSnippet(row.text, 150, 'strong', 'bank-card-text'), h('div', { class: 'bank-meta' }, D.badge(S.typeLabel(row), 'violet'), row.imported ? D.badge('در بانک شما', 'green') : D.badge('اشتراکی', 'orange'))),
             pointsBadge(row)
           ),
           metaChips(row),
-          row.explanation ? h('p', { class: 'bank-explanation', text: snippet(row.explanation, 150) }) : null,
+          row.explanation ? mathSnippet(row.explanation, 150, 'p', 'bank-explanation') : null,
           D.assetGallery(row.assets, { alt: 'تصویر سؤال' }),
           h(
             'div',
@@ -1685,7 +1713,7 @@
             h(
               'div',
               { class: 'bank-card-head' },
-              h('div', { class: 'bank-card-title' }, h('strong', { text: snippet(row.text, 140) }), h('div', { class: 'bank-meta' }, D.badge('گزارش: ' + (report.reason || '—'), 'orange'), report.publishStatus === 'rejected' ? D.badge('ردشده', 'red') : D.badge('منتشرشده', 'green'))),
+              h('div', { class: 'bank-card-title' }, mathSnippet(row.text, 140, 'strong', 'bank-card-text'), h('div', { class: 'bank-meta' }, D.badge('گزارش: ' + (report.reason || '—'), 'orange'), report.publishStatus === 'rejected' ? D.badge('ردشده', 'red') : D.badge('منتشرشده', 'green'))),
               pointsBadge(row)
             ),
             report.note ? h('p', { class: 'bank-explanation', text: report.note }) : null,

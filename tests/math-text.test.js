@@ -130,6 +130,19 @@ test('a block key uses $$ and a key inside a formula adds no second delimiter', 
   assert.equal(inside.text, '$\\frac{x^{}}{}$', 'no second pair of delimiters is added');
 });
 
+test('a shortened list row never splits a formula in half', () => {
+  const text = 'حاصل تقسیم زیر را بنویسید و پاسخ را ساده کنید: $\\frac{\\text{۱}}{\\text{۲}}$';
+  // Room for the prose but not for the formula: the formula is dropped whole,
+  // never left with a stray delimiter the renderer would print as source.
+  const cut = mathText.truncate(text, 45);
+  assert.equal(cut.slice(-1), '…');
+  assert.equal(mathText.formulaCount(cut), 0);
+  assert.ok(cut.length <= 45);
+  // With room for everything, the whole sentence comes back untouched.
+  assert.equal(mathText.truncate(text, 500), text);
+  assert.equal(mathText.truncate(null, 10), '');
+});
+
 test('a formula-source field receives the template as written', () => {
   const result = mathText.insertFormula({
     text: '\\pi',
