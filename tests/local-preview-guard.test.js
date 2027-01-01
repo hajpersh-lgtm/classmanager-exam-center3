@@ -208,6 +208,36 @@ test('the standalone offline build keeps its local workspace', () => {
   assert.equal(CM.localDemo.signInLink, undefined, 'the sign-in link is no longer part of the handle');
 });
 
+test('the offline artifact opens its workspace from a page that created no data layer', () => {
+  // The served page builds CM.store and CM.auth from its server session
+  // (src/ui/server.js). The standalone artifact has no session to borrow, so
+  // its workspace must build both itself — otherwise start() reads an
+  // undefined CM.store and the offline screen's entry does nothing.
+  const CM = load(STANDALONE, [ui('local-preview.js')]);
+  const adapters = [];
+  let initialized = 0;
+  globalThis.addEventListener = () => {};
+  CM.storage = { createLocalStorageAdapter: (win) => ({ kind: 'local', available: true, win: win }) };
+  CM.createStore = (adapter) => {
+    adapters.push(adapter);
+    return {
+      init: () => { initialized += 1; },
+      getDiagnostics: () => ({ available: true, loadError: null, notes: [] })
+    };
+  };
+  CM.createAuth = () => ({ local: true });
+  CM.shell = { init: () => {}, addNotice: () => {} };
+  CM.schema = { STORAGE_KEY: 'cmec_state_v1' };
+
+  assert.equal(CM.store, undefined, 'the artifact starts with no store, like the real page');
+  CM.localDemo.start();
+
+  assert.equal(adapters.length, 1, 'start() builds the local store from the browser storage adapter');
+  assert.equal(initialized, 1, 'the store is initialized before the workspace renders');
+  assert.equal(typeof CM.store.getDiagnostics, 'function', 'the workspace reads the store it just built');
+  assert.equal(CM.auth.local, true, 'the workspace gets its own local auth');
+});
+
 // ------------------------------------------------- the offline screen's UI
 
 async function offlineScreen(attributes, options) {

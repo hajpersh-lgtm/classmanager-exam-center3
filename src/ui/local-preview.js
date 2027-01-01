@@ -37,6 +37,12 @@
     if (!available()) {
       throw new Error('حالت نمایشی محلی در این نسخه غیرفعال است؛ برای ادامه وارد حساب خود شوید.');
     }
+    // The standalone page is the whole product, so it owns its data layer: the
+    // served page creates the same two singletons from its server session
+    // (src/ui/server.js), and this build carries no session to borrow.
+    if (!CM.store) CM.store = CM.createStore(CM.storage.createLocalStorageAdapter(root));
+    CM.store.init();
+    if (!CM.auth) CM.auth = CM.createAuth(root);
     const diagnostics = CM.store.getDiagnostics();
     CM.shell.init();
     // The standalone file has no API: say which capabilities therefore do not
