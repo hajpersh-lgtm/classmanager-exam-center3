@@ -295,8 +295,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.8.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.8.0');
+test('prompt version 3.9.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.9.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
@@ -382,6 +382,29 @@ test('«why is this right» is required only when the source states a solution',
     assert.match(text, /اگر پاسخ‌نامهٔ منبع فقط جواب نهایی دارد، این الزام بر آن اعمال نمی‌شود/);
     assert.match(text, /هیچ دلیل، روش، فرمول، رابطه یا استدلال تازه‌ای نساز/);
     assert.match(text, /کوتاه‌بودن توضیح در این حالت نقص نیست/);
+  }
+});
+
+test('the computational instruction is subordinated to the source answer sheet in both modes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // The general «explain the relation, substitute the data, show the
+    // calculation» order is conditional on the shape of the source sheet.
+    assert.match(text, /دستور محاسباتی همین بخش هم تابع پاسخ‌نامهٔ منبع است و به‌تنهایی اجرا نمی‌شود/);
+    assert.match(text, /اگر منبع راه‌حل تشریحی دارد، قاعده یا رابطهٔ منبع را به زبان ساده توضیح بده، داده‌های منبع را در همان رابطه جای‌گذاری کن/);
+    // With a final answer only, the order cannot be carried out at all.
+    assert.match(text, /اگر منبع فقط جواب نهایی دارد، این دستور اجرا نمی‌شود و فقط همان جواب را با یک جملهٔ روشن و دانش‌آموزفهم بیان می‌کنی/);
+    assert.match(text, /هیچ رابطه، جای‌گذاری، محاسبه، فرمول یا استدلال تازه‌ای نمی‌سازی/);
+    // No source sheet, an unclear one, and a contradictory one each have a rule.
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع وجود ندارد، توضیح آموزشی متناسب با پایه و محتوای سؤال مجاز است/);
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع مبهم یا متناقض است، آن را برای بررسی معلم گزارش کن/);
+    // And no other general instruction may override the final-answer-only rule.
+    assert.match(text, /هیچ دستور عمومی دیگری در این پرامپت .* نمی‌تواند قاعدهٔ «فقط جواب نهایی» را نقض کند/);
+    // The unconditional order it replaced is gone, so the two cannot be read
+    // against each other.
+    assert.doesNotMatch(
+      text,
+      /- در سؤال‌های محاسباتی، قاعده یا رابطهٔ مورد استفاده را به زبان ساده توضیح بده، داده‌ها را در رابطه جای‌گذاری کن و محاسبه را تا نتیجهٔ نهایی نشان بده؛/
+    );
   }
 });
 

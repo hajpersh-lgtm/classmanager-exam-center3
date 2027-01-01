@@ -242,6 +242,57 @@ test('a signed approval never publishes a question whose visible field still sho
   }
 });
 
+/**
+ * A command the render engine does not know.
+ *
+ * Nothing in the shape of this string says it is wrong — the braces balance, the
+ * argument is there — so a check of our own can only miss it. The bundled KaTeX
+ * refuses it, and the page would print the source instead of a formula, which is
+ * why the gate asks the engine itself.
+ */
+const UNSUPPORTED_COMMAND = '\\unknowncommand{۲}';
+
+test('a command the render engine does not support blocks the gate, in every visible field', () => {
+  for (const field of VISIBLE_FIELDS) {
+    // A standalone formula is bare LaTeX; every other field is a sentence, so
+    // the same command sits inside an inline formula there.
+    const raw = field.label === 'فرمول مستقل' ? UNSUPPORTED_COMMAND : 'عبارت $' + UNSUPPORTED_COMMAND + '$ را بنویسید.';
+    const draft = field.draft(raw);
+    const blocking = shared.cmq.missingMandatoryFields(draft);
+    const labels = blocking.map((row: any) => row.label);
+    assert.ok(labels.indexOf(field.label) >= 0, `${field.label} must be a blocking field: ${JSON.stringify(labels)}`);
+    assert.ok(
+      blocking.some((row: any) => /موتور نمایش/.test(String(row.message))),
+      `${field.label} is refused because the engine cannot render it`
+    );
+    assert.ok(
+      String(cmqMandatoryBlocker(draft)).indexOf(field.label) >= 0,
+      `${field.label} must be named in the server refusal`
+    );
+    assert.equal(shared.cmq.isTeacherApprovable(draft), false, `${field.label} is not approvable`);
+  }
+});
+
+test('a formula the render engine can typeset is never refused by the server gate', () => {
+  const draft = completeDraft({
+    text: 'حاصل $\\frac{۱}{۲} + \\sqrt{۹} + ۲^{۳}$ چند است؟',
+    explanation: 'ابتدا $\\left( ۱ + ۲ \\right)$ و سپس $\\hspace{2mm} x$ را جای‌گذاری می‌کنیم و حاصل $\\frac{۱}{۲}$ است.',
+    formulas: ['\\begin{cases} x=۱ \\\\ y=۲ \\end{cases}']
+  });
+  assert.deepEqual(shared.cmq.missingMandatoryFields(draft), [], 'a valid fraction, root, power, environment and length all pass');
+  assert.equal(cmqMandatoryBlocker(draft), null);
+});
+
+test('a signed approval never publishes a question whose formula the engine cannot render', () => {
+  const rowId = '55555555-5555-4555-8555-555555555555';
+  const raw = signedApproval(completeDraft({ text: 'عبارت $' + UNSUPPORTED_COMMAND + '$ را بنویسید.' }), rowId);
+  assert.equal(
+    cmqExamVerdict(raw.payload, raw.evidence, rowId),
+    'incomplete',
+    'an unsupported command keeps a question out of an exam and out of a publish, whatever its approval says'
+  );
+});
+
 test('a standalone formula is read as a formula, not as a sentence', () => {
   // A valid formula is bare LaTeX with no delimiter: it must not be refused, and
   // no `$` may be invented for it.

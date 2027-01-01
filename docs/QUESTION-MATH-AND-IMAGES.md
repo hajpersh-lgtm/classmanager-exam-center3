@@ -111,7 +111,7 @@ delete a question's pictures (`tests/question-bank-image-retention.test.js`).
 
 ## 4. CMQ extraction
 
-Prompt version **3.8.0** (`src/core/cmq-prompt.js`) states the rules the importer
+Prompt version **3.9.0** (`src/core/cmq-prompt.js`) states the rules the importer
 enforces:
 
 - keep every formula in place inside the question text, `$…$` when it sits in a
@@ -134,7 +134,16 @@ enforces:
   the model or the prompt are refused by name; those belong in `warnings`;
 - every formula in its place: `$…$` inside the sentence, `$$…$$` on its own line, the
   expression written in standard mathematical order (left to right), never re-ordered
-  by hand to make it look right in a right-to-left paragraph.
+  by hand to make it look right in a right-to-left paragraph;
+- the computational instruction — explain the relation, substitute the source data, show
+  the calculation to its result — is itself conditional on the shape of the source sheet.
+  With a worked solution the source method, its order and its relations are kept and only
+  the language is simplified; with a final answer only the instruction **does not run**,
+  and the explanation states that answer in one clear sentence without inventing a
+  relation, a substitution, a calculation or an argument; with no source sheet at all a
+  teaching explanation matched to the grade is allowed; with an unclear or contradictory
+  sheet the question is reported to the teacher. No other general instruction in the
+  prompt may override the final-answer-only rule.
 
 The importer enforces the same rule it already applied to conversion notes
 (`INTERNAL_NOTE_PATTERNS` in `src/core/cmq.js`): an explanation that points at a page,
@@ -229,7 +238,16 @@ the answer sheet and the standalone `formulas` array:
   the same digit and argument rules as a formula inside a sentence, and one that would not
   typeset is reported instead of being completed by guesswork: an unbalanced brace, an
   unpaired `\left`/`\right`, an unclosed or mismatched `\begin`/`\end`, a command that
-  arrived without its arguments (`\frac{1}`), or a `$` inside the entry.
+  arrived without its arguments (`\frac{1}`), or a `$` inside the entry;
+- the render engine is the final judge. A command it does not support (`\unknowncommand`)
+  or a construct it refuses leaves no structural trace in the string, so the module asks
+  the same KaTeX build the page typesets with — `window.katex` in the browser, the bundled
+  `src/vendor/katex` build in Node (always resolvable, so the server gate never depends on
+  the page having loaded its engine) — with the renderer's own `trust: false`, `strict`
+  and size bounds. A formula it throws on is reported as `MATH_FORMULA_UNSUPPORTED`, for a
+  standalone entry and for one inside a sentence, so the readable-source fallback can
+  never be the first thing a student sees. A valid fraction, root, power, `cases`
+  environment, paired `\left…\right` or physical length is never refused.
 
 ### Raw code blocks approval and publishing
 
@@ -244,7 +262,10 @@ repair, and reports it as a blocking field with the name of the field and of the
   (`MATH_DELIMITER_IN_FORMULA`), an unbalanced brace or a command without its arguments
   (`MATH_FORMULA_INCOMPLETE`), an unpaired `\left`/`\right` (`MATH_LEFT_RIGHT_UNPAIRED`),
   or an unclosed or mismatched environment (`MATH_ENVIRONMENT_UNPAIRED`) — reported under
-  the field name «فرمول مستقل».
+  the field name «فرمول مستقل»;
+- a formula the render engine itself refuses (`MATH_FORMULA_UNSUPPORTED`) — an unknown or
+  unsupported command, a construct KaTeX will not typeset — in a standalone formula and in
+  a formula inside any visible field, reported under that field's own name.
 
 A question that still carries any of them is **not approvable**, even when every mandatory
 field is filled, and the same function is the one gate every approval, import and publish
@@ -252,7 +273,7 @@ path calls on the server (`cmqMandatoryBlocker` → `exam-question-policy`), so 
 skips the review screen is refused too. The rule is proved on both sides:
 `tests/cmq-answer-sheet-source.test.js` for the client, and
 `backend/src/test/cmq-raw-math-gate.unit.test.ts` for the server, which runs the same raw
-command and the same unmatched `$` through **every** visible field — question text,
+command, the same unmatched `$` and the same unsupported command through **every** visible field — question text,
 options, statements, both sides of a matching pair, accepted answers, the answer sheet and
 the standalone formulas — and through the signed-approval path, so an approved question
 with raw code is still refused a place in an exam or a publish. The server loads

@@ -187,3 +187,54 @@ test('the approval gate reads a standalone formula as a formula', () => {
   assert.match(unpaired[0].message, /^فرمول مستقل: /, 'the finding names the field the teacher knows');
   assert.equal(V.rawCode('\\frac{1}', 'فرمول مستقل', { formula: true })[0].code, 'MATH_FORMULA_INCOMPLETE');
 });
+
+// --------------------------------------------------- the render engine is judge
+// A command the engine does not know cannot be recognised from the shape of the
+// string, so the gate asks the renderer itself — the same bundled KaTeX build
+// the page typesets with. A formula it refuses is one the student would read as
+// raw source, which is exactly what may not be approved or published.
+
+test('a command the render engine does not know is refused, and the field is named', () => {
+  const standalone = V.rawCode('\\unknowncommand{۲}', 'فرمول مستقل', { formula: true });
+  assert.equal(standalone[0].code, 'MATH_FORMULA_UNSUPPORTED');
+  assert.match(standalone[0].message, /^فرمول مستقل: /);
+  assert.match(standalone[0].message, /\\unknowncommand/, 'the engine names the command it refused');
+
+  const inQuestion = V.rawCode('حاصل $\\unknowncommand{۲} + ۱$ چند است؟', 'متن سؤال');
+  assert.equal(inQuestion[0].code, 'MATH_FORMULA_UNSUPPORTED');
+  assert.match(inQuestion[0].message, /^متن سؤال: /, 'the field the teacher knows is named');
+
+  const inSheet = V.rawCode('پاسخ درست $\\unknowncommand{۲}$ است.', 'توضیح');
+  assert.equal(inSheet[0].code, 'MATH_FORMULA_UNSUPPORTED');
+  assert.match(inSheet[0].message, /^توضیح: /);
+});
+
+test('a formula the render engine can typeset is never refused', () => {
+  const inline = [
+    '$\\frac{۱}{۲}$',
+    '$\\sqrt{۹}$',
+    '$۲^{۳}$',
+    '$$\\begin{cases} x=۱ \\\\ y=۲ \\end{cases}$$',
+    '$\\left( x+۱ \\right)$',
+    '$\\hspace{2mm} x = ۳$'
+  ];
+  for (const text of inline) assert.deepEqual(V.rawCode(text, 'متن سؤال'), [], text);
+  const standalone = [
+    '\\frac{۱}{۲}',
+    '\\sqrt{۹}',
+    '۲^{۳}',
+    '\\begin{cases} x=۱ \\\\ y=۲ \\end{cases}',
+    '\\left( x+۱ \\right)',
+    '\\hspace{2mm} x=۳'
+  ];
+  for (const formula of standalone) assert.deepEqual(V.rawCode(formula, 'فرمول مستقل', { formula: true }), [], formula);
+});
+
+test('a formula the engine refuses is held back instead of reaching a student as source', () => {
+  // The renderer falls back to a readable source block, and that block is what a
+  // student must never see: the same string is a blocking finding for the gate.
+  const source = 'عبارت $\\unknowncommand{۲}$ را بنویسید.';
+  assert.ok(V.normalize(source, { label: 'متن سؤال' }).findings.some((finding) => finding.code === 'MATH_FORMULA_UNSUPPORTED'));
+  assert.equal(V.rawCode(source, 'متن سؤال').length, 1, 'the gate refuses exactly this question');
+  assert.equal(V.normalize(source, { label: 'متن سؤال' }).text, source, 'nothing is dropped or guessed to make it pass');
+});

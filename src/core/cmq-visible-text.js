@@ -24,8 +24,12 @@
  *  - a standalone formula (`q.formulas`) is bare LaTeX: it gets the same digit
  *    rule, no delimiter is added to it, and one that would not typeset (an
  *    unbalanced brace, an unpaired `\left` or environment, a command without
- *    its arguments) is reported under «فرمول مستقل» instead of being completed
- *    by guesswork;
+ *    its arguments, or anything the bundled KaTeX refuses — an unknown command
+ *    included) is reported under «فرمول مستقل» instead of being completed by
+ *    guesswork;
+ *  - a formula inside a sentence is held to the same standard: the engine that
+ *    will render it is asked first, so a formula it cannot typeset is reported
+ *    against the field it sits in rather than reaching a student as raw source;
  *  - a plain number becomes Persian digits, while a digit that belongs to a
  *    Latin token (`H2O`, `cm2`) is left alone, because there it is notation
  *    and not a number.
@@ -186,6 +190,70 @@
   function segments(text) {
     if (CM.mathText && typeof CM.mathText.parse === 'function') return CM.mathText.parse(text);
     return [{ type: 'text', value: String(text == null ? '' : text) }];
+  }
+
+  /*
+   * The real renderer decides what a formula looks like, so it also decides
+   * whether a formula may be published: a command KaTeX does not know, or a
+   * structure it refuses, makes it throw and the reader gets the raw source
+   * instead. This asks the same engine the page renders with — `window.katex`
+   * in the browser, the bundled `src/vendor/katex` build in Node — so the
+   * server gate is never weaker than the one the review card shows, and a
+   * command list of our own can never drift from what the engine supports.
+   */
+  let renderEngine = null;
+
+  function renderer() {
+    if (renderEngine) return renderEngine;
+    const local = root.katex;
+    if (local && typeof local.renderToString === 'function') {
+      renderEngine = local;
+      return renderEngine;
+    }
+    if (typeof module !== 'undefined' && module.exports && typeof require === 'function') {
+      try {
+        const bundled = require(require('path').join(__dirname, '..', 'vendor', 'katex', 'katex.min.js'));
+        if (bundled && typeof bundled.renderToString === 'function') renderEngine = bundled;
+      } catch (error) {
+        renderEngine = null;
+      }
+    }
+    return renderEngine;
+  }
+
+  // The same options the renderer uses, so a formula accepted here is one the
+  // page can actually typeset: no trust, the same bounds, the same strictness.
+  const RENDER_OPTIONS = {
+    throwOnError: true,
+    trust: false,
+    strict: 'ignore',
+    output: 'html',
+    maxExpand: 1000,
+    maxSize: 40
+  };
+
+  /** Why the engine refuses this formula, or null when it typesets it. */
+  function typesetFailure(latex, display) {
+    const katex = renderer();
+    if (!katex) return null;
+    const options = Object.assign({}, RENDER_OPTIONS, { displayMode: display === true });
+    try {
+      katex.renderToString(String(latex == null ? '' : latex), options);
+      return null;
+    } catch (error) {
+      const raw = String((error && error.message) || '');
+      // The engine's own words name the command (`Undefined control sequence:
+      // \foo`), which is what the teacher needs; the source excerpt it appends
+      // afterwards is dropped, so the message stays one readable line.
+      const detail = raw
+        .replace(/^KaTeX parse error:\s*/, '')
+        .split(' at position')[0]
+        .split(' at end of input')[0]
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
+      return detail || 'ساختار فرمول برای موتور نمایش معتبر نیست';
+    }
   }
 
   function delimit(segment, latex) {
@@ -427,6 +495,16 @@
         return convertDigits ? persianizeNumbers(prose) : prose;
       }
       const latex = convertDigits ? persianizeFormula(segment.latex) : segment.latex;
+      // A formula inside a sentence is held to the same standard as a standalone
+      // one: if the engine cannot typeset it, the student reads its source.
+      const failure = typesetFailure(latex, segment.display);
+      if (failure) {
+        findings.push({
+          code: 'MATH_FORMULA_UNSUPPORTED',
+          severity: 'warn',
+          message: label + ': موتور نمایش این فرمول را رندر نمی‌کند (' + failure + ') و به‌جای آن متن خام LaTeX دیده می‌شود؛ فرمول را اصلاح کنید.'
+        });
+      }
       return delimit(segment, latex);
     });
 
@@ -547,6 +625,16 @@
       const names = Array.from(incomplete).map((name) => '\\' + name).join('، ');
       report('MATH_FORMULA_INCOMPLETE', 'دستور ' + names + ' آرگومان‌های لازم را ندارد و فرمول ناقص است؛ آن را کامل کنید.');
     }
+    // Nothing structural is wrong, so the engine itself is the judge: a command
+    // it does not support, or a construct it refuses, prints the source instead
+    // of the formula. The structural findings above already say what is broken,
+    // so they are never repeated in the engine's words.
+    if (!findings.length) {
+      const failure = typesetFailure(text, true);
+      if (failure) {
+        report('MATH_FORMULA_UNSUPPORTED', 'موتور نمایش این فرمول را رندر نمی‌کند (' + failure + ') و به‌جای آن متن خام LaTeX دیده می‌شود؛ فرمول را اصلاح کنید.');
+      }
+    }
     return findings;
   }
 
@@ -571,7 +659,10 @@
    * What a student would still read as raw code: a math command the module
    * could not convert with certainty, a `$` left without its pair, and — in a
    * standalone formula — a delimiter it must not carry, an unbalanced brace, an
-   * unpaired `\left` or environment, or a command missing its arguments. All are
+   * unpaired `\left` or environment, or a command missing its arguments. A
+   * formula the render engine itself refuses (an unknown or unsupported
+   * command, a construct it will not typeset) is reported the same way, for a
+   * standalone formula and for one inside a sentence. All are
    * reported by `normalize`/`normalizeFormula` as findings; the approval gate
    * asks the same question about a draft it must not rewrite, so the rule lives
    * in one place.
@@ -581,6 +672,7 @@
     'MATH_DELIMITER_UNBALANCED',
     'MATH_DELIMITER_IN_FORMULA',
     'MATH_FORMULA_INCOMPLETE',
+    'MATH_FORMULA_UNSUPPORTED',
     'MATH_LEFT_RIGHT_UNPAIRED',
     'MATH_ENVIRONMENT_UNPAIRED'
   ];
