@@ -159,7 +159,16 @@ const UNCONFIRMED = 'unconfirmed';
 const RECOVERABLE_PUBLISH_STEPS = [
   'Checkout the exact approved commit',
   'Wait for successful CI on this exact commit',
+  'Require the FTPS credentials',
+  'Require the release provenance signing key',
+  'Configure the FTPS client',
+  'Read and verify the deployed baseline',
+  'Build the cPanel release',
+  'Package and sign the release manifest',
+  'Assert the package answers the release health probes',
   'Verify the package is production-eligible before upload',
+  'Read the host migration report over FTPS',
+  'Refuse an unreviewed migration change and report the risk',
   'Upload the release over explicit FTPS',
 ];
 
