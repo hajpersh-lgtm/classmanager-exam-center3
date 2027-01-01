@@ -107,6 +107,12 @@
         renderStatus();
         touched();
       });
+      // A statement is a sentence a student reads, so it takes a formula the
+      // same way the question's own text does — with the same keyboard.
+      const math = CM.mathField && typeof CM.mathField.attach === 'function'
+        ? CM.mathField.attach(text, { preview: false })
+        : null;
+      const textControl = math ? h('div', { class: 'math-field-host' }, text, math.el) : text;
       const answer = D.select(
         ANSWER_OPTIONS,
         row.correct === true ? 'true' : row.correct === false ? 'false' : ''
@@ -142,7 +148,7 @@
         h('span', { class: 'bank-option-index', text: U.faNum(index + 1) + '.' }),
         h('div', { class: 'statement-row-fields' },
           h('div', { class: 'form-grid' },
-            D.field('متن گزاره *', text),
+            D.field('متن گزاره *', textControl),
             D.field('پاسخ *', answer),
             D.field('بارم *', mark)
           )

@@ -3474,3 +3474,92 @@ input.runner-answer { min-height: 48px; }
 .class-allowance-switch span { display:grid; gap:2px; }
 .class-allowance-switch .sub { color:var(--muted); font-size:var(--text-sm); }
 @media(max-width:600px) { .poster-preview img { border-radius:10px; } }
+
+
+/* ------------------------------------------------- formula inside the sentence */
+/*
+ * A question's text keeps its own direction (Persian, right to left) while every
+ * formula in it keeps its own (left to right), so `حاصل \frac{۱}{۲} را حساب کنید`
+ * reads as one sentence and the fraction never turns around. A long formula
+ * scrolls inside its own box instead of widening the page.
+ */
+.math-text { direction: rtl; text-align: right; white-space: pre-wrap; overflow-wrap: anywhere; }
+.math-text .math-inline { direction: ltr; unicode-bidi: isolate; display: inline-block; vertical-align: middle; max-width: 100%; }
+.math-text .math-inline .katex { font-size: 1.05em; }
+.math-text .math-inline .math-fallback { display: inline-block; max-width: 100%; overflow-x: auto; }
+.math-text > .math-formula { margin: 8px 0; }
+.math-text > .math-formula .katex { font-size: 1.1em; }
+.runner-question.math-text { line-height: 2.1; }
+.option-text.math-text { display: inline; white-space: pre-wrap; }
+.option-text .math-inline { display: inline-block; }
+.question-preview-title.math-text { font-size: var(--text-md); font-weight: 700; margin: 0 0 8px; }
+
+/* ------------------------------------------------- the math field + keyboard */
+.math-field-host { display: grid; gap: 6px; min-width: 0; }
+.math-field { display: grid; gap: 6px; min-width: 0; }
+.math-field-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.math-field-toggle[aria-pressed="true"] { background: var(--brand-50); border-color: var(--brand-400); color: var(--brand-800); }
+.math-field-hint { flex: 1 1 220px; min-width: 0; line-height: 1.8; }
+.math-field-preview-label { display: block; margin-top: 2px; }
+.math-field-preview {
+  direction: rtl; text-align: right; border: 1px dashed var(--brand-100); border-radius: 10px;
+  background: #fcfbff; padding: 8px 10px; min-height: 0; font-size: var(--text-sm); line-height: 2;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.math-field-preview:empty { display: none; }
+.math-field-preview .math-inline { direction: ltr; unicode-bidi: isolate; display: inline-block; vertical-align: middle; max-width: 100%; }
+.math-field-preview .math-formula { margin: 6px 0; }
+.math-keyboard {
+  border: 1px solid var(--brand-100); border-radius: 12px; background: #fff; padding: 8px;
+  display: grid; gap: 8px; box-shadow: var(--shadow);
+}
+.math-keyboard[hidden] { display: none; }
+.math-keyboard-tabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.math-keyboard-tab {
+  flex: 0 0 auto; border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+  border-radius: 999px; padding: 5px 11px; font-size: var(--text-xs); font-family: inherit; cursor: pointer;
+}
+.math-keyboard-tab.is-active { background: var(--brand-600); border-color: var(--brand-600); color: #fff; }
+.math-keyboard-tab:focus-visible { outline: 2px solid var(--brand-400); outline-offset: 2px; }
+.math-keyboard-keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 6px; }
+.math-key {
+  border: 1px solid var(--line); background: #fbfaff; color: var(--ink); border-radius: 10px;
+  min-height: 40px; padding: 6px 4px; font-size: var(--text-sm); font-family: inherit; cursor: pointer;
+  display: grid; place-items: center; direction: ltr; line-height: 1.2;
+}
+.math-key:hover { background: var(--brand-50); border-color: var(--brand-200); }
+.math-key:focus-visible { outline: 2px solid var(--brand-400); outline-offset: 2px; }
+.math-keyboard-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.math-display-toggle { display: flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--ink-2); }
+
+/* ------------------------------------------------- question images (device) */
+.qimg { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: #fff; }
+.qimg-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qimg-title { font-weight: 700; font-size: var(--text-sm); }
+.qimg-summary { margin-inline-start: auto; }
+.qimg-drop {
+  border: 1px dashed var(--brand-200); border-radius: 10px; background: #fcfbff; padding: 12px;
+  display: grid; gap: 4px; text-align: center; cursor: pointer;
+}
+.qimg-drop.is-over { background: var(--brand-50); border-color: var(--brand-500); }
+.qimg-drop:focus-visible { outline: 2px solid var(--brand-400); outline-offset: 2px; }
+.qimg-drop-title { font-size: var(--text-sm); font-weight: 600; color: var(--brand-800); }
+.qimg-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.qimg-item { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
+.qimg-figure { position: relative; flex: 0 0 auto; }
+.qimg-thumb { display: block; width: 96px; height: 72px; object-fit: contain; background: #fff; border: 1px solid var(--line); border-radius: 8px; }
+.qimg-index { position: absolute; inset-block-start: -6px; inset-inline-start: -6px; background: var(--brand-600); color: #fff; border-radius: 999px; padding: 0 6px; }
+.qimg-body { display: grid; gap: 6px; flex: 1 1 auto; min-width: 0; }
+.qimg-alt { font-size: var(--text-sm); }
+.qimg-meta { overflow-wrap: anywhere; }
+.qimg-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.qimg-actions .is-disabled { opacity: .45; }
+.qimg-remove { color: var(--red); }
+.qimg-status.is-error { color: var(--red); }
+.qimg-limits { margin: 0; }
+@media (max-width: 640px) {
+  .qimg-item { flex-direction: column; }
+  .qimg-thumb { width: 100%; height: 140px; }
+  .math-keyboard-keys { grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); }
+  .math-keyboard-tabs { flex-wrap: nowrap; }
+}

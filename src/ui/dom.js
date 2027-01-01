@@ -548,7 +548,9 @@
       wrap.appendChild(h('figure', { class: 'asset-figure' },
         h('img', {
           src: asset.dataUrl,
-          alt: (opts.alt || 'تصویر سؤال') + ' ' + (index + 1),
+          // The teacher's own alternative text wins; a picture without one still
+          // says which question it belongs to, so it is never unlabelled.
+          alt: (asset.alt && String(asset.alt).trim()) || (opts.alt || 'تصویر سؤال') + ' ' + (index + 1),
           loading: 'lazy',
           referrerpolicy: 'no-referrer'
         }),
@@ -600,6 +602,28 @@
     return CM.math.appendFormulas(host, question && question.formulas) ? host : null;
   }
 
+  /**
+   * A piece of question text with every formula in it typeset where it stands.
+   *
+   * One helper for every surface — the bank, the exam preview, the student's
+   * page, the review card — so the same sentence reads the same everywhere and
+   * no screen has to know the delimiters. `props.tag` picks the element (`span`
+   * inside an option button, `div` for a question), and the plain text is never
+   * turned into markup.
+   */
+  function mathText(text, props) {
+    const attrs = Object.assign({ class: 'math-text', dir: 'rtl' }, props || {});
+    const tag = attrs.tag || 'div';
+    delete attrs.tag;
+    const node = h(tag, attrs);
+    if (CM.mathText && typeof CM.mathText.renderInto === 'function') {
+      CM.mathText.renderInto(node, text, { container: false });
+    } else {
+      node.textContent = String(text == null ? '' : text);
+    }
+    return node;
+  }
+
   CM.dom = {
     h: h,
     append: append,
@@ -632,6 +656,7 @@
     logo: logo,
     mark: mark,
     notice: notice,
-    formulas: formulas
+    formulas: formulas,
+    mathText: mathText
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -363,7 +363,7 @@
       h('div', { class: 'cmq-compact-top' },
         h('span', { class: 'cmq-q-index', text: U.faNum((opts.index || 0) + 1) }),
         h('div', { class: 'cmq-compact-title' },
-          h('p', { class: 'cmq-compact-text', text: q.text || '— متن سؤال در بسته نیامده —' }),
+          D.mathText(q.text || '— متن سؤال در بسته نیامده —', { class: 'cmq-compact-text math-text' }),
           h('div', { class: 'cmq-compact-chips' },
             D.badge(S.QUESTION_TYPES[q.type] ? S.QUESTION_TYPES[q.type].label : 'نوع نامشخص', 'violet'),
             q.grade ? D.badge('پایه ' + q.grade, 'violet') : D.badge('پایه نامشخص', 'red'),
@@ -399,7 +399,11 @@
     // ------------------------------------------------------------ full editor
     const dirty = () => { if (opts.onDirty) opts.onDirty(); };
 
+    // The same math keyboard and preview the question form uses: a formula the
+    // package put in the text stays editable in place here too.
     const text = D.textarea({ rows: 3, value: q.text, placeholder: 'متن سؤال…' });
+    const textMath = CM.mathField.attach(text, {});
+    const textControl = h('div', { class: 'math-field-host' }, text, textMath ? textMath.el : null);
     const typeSelect = D.select(
       Object.keys(S.QUESTION_TYPES).map((key) => ({ value: key, label: S.QUESTION_TYPES[key].label })),
       q.type === 'unsupported' ? 'mcq' : q.type
@@ -455,8 +459,12 @@
       q.difficulty || ''
     );
     const explanation = D.textarea({ rows: 2, value: q.explanation || '', placeholder: 'توضیح یا معیار تصحیح (اختیاری)' });
+    const explanationMath = CM.mathField.attach(explanation, {});
+    const explanationControl = h('div', { class: 'math-field-host' }, explanation, explanationMath ? explanationMath.el : null);
 
     const optionsArea = D.textarea({ rows: Math.max(2, (q.options || []).length), value: (q.options || []).join('\n'), placeholder: 'هر گزینه در یک خط' });
+    const optionsMath = CM.mathField.attach(optionsArea, { preview: false });
+    const optionsControl = h('div', { class: 'math-field-host' }, optionsArea, optionsMath ? optionsMath.el : null);
     const correct = D.select([], '');
     const accepted = D.textarea({ rows: 2, value: (q.acceptedAnswers || []).join('\n'), placeholder: 'هر پاسخ پذیرفته‌شده در یک خط' });
     const caseSensitive = h('input', { type: 'checkbox', checked: q.caseSensitive === true });
@@ -551,7 +559,7 @@
     syncMultiCorrect();
 
     const optionsBlock = h('div', { class: 'cmq-field-block' },
-      D.field('گزینه‌ها', optionsArea, null, 'هر گزینه در یک خط؛ ترتیب اصلی حفظ می‌شود.'),
+      D.field('گزینه‌ها', optionsControl, null, 'هر گزینه در یک خط؛ در هر گزینه هم می‌توانید فرمول بگذارید.'),
       D.field('گزینه صحیح', correct)
     );
     const acceptedBlock = h('div', { class: 'cmq-field-block' },
@@ -605,6 +613,18 @@
     };
     formulas.addEventListener('input', paintFormulas);
     paintFormulas();
+    const formulasMath = CM.mathField.attachLatex(formulas);
+    const formulasControl = h('div', { class: 'math-field-host' }, formulas, formulasMath ? formulasMath.el : null);
+
+    // The package's images are editable here: the teacher can add one the
+    // extractor missed, replace a wrong one, reorder them or remove a stray
+    // picture before the question reaches the bank.
+    const images = CM.questionImageField
+      ? CM.questionImageField.create({
+          assets: Array.isArray(q.assets) ? q.assets : [],
+          pasteTargets: [text]
+        })
+      : null;
 
     // The editor's warnings are part of the field list and are built with it,
     // so they are never injected into an element that already exists: the card
@@ -623,7 +643,7 @@
 
     const fields = h('div', { class: 'cmq-fields' },
       fieldNotices,
-      D.field('متن سؤال', text),
+      D.field('متن سؤال', textControl),
       h('div', { class: 'cmq-field-row' },
         D.field('نوع سؤال', typeSelect),
         D.field('بارم', points, scoreHint),
@@ -641,12 +661,13 @@
         D.field('شماره درس', lesson),
         D.field('تا درس', lessonTo)
       ),
-      D.field('توضیح / معیار تصحیح', explanation),
+      D.field('توضیح / معیار تصحیح', explanationControl),
+      images ? images.el : null,
       // A note the package carried about its own extraction or conversion is
       // review material, never student feedback: it is shown here, beside the
       // review, and is never saved as the question's explanation.
       q.qcNote ? h('div', { class: 'notice notice-warn', role: 'note' }, h('span', { text: 'یادداشت استخراج (فقط برای بازبینی): ' + q.qcNote })) : null,
-      D.field('فرمول‌ها (LaTeX)', formulas, null, 'هر فرمول در یک خط؛ متن اصلی برای ویرایش و خروجی حفظ می‌شود.'),
+      D.field('فرمول‌های مستقل (LaTeX)', formulasControl, null, 'برای فرمول چندخطی جدا از متن؛ هر فرمول در یک خط و متن اصلی دست‌نخورده می‌ماند.'),
       formulaPreview
     );
     // Every field change marks the card dirty, so leaving the screen can warn
@@ -738,6 +759,9 @@
         formulas: formulas.value.split(/\r?\n/).filter((line) => line.trim())
       };
       if (grade) patch.grade = grade.value;
+      // The images the teacher kept, added, replaced or reordered travel with
+      // the question, so a review never drops a picture the question needs.
+      if (images) patch.assets = images.assets();
       if (type === 'mcq' || type === 'multi') patch.options = optionLines(optionsArea.value);
       if (type === 'essay' && type !== q.type) patch.options = [];
       Object.assign(patch, answerPatch(type));

@@ -756,7 +756,7 @@
       ]
     });
     D.append(m.body, [
-      h('p', { class: 'question-text', text: row.text }),
+      D.mathText(row.text, { class: 'question-text math-text' }),
       D.formulas(row),
       metaChips(row),
       optionsView(row),

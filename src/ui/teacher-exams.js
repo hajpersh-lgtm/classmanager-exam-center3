@@ -413,7 +413,7 @@
     wrap.appendChild(meta);
     (exam.questions || []).forEach((q, index) => {
       const block = h('div', { class: 'question-preview' });
-      block.appendChild(h('h4', { text: U.faNum(index + 1) + '. ' + q.text + '  (' + U.faNum(q.points) + ' نمره)' }));
+      block.appendChild(D.mathText(U.faNum(index + 1) + '. ' + q.text + '  (' + U.faNum(q.points) + ' نمره)', { class: 'question-preview-title math-text' }));
       D.append(block, D.formulas(q));
       if (q.mediaUrl) {
         block.appendChild(h('img', {
@@ -436,7 +436,7 @@
         statements.forEach((statement, statementIndex) => {
           block.appendChild(h('div', { class: 'option-preview' },
             h('span', { class: 'letter', text: U.faNum(statementIndex + 1) }),
-            h('span', { text: statement.text + ' — درست / نادرست' })
+            D.mathText(statement.text + ' — درست / نادرست', { tag: 'span', class: 'math-text' })
           ));
         });
       } else if (q.type === 'mcq' || q.type === 'multi' || q.type === 'tf') {
@@ -446,7 +446,7 @@
             // Options are numbered from ۱, matching the teacher form and the
             // student runner; true/false keeps its ✓/✗ marks.
             h('span', { class: 'letter', text: q.type === 'tf' ? (i === 0 ? '✓' : '✗') : U.faNum(i + 1) }),
-            h('span', { text: opt })
+            D.mathText(opt, { tag: 'span', class: 'option-text math-text' })
           ));
         });
       } else if (q.type === 'matching') {
