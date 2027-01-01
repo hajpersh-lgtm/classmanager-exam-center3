@@ -90,14 +90,16 @@ this dispatch approved, and `xdars_exam` as the database it ran against. See
    host report for this commit and this digest, the gate refuses the release.
 5. Read the risk summary in the run summary. The baseline it diffs against is the commit the host
    agent **signed**, verified with the `STATE_SIGNING_PUBLIC_KEY` repository variable and matched to
-   the newest publish run in which the publish **job** really ran and succeeded — a run whose job
-   was skipped (not on `main`, or without explicit confirmation) or whose job outcome GitHub
-   could not confirm proves nothing and is never used as the anchor. If that state is missing,
-   unsigned, edited, replayed or inconsistent, the workflow says why and treats the release as high
-   risk. A missing or wrong `STATE_SIGNING_PUBLIC_KEY` never gets that far: the pre-flight key
-   check (see above) stops the run before anything is built or uploaded, and no attestation can
-   bypass it. If the run stops with "the host's deployed state does not authenticate", resolve the
-   key or the host state by hand — do not upload over it.
+   the newest confirmed publish attempt. A green publish job counts normally. A failed or cancelled
+   attempt counts only when the signed `deployedRun`/`deployedSha` pair names that exact attempt
+   and commit, and GitHub confirms the separate owner-validation job plus successful exact-commit
+   CI, package validation and FTPS upload steps for that attempt. A skipped, incomplete or merely
+   failed attempt is not an anchor. If the signed state is missing, unsigned, edited, replayed or
+   inconsistent, the workflow says why and treats the release as high risk. A missing or wrong
+   `STATE_SIGNING_PUBLIC_KEY` never gets that far: the pre-flight key check (see above) stops the
+   run before anything is built or uploaded, and no attestation can bypass it. If the run stops with
+   "the host's deployed state does not authenticate", resolve the key or the host state by hand — do
+   not upload over it.
 6. Wait for the run. A green run means the agent applied the release **and** the health check
    passed. A red run says why: `rejected` (the package was refused), `rolled_back` (health failed
    and the previous files were restored), `failed`, or a `dry_run` report (validated only, nothing
