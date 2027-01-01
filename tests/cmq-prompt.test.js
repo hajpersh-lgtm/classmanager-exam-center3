@@ -305,7 +305,7 @@ test('student-facing explanations are clear, source-free and format maths left-t
     assert.match(text, /فیلد explanation متن نهایی‌ای است که ممکن است پس از انتشار نتیجه مستقیماً به دانش‌آموز نمایش داده شود/);
     assert.match(text, /هرگز در explanation به «پاسخ‌نامه»، «کلید پاسخ»، شمارهٔ صفحه، PDF، فایل، سند یا منبع استخراج ارجاع نده/);
     assert.match(text, /روش تبدیل، منشأ استخراج و توضیحات مربوط به کار مدل فقط در یادداشت‌ها یا گزارش داخلی باقی می‌مانند/);
-    assert.match(text, /تمام عبارت‌ها و فرمول‌های ریاضی باید داخل delimiters ریاضی مستقل با \$\.\.\.\$ یا \$\$\.\.\.\$\$ قرار بگیرند/);
+    assert.match(text, /با \\$\\.\\.\\.\\$ برای فرمول درون‌خطی یا \\$\\$\\.\\.\\.\\$\\$ برای فرمول مستقل محصور کن/);
     assert.match(text, /چپ‌به‌راست و با ترتیب استاندارد ریاضی/);
     assert.match(text, /ترتیب عملوندها و عملگرها را هرگز برای راست‌چین شدن متن فارسی برعکس نکن/);
     assert.ok(text.includes(String.fromCharCode(36) + '39' + '\\times 2+1=79' + String.fromCharCode(36)));
