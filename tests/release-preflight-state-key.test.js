@@ -408,6 +408,157 @@ test('a stale state document authenticates the key but never becomes a baseline'
   assert.match(baseline.problem, /the newest successful publish run deployed/);
 });
 
+test('a failed Actions attempt is a baseline only when the exact signed applied attempt and owner-gated upload steps agree', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: deployedRun,
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+
+  const steps = [
+    { name: 'Checkout the exact approved commit', conclusion: 'success' },
+    { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
+    { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
+    { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
+    { name: 'Wait for the host agent to apply and verify the release', conclusion: 'failure' },
+  ];
+  const failedAppliedAttempt = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps },
+    ],
+  });
+  const currentRetryAttempt = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 3,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [] },
+    ],
+  });
+
+  const baseline = verifyBaseline({
+    document,
+    publicKeyPem: key.publicKeyPem,
+    runs: [PUBLISH_RUN_A, failedAppliedAttempt, currentRetryAttempt],
+    currentRunId: '3000',
+    currentRunAttempt: 3,
+  });
+  assert.equal(baseline.ok, true, baseline.problem);
+  assert.equal(baseline.baseline, COMMIT);
+  assert.equal(baseline.deployedRun, deployedRun);
+});
+
+test('a failed attempt without the successful owner-validation job is not a deployment', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: deployedRun,
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const run = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
+        { name: 'Checkout the exact approved commit', conclusion: 'success' },
+        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
+        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
+        { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
+      ] },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document, publicKeyPem: key.publicKeyPem, runs: [run],
+    currentRunId: '9999', currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, false);
+  assert.equal(baseline.baseline, null);
+  assert.match(baseline.problem, /outcome of publish job .* could not be confirmed/);
+});
+
+test('a signed failed attempt still cannot anchor the baseline when FTPS upload did not succeed', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: deployedRun,
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const run = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
+        { name: 'Checkout the exact approved commit', conclusion: 'success' },
+        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
+        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
+        { name: 'Upload the release over explicit FTPS', conclusion: 'failure' },
+      ] },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document, publicKeyPem: key.publicKeyPem, runs: [run],
+    currentRunId: '9999', currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, false);
+  assert.equal(baseline.baseline, null);
+  assert.match(baseline.problem, /no earlier confirmed publish attempt/);
+});
+
+test('a failed run for the same commit but a different attempt cannot impersonate the signed deployment attempt', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const document = await signedState({
+    deployedRun: '3000/2',
+    lastWorkflowRun: '3000/9',
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const run = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 9,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
+        { name: 'Checkout the exact approved commit', conclusion: 'success' },
+        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
+        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
+        { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
+      ] },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document, publicKeyPem: key.publicKeyPem, runs: [run],
+    currentRunId: '9999', currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, false);
+  assert.equal(baseline.baseline, null);
+  assert.match(baseline.problem, /no earlier confirmed publish attempt/);
+});
+
 test('the proof accepts exactly an applied or noop result for this run and commit', async () => {
   const { verifyPublishedProof } = await loadVerify();
   const key = newKeyPair();
