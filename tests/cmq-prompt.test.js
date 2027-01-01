@@ -200,6 +200,8 @@ test('the original-type mode still preserves essays and short answers', () => {
   assert.match(keep, /سؤال تشریحی را به نوع دیگری تبدیل نکن/);
   assert.match(keep, /answer\.value سؤال تشریحی را null و answer\.provenance را "unknown" بگذار/);
   assert.match(keep, /سؤال پاسخ کوتاه را به نوع دیگری تبدیل نکن/);
+  assert.match(keep, /توضیح مستقل و دانش‌آموزپسند در فیلد explanation/);
+  assert.doesNotMatch(keep, /آن را در فیلد explanation استخراج کن/);
   assert.match(keep, /- essay:/);
   assert.match(keep, /- short_answer:/);
   assert.notEqual(keep, prompt.build());
@@ -304,7 +306,7 @@ test('student-facing explanations are clear, source-free and format maths left-t
     assert.match(text, /## توضیح آموزشی قابل نمایش به دانش‌آموز \(قاعدهٔ قطعی\)/);
     assert.match(text, /فیلد explanation متن نهایی‌ای است که ممکن است پس از انتشار نتیجه مستقیماً به دانش‌آموز نمایش داده شود/);
     assert.match(text, /هرگز در explanation به «پاسخ‌نامه»، «کلید پاسخ»، شمارهٔ صفحه، PDF، فایل، سند یا منبع استخراج ارجاع نده/);
-    assert.match(text, /روش تبدیل، منشأ استخراج و توضیحات مربوط به کار مدل فقط در یادداشت‌ها یا گزارش داخلی باقی می‌مانند/);
+    assert.match(text, /منشأ پاسخ، شمارهٔ صفحه، روش تبدیل سؤال، میزان اطمینان، ابهام OCR و هر توضیح دربارهٔ کار مدل را فقط در بخش داخلی\/گزارش مربوط ثبت کن/);
     assert.match(text, /با \$\.\.\.\$ برای فرمول درون‌خطی یا \$\$\.\.\.\$\$ برای فرمول مستقل محصور کن/);
     assert.match(text, /چپ‌به‌راست و با ترتیب استاندارد ریاضی/);
     assert.match(text, /ترتیب عملوندها و عملگرها را هرگز برای راست‌چین شدن متن فارسی برعکس نکن/);
