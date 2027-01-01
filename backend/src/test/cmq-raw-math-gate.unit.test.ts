@@ -119,6 +119,143 @@ test('a signed approval does not publish a question that still shows raw code', 
   );
 });
 
+/**
+ * One complete draft per visible field, so the matrix below can put the same raw
+ * text into each of them and read the gate's answer.
+ *
+ * The fields are the ones a student actually reads: the question, its options,
+ * its grouped statements, both sides of a matching pair, the accepted answers,
+ * the answer sheet, and the standalone formulas a question carries.
+ */
+const VISIBLE_FIELDS: Array<{ label: string; draft: (value: string) => Record<string, any> }> = [
+  { label: 'متن سؤال', draft: (value) => completeDraft({ text: value }) },
+  {
+    label: 'گزینهٔ ۲',
+    draft: (value) => ({
+      type: 'mcq',
+      text: 'کدام گزینه درست است؟',
+      grade: 'ششم',
+      subject: 'ریاضی',
+      chapter: 'فصل ۱',
+      difficulty: 'متوسط',
+      points: 2,
+      options: ['یک', value, 'سه', 'چهار'],
+      correct: 0
+    })
+  },
+  {
+    label: 'گزارهٔ ۱',
+    draft: (value) => ({
+      type: 'tf',
+      text: 'درستی یا نادرستی هر گزاره را مشخص کنید.',
+      grade: 'ششم',
+      subject: 'ریاضی',
+      chapter: 'فصل ۱',
+      difficulty: 'متوسط',
+      points: 3,
+      statements: [
+        { id: 's1', text: value, correct: true, points: 1, answerStated: true },
+        { id: 's2', text: 'گزارهٔ دوم', correct: false, points: 1, answerStated: true },
+        { id: 's3', text: 'گزارهٔ سوم', correct: true, points: 1, answerStated: true }
+      ]
+    })
+  },
+  {
+    label: 'جفت تطبیقی ۱',
+    draft: (value) => ({
+      type: 'matching',
+      text: 'موارد ستون اول را با گزینهٔ مناسب در ستون دوم جور کنید.',
+      grade: 'ششم',
+      subject: 'ریاضی',
+      chapter: 'فصل ۱',
+      difficulty: 'متوسط',
+      points: 2,
+      pairs: [
+        { id: 'p1', left: value, right: 'الف' },
+        { id: 'p2', left: 'ب', right: 'ج' }
+      ]
+    })
+  },
+  {
+    label: 'پاسخ پذیرفته‌شدهٔ ۱',
+    draft: (value) => ({
+      type: 'short',
+      text: 'پاسخ کوتاه این پرسش را بنویسید.',
+      grade: 'ششم',
+      subject: 'ریاضی',
+      chapter: 'فصل ۱',
+      difficulty: 'متوسط',
+      points: 2,
+      acceptedAnswers: [value]
+    })
+  },
+  { label: 'توضیح پاسخ‌نامه', draft: (value) => completeDraft({ explanation: value }) },
+  { label: 'فرمول مستقل', draft: (value) => completeDraft({ formulas: [value] }) }
+];
+
+// A command with no certain reading, and a `$` left without its pair: the two
+// shapes the importer can not repair.
+const RAW_COMMAND = '\\left( x + 1';
+const UNPAIRED_DOLLAR = 'حاصل $۱۲ + ۳ را بنویسید.';
+
+/** The same content with the server's own signed approval for this row. */
+function signedApproval(content: Record<string, any>, rowId: string) {
+  const payload: Record<string, any> = { ...content, cmq: { sourceFile: 'riazi.pdf', provenance: 'explicit' } };
+  const evidence = withContentApproval(
+    { verdict: 'verified', contentFingerprint: questionContentFingerprint(payload) },
+    'teacher-1',
+    new Date('2026-01-01T00:00:00.000Z'),
+    rowId
+  );
+  assert.ok(evidence.approval && evidence.approval.signature, 'the server signed the approval');
+  payload.cmq.sourceEvidence = evidence;
+  return { payload, evidence };
+}
+
+test('every visible field is held back for raw code, and the refusal names the field', () => {
+  for (const field of VISIBLE_FIELDS) {
+    for (const raw of [RAW_COMMAND, UNPAIRED_DOLLAR]) {
+      const draft = field.draft(raw);
+      const labels = shared.cmq.missingMandatoryFields(draft).map((row: any) => row.label);
+      assert.ok(
+        labels.indexOf(field.label) >= 0,
+        `${field.label} must be a blocking field for «${raw}»: ${JSON.stringify(labels)}`
+      );
+      assert.ok(
+        String(cmqMandatoryBlocker(draft)).indexOf(field.label) >= 0,
+        `${field.label} must be named in the server refusal`
+      );
+      assert.equal(shared.cmq.isTeacherApprovable(draft), false, `${field.label} is not approvable`);
+    }
+  }
+});
+
+test('a signed approval never publishes a question whose visible field still shows raw code', () => {
+  const rowId = '44444444-4444-4444-8444-444444444444';
+  for (const field of VISIBLE_FIELDS) {
+    const raw = signedApproval(field.draft(RAW_COMMAND), rowId);
+    assert.equal(
+      cmqExamVerdict(raw.payload, raw.evidence, rowId),
+      'incomplete',
+      `${field.label} with raw code must not reach an exam or a publish, whatever its approval says`
+    );
+  }
+});
+
+test('a standalone formula is read as a formula, not as a sentence', () => {
+  // A valid formula is bare LaTeX with no delimiter: it must not be refused, and
+  // no `$` may be invented for it.
+  const valid = completeDraft({ formulas: ['\\frac{1}{2} + \\sqrt{9} = 2'] });
+  assert.deepEqual(shared.cmq.missingMandatoryFields(valid), [], 'a valid formula blocks nothing');
+  assert.equal(cmqMandatoryBlocker(valid), null);
+
+  const incomplete = completeDraft({ formulas: ['\\frac{1}'] });
+  const blocking = shared.cmq.missingMandatoryFields(incomplete);
+  assert.equal(blocking.length, 1, JSON.stringify(blocking));
+  assert.equal(blocking[0].label, 'فرمول مستقل', 'the formula field is named for the teacher');
+  assert.match(String(blocking[0].message), /\\frac/, 'and the message names the command');
+});
+
 test('the contradiction is reported, and the recorded answer is never replaced', () => {
   const draft = completeDraft({ numericAnswer: 79 });
   const conflict = shared.cmq.answerSheetConflict(draft);
@@ -126,4 +263,22 @@ test('the contradiction is reported, and the recorded answer is never replaced',
   assert.equal(conflict.stated, 49);
   assert.equal(conflict.key, 79, 'the key is reported as it is stored');
   assert.equal(draft.numericAnswer, 79, 'nothing rewrote the answer');
+});
+
+test('a step sentence is not a final answer, so the server gate invents no contradiction', () => {
+  // «در نتیجه ۱۱ بار …» is a step of the method: its ۱۱ is not the answer, and
+  // reading it as one used to block a question whose sheet states ۴۹.
+  const draft = completeDraft({
+    explanation: 'اختلاف هر دو جملهٔ پیاپی ۴ است؛ در نتیجه ۱۱ بار ۴ واحد اضافه می‌کنیم و به ۴۹ می‌رسیم.'
+  });
+  assert.equal(shared.cmq.statedFinalResult(draft.explanation), null);
+  assert.equal(shared.cmq.answerSheetConflict(draft), null);
+  assert.equal(cmqMandatoryBlocker(draft), null, 'the publish path accepts it');
+});
+
+test('a fractional result is flagged for the teacher instead of becoming a contradiction', () => {
+  const draft = completeDraft({ numericAnswer: 0.5, explanation: 'پاسخ نهایی: $\\frac{1}{2}$.' });
+  const conflict = shared.cmq.answerSheetConflict(draft);
+  assert.equal(conflict.unclear, true, 'the first number of a fraction is never read as the answer');
+  assert.equal(cmqMandatoryBlocker(draft), null, 'an unreadable result never blocks the publish path by itself');
 });

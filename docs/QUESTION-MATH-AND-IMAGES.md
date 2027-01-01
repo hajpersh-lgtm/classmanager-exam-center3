@@ -111,7 +111,7 @@ delete a question's pictures (`tests/question-bank-image-retention.test.js`).
 
 ## 4. CMQ extraction
 
-Prompt version **3.7.0** (`src/core/cmq-prompt.js`) states the rules the importer
+Prompt version **3.8.0** (`src/core/cmq-prompt.js`) states the rules the importer
 enforces:
 
 - keep every formula in place inside the question text, `$…$` when it sits in a
@@ -156,6 +156,13 @@ The two shapes a source can arrive in are held to the same standard:
 - **a final answer only** — the answer is kept and *no method is invented for it*; the
   importer adds nothing to a sheet that states only the result.
 
+The precedence is stated in the prompt itself, in both modes: the source answer sheet
+outranks every general instruction about explanations, and the demand that a sheet always
+justify *why* the answer is right applies only when the source states a solution. With a
+final answer alone the sheet states that answer in one clear sentence and builds no
+reasoning of its own — a short sheet there is complete, not deficient
+(`tests/cmq-prompt.test.js`).
+
 Simplifying the language for the student's grade is allowed and expected, but it may not
 change the method, the order of the steps, the relationships, the numbers or the result;
 the importer itself rewrites no prose, so reading the Persian digits back gives exactly
@@ -165,10 +172,23 @@ the sentence the package wrote.
 
 The sheet is what the student reads and the key is what the question is graded on, so
 they must state the same result. `CM.cmq.answerSheetConflict` reads the result the sheet
-states — after a closing phrase («پاسخ نهایی: ۴۹»، «بنابراین ۴۹»), or as the right-hand
+states — after a closing label («پاسخ نهایی: ۴۹»، «جواب صحیح = ۴۹»), or as the right-hand
 side of the last calculation it shows (`$5 + 11 \times 4 = 49$`) — and compares it with
-the recorded answer. A number that merely appears in the prose (a page number, a count of
-steps) is never read as the answer, so no contradiction is invented.
+the recorded answer.
+
+Only one plain number counts, and two limits keep a false contradiction out of the review:
+
+- the generic «نتیجه» is read only when it is written as a label (`نتیجه:` / `نتیجه =`).
+  A step sentence — «در نتیجه ۱۱ بار ۴ واحد اضافه می‌کنیم» — is not a final answer, and
+  its ۱۱ is not one either;
+- a fraction (`\frac{1}{2}`), a root (`\sqrt{49}`), a power or an expression is never
+  guessed from its first number. Such a result comes back as `unclear`: the review card
+  carries an `ANSWER_SHEET_RESULT_UNCLEAR` warning asking the teacher to compare it by
+  hand, and nothing is recorded as a conflict and nothing is blocked
+  (`tests/cmq-answer-sheet-source.test.js`, `backend/src/test/cmq-raw-math-gate.unit.test.ts`).
+
+A number that merely appears in the prose (a page number, a count of steps, a year) is
+never read as the answer either.
 
 When they disagree, nothing is swapped in either direction: the recorded answer stays
 exactly as the package stated it, the source method and its result stay as written, the
@@ -181,8 +201,8 @@ in `warnings` instead of replacing it.
 
 `src/core/cmq-visible-text.js` (`CM.cmqVisibleText`) is the one place that decides how a
 visible string is written, and the importer runs every visible field of a package through
-it — question text, options, statements, matching pairs, accepted answers and the
-explanation:
+it — question text, options, statements, both sides of a matching pair, accepted answers,
+the answer sheet and the standalone `formulas` array:
 
 - every number is written with Persian digits, while a digit inside a Latin token
   (`H2O`, `cm2`) stays as it is, because there it is notation and not a number;
@@ -194,28 +214,48 @@ explanation:
   written and reported, so the teacher sees it in review instead of a student seeing raw
   code — the importer adds one warning per distinct finding, and the warning names the
   field («متن سؤال»، «گزینهٔ ۲»، «توضیح»);
-- only the *arguments* of a dimension, length or environment command keep Latin digits
-  (`\hspace{2mm}`, `\begin{cases}`, `\rule{2mm}{0.4pt}`), because KaTeX refuses a Persian
-  digit in a length and the formula would fall back to its raw source. The rest of the
-  formula — the body of `cases`, `aligned` or `array`, a power, a fraction, a decimal —
-  keeps Persian digits like every other number, and no character moves.
+- each command's arguments are read according to what they mean, not all the same way. A
+  dimension, length, scale or environment name keeps Latin digits (`\hspace{2mm}`,
+  `\rule{2mm}{0.4pt}`, `\fontsize{12}{14}`, `\begin{cases}`), because KaTeX refuses a
+  Persian digit in a length and the formula would fall back to its raw source; the content
+  inside a box keeps Persian digits like every other number — `\raisebox{2pt}{x=3}` keeps
+  its offset and writes `x=۳`, `\scalebox{1.5}[2]{y=12}` keeps the scale (and its optional
+  vertical scale) and writes `y=۱۲`, and `\resizebox{2cm}{3cm}{z=4}` keeps both sizes and
+  writes `z=۴`. The body of `cases`, `aligned` or `array`, a power, a fraction and a
+  decimal keep Persian digits, and no character moves: reading the digits back gives
+  exactly the source;
+- a standalone formula (`q.formulas`) is *bare LaTeX* — it is what
+  `CM.math.formulaNode` typesets, so no `$` is added to it and none belongs in it. It gets
+  the same digit and argument rules as a formula inside a sentence, and one that would not
+  typeset is reported instead of being completed by guesswork: an unbalanced brace, an
+  unpaired `\left`/`\right`, an unclosed or mismatched `\begin`/`\end`, a command that
+  arrived without its arguments (`\frac{1}`), or a `$` inside the entry.
 
 ### Raw code blocks approval and publishing
 
 The repair above is not advisory. `CM.cmq.missingMandatoryFields` scans every visible
-field of a question — text, options, statements, matching pairs, accepted answers and the
-explanation — for what the module could not repair, and reports it as a blocking field
-with the name of the field and of the command:
+field of a question — text, options, statements, both sides of a matching pair, accepted
+answers, the answer sheet and the standalone formulas — for what the module could not
+repair, and reports it as a blocking field with the name of the field and of the command:
 
-- a math command left raw outside a formula (`MATH_COMMAND_OUTSIDE_FORMULA`), and
-- a `$` left without its pair (`MATH_DELIMITER_UNBALANCED`).
+- a math command left raw outside a formula (`MATH_COMMAND_OUTSIDE_FORMULA`);
+- a `$` left without its pair (`MATH_DELIMITER_UNBALANCED`);
+- in a standalone formula, a delimiter the entry must not carry
+  (`MATH_DELIMITER_IN_FORMULA`), an unbalanced brace or a command without its arguments
+  (`MATH_FORMULA_INCOMPLETE`), an unpaired `\left`/`\right` (`MATH_LEFT_RIGHT_UNPAIRED`),
+  or an unclosed or mismatched environment (`MATH_ENVIRONMENT_UNPAIRED`) — reported under
+  the field name «فرمول مستقل».
 
-A question that still carries either is **not approvable**, even when every mandatory
+A question that still carries any of them is **not approvable**, even when every mandatory
 field is filled, and the same function is the one gate every approval, import and publish
 path calls on the server (`cmqMandatoryBlocker` → `exam-question-policy`), so a write that
 skips the review screen is refused too. The rule is proved on both sides:
-`tests/cmq-answer-sheet-source.test.js` for the client and
-`backend/src/test/cmq-raw-math-gate.unit.test.ts` for the server. The server loads
+`tests/cmq-answer-sheet-source.test.js` for the client, and
+`backend/src/test/cmq-raw-math-gate.unit.test.ts` for the server, which runs the same raw
+command and the same unmatched `$` through **every** visible field — question text,
+options, statements, both sides of a matching pair, accepted answers, the answer sheet and
+the standalone formulas — and through the signed-approval path, so an approved question
+with raw code is still refused a place in an exam or a publish. The server loads
 `math-text.js` and `cmq-visible-text.js` in `backend/src/shared/engine.ts` so it reads the
 same delimiters and applies the same rule as the browser.
 

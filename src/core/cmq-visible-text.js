@@ -21,6 +21,11 @@
  *  - a command that cannot be converted with certainty is left exactly as it
  *    was and reported, so the teacher sees it in review instead of a student
  *    seeing broken code — nothing is ever dropped or guessed silently;
+ *  - a standalone formula (`q.formulas`) is bare LaTeX: it gets the same digit
+ *    rule, no delimiter is added to it, and one that would not typeset (an
+ *    unbalanced brace, an unpaired `\left` or environment, a command without
+ *    its arguments) is reported under «فرمول مستقل» instead of being completed
+ *    by guesswork;
  *  - a plain number becomes Persian digits, while a digit that belongs to a
  *    Latin token (`H2O`, `cm2`) is left alone, because there it is notation
  *    and not a number.
@@ -95,29 +100,80 @@
   };
 
   /*
-   * Commands whose arguments are dimensions, lengths or an environment name
-   * rather than a value the reader sees. Only their
-   * *arguments* keep Latin digits: KaTeX rejects `\hspace{۲mm}`, and the
-   * formula would then fall back to its raw source — the exact defect this
-   * module removes. The rest of the formula is ordinary mathematics, so the
-   * body of a `cases`, `aligned` or `array` environment keeps Persian digits
-   * like every other number.
+   * What each argument of a command is, one letter per argument: `a` for a
+   * dimension, length, scale or environment name KaTeX reads as a value of its
+   * own, and `c` for content the reader sees. The last letter repeats for any
+   * further argument.
+   *
+   * The distinction is the whole point. KaTeX rejects `\hspace{۲mm}` and the
+   * formula then falls back to its raw source — the exact defect this module
+   * removes — so a length keeps Latin digits. But the number inside the box a
+   * teacher scaled (`\raisebox{2pt}{x=3}`) is a number the student reads, so it
+   * becomes Persian like every other number. Protecting every argument of a box
+   * command would leave half of the formula in Latin digits; converting every
+   * argument would break the formula instead of writing it.
    */
-  const ASCII_ARGUMENT_COMMANDS = {
-    hspace: true,
-    vspace: true,
-    kern: true,
-    mkern: true,
-    mskip: true,
-    hskip: true,
-    rule: true,
-    raisebox: true,
-    scalebox: true,
-    resizebox: true,
-    fontsize: true,
-    setlength: true,
-    begin: true,
-    end: true
+  const ARGUMENT_SPECS = {
+    hspace: 'a',
+    vspace: 'a',
+    kern: 'a',
+    mkern: 'a',
+    mskip: 'a',
+    hskip: 'a',
+    rule: 'aa',
+    fontsize: 'aa',
+    setlength: 'aa',
+    begin: 'a',
+    end: 'a',
+    // The box's own size first, then the content inside it.
+    raisebox: 'ac',
+    scalebox: 'ac',
+    // `\makebox[width][position]{text}`: every size is optional, so the one
+    // brace argument is the content.
+    makebox: 'c',
+    parbox: 'ac',
+    adjustbox: 'ac',
+    // Two sizes, then the content.
+    resizebox: 'aac'
+  };
+
+  /*
+   * Commands whose whole meaning is their arguments: one that arrives without
+   * them is an incomplete formula, not a formula with fewer parts. A standalone
+   * formula is typeset on its own, so nothing else can make up for a missing
+   * argument — KaTeX throws and the reader gets the raw source instead.
+   */
+  const REQUIRED_ARGUMENTS = {
+    frac: 2,
+    dfrac: 2,
+    tfrac: 2,
+    cfrac: 2,
+    binom: 2,
+    dbinom: 2,
+    tbinom: 2,
+    sqrt: 1,
+    overset: 2,
+    underset: 2,
+    stackrel: 2,
+    overbrace: 1,
+    underbrace: 1,
+    overline: 1,
+    underline: 1,
+    vec: 1,
+    hat: 1,
+    widehat: 1,
+    bar: 1,
+    overrightarrow: 1,
+    text: 1,
+    textbf: 1,
+    mathrm: 1,
+    mathbf: 1,
+    mathit: 1,
+    operatorname: 1,
+    begin: 1,
+    end: 1,
+    hspace: 1,
+    rule: 2
   };
 
   const MAX_ARGUMENTS = 3;
@@ -150,15 +206,79 @@
     });
   }
 
+  /** The index of the bracket that closes the one at `open`, or -1 when it never does. */
+  function closingIndex(text, open, openChar, closeChar) {
+    let depth = 0;
+    for (let i = open; i < text.length; i += 1) {
+      const ch = text.charAt(i);
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === openChar) depth += 1;
+      else if (ch === closeChar) {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+    }
+    return -1;
+  }
+
   /**
-   * A formula with Persian digits, except inside the arguments of a command
-   * that needs a Latin dimension or an environment name to compile at all.
+   * The `{…}` and `[…]` groups that directly follow a command, in source order.
    *
-   * The scan is per token, not per formula: `\begin{cases} x=1 \\ y=2
-   * \end{cases}` protects only the two environment names and converts every
-   * number in the body, while `\hspace{2mm}` protects only its own argument.
-   * Nothing is moved or reordered — the string keeps its characters and its
-   * left-to-right order and only the glyphs of the digits change.
+   * An optional group is marked, so the caller can leave a size or an alignment
+   * exactly as it is: `\raisebox{2pt}[1pt]{x=3}` keeps both of its first two
+   * arguments and converts only what the reader sees.
+   */
+  function argumentGroups(text, from) {
+    const groups = [];
+    let end = from;
+    let cursor = from;
+    while (groups.length < MAX_ARGUMENTS) {
+      while (cursor < text.length && (text.charAt(cursor) === ' ' || text.charAt(cursor) === '\t')) cursor += 1;
+      const open = text.charAt(cursor);
+      if (open !== '{' && open !== '[') break;
+      const close = closingIndex(text, cursor, open, open === '{' ? '}' : ']');
+      if (close < 0 || close - cursor > MAX_ARGUMENT_LENGTH) break;
+      groups.push({ start: cursor, end: close + 1, optional: open === '[' });
+      cursor = close + 1;
+      end = cursor;
+    }
+    return { groups: groups, end: groups.length ? end : from };
+  }
+
+  /** The balanced `{…}` groups that directly follow a command, in source order. */
+  function braceGroups(text, from) {
+    const groups = [];
+    // `end` is where the command itself ends: the spaces the scan skips while
+    // looking for another group belong to the sentence, not to the formula.
+    let end = from;
+    let cursor = from;
+    while (groups.length < MAX_ARGUMENTS) {
+      while (cursor < text.length && (text.charAt(cursor) === ' ' || text.charAt(cursor) === '\t')) cursor += 1;
+      if (text.charAt(cursor) !== '{') break;
+      const close = closingIndex(text, cursor, '{', '}');
+      if (close < 0 || close - cursor > MAX_ARGUMENT_LENGTH) break;
+      groups.push(text.slice(cursor, close + 1));
+      cursor = close + 1;
+      end = cursor;
+    }
+    return { groups: groups, end: groups.length ? end : from };
+  }
+
+  /**
+   * A formula with Persian digits, except inside the arguments a command needs
+   * as a value of its own.
+   *
+   * The scan is per token, not per formula, and every command is read according
+   * to what its arguments mean: `\begin{cases} x=1 \\ y=2 \end{cases}` protects
+   * only the two environment names and converts every number in the body,
+   * `\hspace{2mm}` protects its length, and `\raisebox{2pt}{x=3}` protects the
+   * offset while the content inside the box keeps Persian digits like every
+   * other number. Nothing is moved or reordered — the string keeps its
+   * characters, its brackets and its left-to-right order, and only the glyphs of
+   * the digits change.
    */
   function persianizeFormula(latex) {
     const text = String(latex == null ? '' : latex);
@@ -180,52 +300,38 @@
       let after = index + match[0].length;
       // `\hspace*{2mm}` carries a star between the command and its argument.
       if (text.charAt(after) === '*') after += 1;
-      if (!Object.prototype.hasOwnProperty.call(ASCII_ARGUMENT_COMMANDS, match[1])) {
+      const spec = ARGUMENT_SPECS[match[1]];
+      if (!spec) {
         out += text.slice(index, after);
         index = after;
         continue;
       }
-      const args = braceGroups(text, after);
-      const stop = args.groups.length ? args.end : after;
-      out += text.slice(index, stop);
-      index = stop;
+      const scanned = argumentGroups(text, after);
+      if (!scanned.groups.length) {
+        out += text.slice(index, after);
+        index = after;
+        continue;
+      }
+      out += text.slice(index, after);
+      let cursor = after;
+      let argument = 0;
+      scanned.groups.forEach((group) => {
+        out += text.slice(cursor, group.start);
+        cursor = group.end;
+        if (group.optional) {
+          // An optional argument is a size or an alignment, never prose.
+          out += text.slice(group.start, group.end);
+          return;
+        }
+        const kind = spec.charAt(Math.min(argument, spec.length - 1));
+        argument += 1;
+        out += kind === 'a'
+          ? text.slice(group.start, group.end)
+          : '{' + persianizeFormula(text.slice(group.start + 1, group.end - 1)) + '}';
+      });
+      index = scanned.end;
     }
     return out;
-  }
-
-  /** The balanced `{…}` groups that directly follow a command, in source order. */
-  function braceGroups(text, from) {
-    const groups = [];
-    // `end` is where the command itself ends: the spaces the scan skips while
-    // looking for another group belong to the sentence, not to the formula.
-    let end = from;
-    let cursor = from;
-    while (groups.length < MAX_ARGUMENTS) {
-      while (cursor < text.length && (text.charAt(cursor) === ' ' || text.charAt(cursor) === '\t')) cursor += 1;
-      if (text.charAt(cursor) !== '{') break;
-      let depth = 0;
-      let close = -1;
-      for (let i = cursor; i < text.length; i += 1) {
-        const ch = text.charAt(i);
-        if (ch === '\\') {
-          i += 1;
-          continue;
-        }
-        if (ch === '{') depth += 1;
-        else if (ch === '}') {
-          depth -= 1;
-          if (depth === 0) {
-            close = i;
-            break;
-          }
-        }
-      }
-      if (close < 0 || close - cursor > MAX_ARGUMENT_LENGTH) break;
-      groups.push(text.slice(cursor, close + 1));
-      cursor = close + 1;
-      end = cursor;
-    }
-    return { groups: groups, end: groups.length ? end : from };
   }
 
   /**
@@ -327,13 +433,157 @@
     return { text: parts.join(''), findings: findings };
   }
 
+  /** How many braces are left open at the end of a formula (0 when it is balanced). */
+  function braceBalance(text) {
+    let depth = 0;
+    for (let i = 0; i < text.length; i += 1) {
+      const ch = text.charAt(i);
+      if (ch === '\\') {
+        i += 1;
+        continue;
+      }
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth < 0) return depth;
+      }
+    }
+    return depth;
+  }
+
+  /**
+   * How many arguments follow a command, counting a brace group or one token
+   * each — `\frac12` and `\frac{1}{2}` both have two.
+   */
+  function argumentCount(text, from, wanted) {
+    let cursor = from;
+    let count = 0;
+    while (count < wanted) {
+      while (cursor < text.length && (text.charAt(cursor) === ' ' || text.charAt(cursor) === '\t')) cursor += 1;
+      const ch = text.charAt(cursor);
+      if (!ch || ch === '}') break;
+      if (ch === '[') {
+        const close = closingIndex(text, cursor, '[', ']');
+        if (close < 0) break;
+        cursor = close + 1;
+        continue;
+      }
+      if (ch === '{') {
+        const close = closingIndex(text, cursor, '{', '}');
+        if (close < 0) break;
+        count += 1;
+        cursor = close + 1;
+        continue;
+      }
+      if (ch === '\\') {
+        const command = /^\\(?:[a-zA-Z]+|.)/.exec(text.slice(cursor));
+        if (!command) break;
+        count += 1;
+        cursor += command[0].length;
+        continue;
+      }
+      count += 1;
+      cursor += 1;
+    }
+    return count;
+  }
+
+  /**
+   * What a standalone formula would print as raw source instead of typesetting:
+   * a delimiter it must not carry, an unbalanced brace, an unpaired `\left` or
+   * environment, or a command that arrived without its arguments.
+   *
+   * A formula is rendered on its own (`CM.math.formulaNode`), so nothing around
+   * it can complete it: KaTeX throws and the reader gets the source. Each of
+   * these is reported with the field the teacher knows, and never repaired by
+   * guessing — an invented argument would change the mathematics.
+   */
+  function formulaFindings(latex, label) {
+    const text = String(latex == null ? '' : latex);
+    const findings = [];
+    const report = (code, message) => findings.push({ code: code, severity: 'warn', message: label + ': ' + message });
+    if (!text.trim()) return findings;
+
+    if (/(^|[^\\])\$/.test(text)) {
+      report('MATH_DELIMITER_IN_FORMULA', 'فرمول مستقل نباید علامت $ داشته باشد؛ عبارت را فقط به‌صورت LaTeX و بدون $ بنویسید.');
+    }
+    const balanced = braceBalance(text) === 0;
+    if (!balanced) {
+      report('MATH_FORMULA_INCOMPLETE', 'آکولادهای فرمول جفت نیستند و فرمول ناقص است؛ آن را کامل کنید.');
+    }
+    const left = (text.match(/\\left\b/g) || []).length;
+    const right = (text.match(/\\right\b/g) || []).length;
+    if (left !== right) {
+      report('MATH_LEFT_RIGHT_UNPAIRED', 'دستور \\left و \\right در فرمول جفت نیستند؛ فرمول درست نمایش داده نمی‌شود.');
+    }
+    const environments = [];
+    const environmentPattern = /\\(begin|end)\s*\{([^{}]*)\}/g;
+    let environmentMatch;
+    while ((environmentMatch = environmentPattern.exec(text))) {
+      environments.push({ open: environmentMatch[1] === 'begin', name: environmentMatch[2].trim() });
+    }
+    const open = [];
+    let broken = false;
+    environments.forEach((row) => {
+      if (row.open) open.push(row.name);
+      else if (open.pop() !== row.name) broken = true;
+    });
+    if (broken || open.length) {
+      report('MATH_ENVIRONMENT_UNPAIRED', 'محیط فرمول (\\begin و \\end) بسته نشده یا نامش با هم نمی‌خواند؛ فرمول ناقص است.');
+    }
+    // An unbalanced brace already explains itself; the per-command scan would
+    // only repeat it in different words.
+    const incomplete = new Set();
+    const commandPattern = /\\([a-zA-Z]+)/g;
+    let commandMatch;
+    while (balanced && (commandMatch = commandPattern.exec(text))) {
+      const required = REQUIRED_ARGUMENTS[commandMatch[1]];
+      if (!required) continue;
+      if (argumentCount(text, commandMatch.index + commandMatch[0].length, required) < required) {
+        incomplete.add(commandMatch[1]);
+      }
+    }
+    if (incomplete.size) {
+      const names = Array.from(incomplete).map((name) => '\\' + name).join('، ');
+      report('MATH_FORMULA_INCOMPLETE', 'دستور ' + names + ' آرگومان‌های لازم را ندارد و فرمول ناقص است؛ آن را کامل کنید.');
+    }
+    return findings;
+  }
+
+  /**
+   * The visible form of one standalone formula, plus what the teacher has to
+   * look at.
+   *
+   * A formula entry is bare LaTeX (`CM.math.formulaNode` typesets exactly that
+   * string), so no `$` is added and no delimiter is invented: the digits become
+   * Persian where the argument is content, and the rest of the source stays the
+   * characters the teacher wrote.
+   */
+  function normalizeFormula(latex, options) {
+    const opts = options || {};
+    const label = opts.label || 'فرمول مستقل';
+    const source = String(latex == null ? '' : latex);
+    if (!source.trim()) return { text: source, findings: [] };
+    return { text: persianizeFormula(source), findings: formulaFindings(source, label) };
+  }
+
   /*
    * What a student would still read as raw code: a math command the module
-   * could not convert with certainty, and a `$` left without its pair. Both are
-   * reported by `normalize` as findings; the approval gate asks the same
-   * question about a draft it must not rewrite, so the rule lives in one place.
+   * could not convert with certainty, a `$` left without its pair, and — in a
+   * standalone formula — a delimiter it must not carry, an unbalanced brace, an
+   * unpaired `\left` or environment, or a command missing its arguments. All are
+   * reported by `normalize`/`normalizeFormula` as findings; the approval gate
+   * asks the same question about a draft it must not rewrite, so the rule lives
+   * in one place.
    */
-  const RAW_CODE = ['MATH_COMMAND_OUTSIDE_FORMULA', 'MATH_DELIMITER_UNBALANCED'];
+  const RAW_CODE = [
+    'MATH_COMMAND_OUTSIDE_FORMULA',
+    'MATH_DELIMITER_UNBALANCED',
+    'MATH_DELIMITER_IN_FORMULA',
+    'MATH_FORMULA_INCOMPLETE',
+    'MATH_LEFT_RIGHT_UNPAIRED',
+    'MATH_ENVIRONMENT_UNPAIRED'
+  ];
 
   /**
    * The findings that mean this string still shows raw code to a reader.
@@ -341,16 +591,23 @@
    * It runs the same repair `normalize` runs, on a value it never returns, so a
    * caller that only wants the verdict cannot accidentally publish the repaired
    * text: a question either reads correctly or is held back until a teacher
-   * fixes it.
+   * fixes it. `options.formula` reads the value as one standalone formula
+   * instead of a sentence that may contain formulas.
    */
-  function rawCode(value, label) {
-    return normalize(value, { label: label }).findings.filter((finding) => RAW_CODE.indexOf(finding.code) >= 0);
+  function rawCode(value, label, options) {
+    const opts = options || {};
+    const findings = opts.formula
+      ? formulaFindings(value, label)
+      : normalize(value, { label: label }).findings;
+    return findings.filter((finding) => RAW_CODE.indexOf(finding.code) >= 0);
   }
 
   CM.cmqVisibleText = {
     toPersianDigits: toPersianDigits,
     persianizeNumbers: persianizeNumbers,
     persianizeFormula: persianizeFormula,
+    normalizeFormula: normalizeFormula,
+    formulaFindings: formulaFindings,
     normalize: normalize,
     rawCode: rawCode,
     symbols: SYMBOLS

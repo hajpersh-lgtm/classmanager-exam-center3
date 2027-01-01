@@ -875,6 +875,25 @@
   }
 
   /**
+   * The visible form of a question's standalone formulas.
+   *
+   * A formula entry is bare LaTeX that the renderer typesets exactly as stored
+   * (`CM.math.formulaNode`), so it is normalized as one formula and never as a
+   * sentence: its digits become Persian, its lengths and environment names keep
+   * Latin digits, no `$` is added, and one that would not typeset is reported
+   * under «فرمول مستقل» instead of being guessed into shape.
+   */
+  function visibleFormulas(input, findings) {
+    const list = CM.schema.normalizeFormulas(input);
+    if (!CM.cmqVisibleText || typeof CM.cmqVisibleText.normalizeFormula !== 'function') return list;
+    return list.map((latex) => {
+      const result = CM.cmqVisibleText.normalizeFormula(latex, { label: 'فرمول مستقل' });
+      result.findings.forEach((finding) => findings.push(finding));
+      return result.text;
+    });
+  }
+
+  /**
    * Every visible string of a question, with the field it belongs to and the
    * name the teacher knows it by.
    *
@@ -884,9 +903,12 @@
   function visibleTextFields(draft) {
     const q = draft || {};
     const rows = [];
-    const push = (field, label, value) => {
+    const push = (field, label, value, options) => {
       const text = value == null ? '' : String(value);
-      if (text.trim()) rows.push({ field: field, label: label, value: text });
+      if (!text.trim()) return;
+      const row = { field: field, label: label, value: text };
+      if (options && options.formula) row.formula = true;
+      rows.push(row);
     };
     const textOf = (value) => (value && typeof value === 'object' ? value.text : value);
     push('text', 'متن سؤال', textOf(q.text));
@@ -903,6 +925,13 @@
     (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).forEach((answer, index) => {
       push('answer', 'پاسخ پذیرفته‌شدهٔ ' + U.faNum(index + 1), textOf(answer));
     });
+    // A standalone formula is what `CM.math.formulaNode` typesets, so it is read
+    // as one formula and not as a sentence that may contain formulas: no `$` is
+    // added to it and none belongs in it.
+    (Array.isArray(q.formulas) ? q.formulas : []).forEach((formula) => {
+      const latex = typeof formula === 'string' ? formula : (formula && formula.latex);
+      push('formulas', 'فرمول مستقل', latex, { formula: true });
+    });
     push('explanation', 'توضیح پاسخ‌نامه', q.explanation);
     return rows;
   }
@@ -910,33 +939,61 @@
   /**
    * The final result a source answer sheet states, when it states one.
    *
-   * A sheet states its result in one of two shapes: after a closing phrase
-   * («پاسخ نهایی: ۴۹»، «بنابراین ۴۹»), or as the right-hand side of the last
+   * A sheet states its result in one of two shapes: after a closing label
+   * («پاسخ نهایی: ۴۹»، «جواب صحیح = ۴۹»), or as the right-hand side of the last
    * calculation it shows (`$5 + 11 \times 4 = 49$`). Nothing else counts as the
-   * answer: a number that merely appears in the prose (a page number, a count
-   * of steps, a year) is not a claim about the result, and reading one as such
+   * answer: a number that merely appears in the prose (a page number, a count of
+   * steps, a year) is not a claim about the result, and reading one as such
    * would report a contradiction that does not exist.
+   *
+   * Two limits keep a false contradiction out of the review:
+   *
+   *  - the generic «نتیجه» is only read as a label (`نتیجه:` / `نتیجه =`). A step
+   *    sentence («در نتیجه ۱۱ بار ۴ واحد اضافه می‌کنیم») is not a final answer,
+   *    and its ۱۱ is not one either;
+   *  - the result must be one plain number. A fraction (`\frac{1}{2}`), a root,
+   *    a power or an expression is never guessed from its first number: it is
+   *    returned as `unclear` for the teacher, never compared.
    */
-  const FINAL_ANSWER_MARKER = /(?:پاسخ\s+نهایی|پاسخ\s+صحیح|جواب\s+نهایی|جواب\s+صحیح|نتیجهٔ\s+نهایی|نتیجه)\s*[:=]?\s*/g;
-  const SHEET_NUMBER = /-?\d+(?:[.,٫]\d+)?/;
+  const FINAL_ANSWER_LABEL = /(?:پاسخ\s+نهایی|پاسخ\s+صحیح|جواب\s+نهایی|جواب\s+صحیح|نتیجه[ٔ]?\s+نهایی)\s*[:=]?\s*/g;
+  const RESULT_LABEL = /نتیجه\s*[:=]\s*/g;
+  // A number that is the whole result: digits, optionally signed and decimal.
+  const SHEET_NUMBER = /^[-+]?\d+(?:[.,]\d+)?/;
+  // What may not follow it — another number, a fraction bar, a power, a brace or
+  // a command — because then the value is more than one number.
+  const SHEET_NUMBER_TAIL = /^\s*(?:\d|\/|\^|\{|\}|\\[a-zA-Z])/;
   const PERSIAN_TO_LATIN = (value) => String(value == null ? '' : value)
     .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
     .replace(/٫/g, '.');
 
+  /** The plain number a fragment starts with, or null when it is more than a number. */
+  function plainResultNumber(fragment) {
+    const text = PERSIAN_TO_LATIN(fragment).trim();
+    const match = SHEET_NUMBER.exec(text);
+    if (!match) return null;
+    if (SHEET_NUMBER_TAIL.test(text.slice(match[0].length))) return null;
+    const value = Number(match[0].replace(',', '.'));
+    return Number.isFinite(value) ? { value: value, raw: match[0] } : null;
+  }
+
   function statedFinalResult(explanation) {
     const text = String(explanation == null ? '' : explanation);
     if (!text.trim()) return null;
-    const toValue = (raw) => Number(String(raw).replace(',', '.'));
 
-    // A closing phrase is the strongest statement the sheet can make.
+    // A closing label is the strongest statement the sheet can make.
     let marker = null;
-    FINAL_ANSWER_MARKER.lastIndex = 0;
     let match;
-    while ((match = FINAL_ANSWER_MARKER.exec(text))) marker = match;
+    FINAL_ANSWER_LABEL.lastIndex = 0;
+    while ((match = FINAL_ANSWER_LABEL.exec(text))) marker = match;
+    if (!marker) {
+      RESULT_LABEL.lastIndex = 0;
+      while ((match = RESULT_LABEL.exec(text))) marker = match;
+    }
     if (marker) {
       const after = text.slice(marker.index + marker[0].length);
-      const number = SHEET_NUMBER.exec(PERSIAN_TO_LATIN(after));
-      if (number && Number.isFinite(toValue(number[0]))) return { value: toValue(number[0]), raw: number[0] };
+      const stated = plainResultNumber(after);
+      if (stated) return stated;
+      return { unclear: true, raw: after.replace(/\s+/g, ' ').trim().slice(0, 60) };
     }
 
     // Otherwise: the right-hand side of the last calculation the sheet shows.
@@ -947,8 +1004,9 @@
       const latex = PERSIAN_TO_LATIN(segment.latex).replace(/\\[a-zA-Z]+/g, ' ');
       const equals = latex.lastIndexOf('=');
       if (equals < 0) return;
-      const number = SHEET_NUMBER.exec(latex.slice(equals + 1));
-      if (number && Number.isFinite(toValue(number[0]))) last = { value: toValue(number[0]), raw: number[0] };
+      const right = latex.slice(equals + 1);
+      const stated = plainResultNumber(right);
+      last = stated || { unclear: true, raw: right.replace(/\s+/g, ' ').trim().slice(0, 60) };
     });
     return last;
   }
@@ -961,12 +1019,28 @@
    * recorded answer is kept exactly as the source stated it — a model's own
    * arithmetic never replaces the reference answer — and the question waits for
    * the teacher to settle which one is right.
+   *
+   * A result that cannot be read as one number is never turned into a
+   * contradiction: it comes back as `unclear` so the teacher compares it by
+   * hand, because a fraction or a root read as its first number would report a
+   * disagreement the source never made.
    */
   function answerSheetConflict(draft) {
     const q = draft || {};
-    const stated = statedFinalResult(q.explanation);
     const key = q.numericAnswer;
-    if (!stated || key == null || !Number.isFinite(Number(key))) return null;
+    // Only a numeric key can be compared with a stated result; without one there
+    // is nothing to contradict.
+    if (key == null || !Number.isFinite(Number(key))) return null;
+    const stated = statedFinalResult(q.explanation);
+    if (!stated) return null;
+    if (stated.unclear) {
+      return {
+        unclear: true,
+        raw: stated.raw,
+        message: 'نتیجهٔ پاسخ‌نامه به‌صورت یک عدد روشن نوشته نشده است («' + (stated.raw || '—') +
+          '»)؛ تعارضی ثبت نشد و مقایسهٔ پاسخ برای بررسی معلم علامت گذاشته شد.'
+      };
+    }
     if (stated.value === Number(key)) return null;
     return {
       stated: stated.value,
@@ -1165,9 +1239,10 @@
       ));
     }
 
-    // Bounded, normalized by the shared schema so the offline review, the
-    // server payload and the bank all carry exactly the same sources.
-    const formulas = CM.schema.normalizeFormulas(q.formulas);
+    // Bounded by the shared schema, then written the way a reader sees it, so the
+    // offline review, the server payload and the bank carry exactly the same
+    // sources with the same digits.
+    const formulas = visibleFormulas(q.formulas, visibleFindings);
 
     const difficulty = DIFFICULTY_MAP[String(q.difficulty || '').toLowerCase()] || DIFFICULTY_MAP[q.difficulty] || '';
     if (!difficulty) warnings.push(issue('DIFFICULTY_MISSING', 'سطح دشواری مشخص نشده است؛ آن را تعیین کنید یا از هوش مصنوعی بخواهید آن را استخراج کند.', 'warn'));
@@ -1280,7 +1355,16 @@
     // contradiction is reported here as well as blocking approval, so the
     // teacher reads it on the review card and not only on the field.
     const sheetConflict = answerSheetConflict(draft);
-    if (sheetConflict) warnings.push(issue('ANSWER_SHEET_CONFLICT', sheetConflict.message, 'warn'));
+    if (sheetConflict) {
+      // A stated result that cannot be read as one number is a «compare this by
+      // hand» note, not a contradiction: it keeps its own code so the review
+      // card says which of the two the teacher is looking at.
+      warnings.push(issue(
+        sheetConflict.unclear ? 'ANSWER_SHEET_RESULT_UNCLEAR' : 'ANSWER_SHEET_CONFLICT',
+        sheetConflict.message,
+        'warn'
+      ));
+    }
 
     invalid.forEach((item) => draft.warnings.push(item));
     warnings.forEach((item) => {
@@ -1878,16 +1962,18 @@
       add(field, row.message);
     });
     // Nothing raw may reach a student. A math command the importer could not
-    // convert with certainty, or a `$` left without its pair, stays in the text
-    // exactly as the package wrote it; the question may not be approved or
-    // published until a teacher fixes that field. This is the same scan the
-    // importer reports as a warning, asked here as a blocking field — on the
-    // server too, because this function is the one gate every approval, import
-    // and publish path calls.
+    // convert with certainty, a `$` left without its pair, or a standalone
+    // formula that would not typeset (an unbalanced brace, an unpaired `\left`
+    // or environment, a command without its arguments) stays in the text exactly
+    // as the package wrote it; the question may not be approved or published
+    // until a teacher fixes that field. This is the same scan the importer
+    // reports as a warning, asked here as a blocking field — on the server too,
+    // because this function is the one gate every approval, import and publish
+    // path calls.
     if (CM.cmqVisibleText && typeof CM.cmqVisibleText.rawCode === 'function') {
       const reported = new Set();
       visibleTextFields(q).forEach((row) => {
-        const findings = CM.cmqVisibleText.rawCode(row.value, row.label);
+        const findings = CM.cmqVisibleText.rawCode(row.value, row.label, { formula: row.formula === true });
         if (!findings.length) return;
         const key = row.field + '|' + row.label;
         if (reported.has(key)) return;
@@ -1898,8 +1984,11 @@
     // A question whose answer sheet contradicts its own key is not complete:
     // one of the two is wrong, and publishing it would grade a correct student
     // wrong. The recorded answer is left untouched and the teacher decides.
+    // A result that cannot be read as one number is not a contradiction: it is
+    // flagged for the teacher (as a warning on import) and never blocks a
+    // question the source may state perfectly well.
     const conflict = answerSheetConflict(q);
-    if (conflict) add('answer', conflict.message);
+    if (conflict && !conflict.unclear) add('answer', conflict.message);
     return missing;
   }
 

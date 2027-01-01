@@ -241,6 +241,137 @@ test('a repair in the explanation or a matching pair still reaches the review', 
   );
 });
 
+// ------------------------------------------------------- standalone formulas
+// `q.formulas` is a list of bare LaTeX sources. It is a visible field like any
+// other, so it gets the same digit rule, the same review and the same blocking
+// gate — and, because the renderer typesets exactly the stored string, a formula
+// that would not typeset is reported instead of being completed by guesswork.
+
+test('a standalone formula is written for the student without gaining a delimiter', async () => {
+  const draft = await read(numericQuestion({ formulas: ['\\frac{1}{2} + \\sqrt{9} = 2'] }));
+  assert.deepEqual(
+    draft.formulas,
+    ['\\frac{۱}{۲} + \\sqrt{۹} = ۲'],
+    'the digits are Persian, the fraction and the root are unchanged'
+  );
+  assert.equal(draft.formulas[0].indexOf('$'), -1, 'a formula entry stays bare LaTeX');
+  assert.deepEqual(
+    warningCodes(draft).filter((code) => code.indexOf('MATH_') === 0),
+    [],
+    'a formula that typesets needs no review'
+  );
+  draft.grade = 'ششم';
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), true, 'and nothing blocks the question');
+});
+
+test('a standalone formula that would not typeset blocks approval under its own field name', async () => {
+  const draft = await read(numericQuestion({ formulas: ['\\left( x + 1'] }));
+  draft.grade = 'ششم';
+  const blocking = CM.CMQ.missingMandatoryFields(draft);
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), false, 'the formula a student would read as code blocks the question');
+  assert.equal(blocking.length, 1, JSON.stringify(blocking));
+  assert.equal(blocking[0].field, 'formulas');
+  assert.equal(blocking[0].label, 'فرمول مستقل');
+  assert.match(blocking[0].message, /\\left/, 'the message names the command');
+});
+
+test('an incomplete formula is reported instead of being completed by guesswork', async () => {
+  const draft = await read(numericQuestion({ formulas: ['\\frac{1}'] }));
+  assert.deepEqual(draft.formulas, ['\\frac{۱}'], 'nothing is invented to complete it');
+  assert.ok(warningCodes(draft).includes('MATH_FORMULA_INCOMPLETE'), warningCodes(draft).join(','));
+  draft.grade = 'ششم';
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), false);
+  assert.equal(CM.CMQ.missingMandatoryFields(draft)[0].label, 'فرمول مستقل');
+});
+
+test('a formula entry that carries its own dollar is reported, never stripped', async () => {
+  const draft = await read(numericQuestion({ formulas: ['$x = 1$'] }));
+  assert.deepEqual(draft.formulas, ['$x = ۱$'], 'the source is kept as written apart from its digits');
+  draft.grade = 'ششم';
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), false, 'a delimiter the renderer would print is not published');
+  assert.equal(CM.CMQ.missingMandatoryFields(draft)[0].label, 'فرمول مستقل');
+});
+
+// --------------------------------------------------- the sheet against the key
+// The comparison only ever happens on a result that is one plain number. A step
+// sentence, a fraction, a root or an expression is never read as the answer, so
+// no contradiction is invented from a number that is not one.
+
+test('a step sentence is not a final answer, so it never invents a contradiction', async () => {
+  const draft = await read(numericQuestion({
+    answer: { value: 49, provenance: 'explicit' },
+    explanation: 'اختلاف هر دو جملهٔ پیاپی ۴ است؛ در نتیجه ۱۱ بار ۴ واحد اضافه می‌کنیم و به ۴۹ می‌رسیم.'
+  }));
+  assert.equal(CM.CMQ.statedFinalResult(draft.explanation), null, '«در نتیجه ۱۱ …» is a step, not a result');
+  assert.equal(CM.CMQ.answerSheetConflict(draft), null);
+  assert.deepEqual(
+    warningCodes(draft).filter((code) => code.indexOf('ANSWER_SHEET') === 0),
+    [],
+    'no false contradiction is reported'
+  );
+  draft.grade = 'ششم';
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), true);
+});
+
+test('a labelled result that agrees with the key is not a conflict', async () => {
+  const draft = await read(numericQuestion({ explanation: 'پاسخ نهایی: ۴۹.' }));
+  assert.equal(CM.CMQ.statedFinalResult(draft.explanation).value, 49);
+  assert.equal(CM.CMQ.answerSheetConflict(draft), null);
+  assert.deepEqual(warningCodes(draft).filter((code) => code.indexOf('ANSWER_SHEET') === 0), []);
+});
+
+test('a labelled result that disagrees with the key is reported', async () => {
+  const draft = await read(numericQuestion({
+    answer: { value: 79, provenance: 'explicit' },
+    explanation: 'پاسخ نهایی: ۴۹.'
+  }));
+  const conflict = CM.CMQ.answerSheetConflict(draft);
+  assert.equal(conflict.stated, 49);
+  assert.equal(conflict.key, 79);
+  assert.ok(warningCodes(draft).includes('ANSWER_SHEET_CONFLICT'));
+});
+
+test('the last calculation is read as a whole, not by the number in the middle of it', async () => {
+  // The sheet works out ۴۹; its ۱۱ is a step, and reading it as the answer would
+  // report a contradiction the source never made.
+  const draft = await read(numericQuestion({
+    answer: { value: 11, provenance: 'explicit' },
+    explanation: SOURCE_SOLUTION
+  }));
+  assert.equal(CM.CMQ.statedFinalResult(draft.explanation).value, 49);
+  assert.ok(warningCodes(draft).includes('ANSWER_SHEET_CONFLICT'), 'the real disagreement is still reported');
+});
+
+test('a fraction is not read as its first number, and is flagged for the teacher instead', async () => {
+  const draft = await read(numericQuestion({
+    answer: { value: 0.5, provenance: 'explicit' },
+    explanation: 'پاسخ نهایی: $\\frac{1}{2}$.'
+  }));
+  assert.equal(CM.CMQ.statedFinalResult(draft.explanation).unclear, true, 'the result is not one plain number');
+  const flagged = CM.CMQ.answerSheetConflict(draft);
+  assert.equal(flagged.unclear, true, 'no false contradiction is recorded');
+  assert.ok(warningCodes(draft).includes('ANSWER_SHEET_RESULT_UNCLEAR'), warningCodes(draft).join(','));
+  assert.equal(warningCodes(draft).includes('ANSWER_SHEET_CONFLICT'), false);
+  draft.grade = 'ششم';
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), true, 'an unreadable result never blocks a question by itself');
+});
+
+test('a calculation that ends in a fraction or a root is flagged, not compared', async () => {
+  const fraction = await read(numericQuestion({
+    answer: { value: 0.5, provenance: 'explicit' },
+    explanation: 'دو برابر کردن نصف، یک می‌دهد: $x = \\frac{1}{2} + \\frac{1}{2}$'
+  }));
+  assert.equal(CM.CMQ.statedFinalResult(fraction.explanation).unclear, true);
+  assert.equal(CM.CMQ.answerSheetConflict(fraction).unclear, true);
+
+  const root = await read(numericQuestion({
+    answer: { value: 7, provenance: 'explicit' },
+    explanation: 'طول ضلع را حساب می‌کنیم: $x = \\sqrt{49}$'
+  }));
+  assert.equal(CM.CMQ.statedFinalResult(root.explanation).unclear, true, 'a root is not guessed into its radicand');
+  assert.equal(CM.CMQ.answerSheetConflict(root).unclear, true);
+});
+
 test('an explanation that points at the document is withheld, and the teacher is told why', async () => {
   const draft = await read(numericQuestion({ explanation: SOURCE_ATTRIBUTION }));
   assert.equal(draft.explanation, '', 'the student never reads a page reference');

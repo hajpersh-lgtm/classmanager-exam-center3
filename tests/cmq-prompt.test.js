@@ -295,8 +295,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.7.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.7.0');
+test('prompt version 3.8.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.8.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
@@ -359,6 +359,29 @@ test('the answer sheet in the uploaded file outranks every other rule', () => {
     // Where the answer came from belongs to the teacher, not to the student.
     assert.match(text, /اطلاعات مربوط به صفحه، فایل، PDF، OCR، مدل و فرایند تبدیل فقط در گزارش داخلی معلم/);
     assert.match(text, /هرگز وانمود نکن که پاسخ از منبع استخراج شده است/);
+  }
+});
+
+test('the source answer sheet outranks the general explanation rules in both modes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // The precedence is stated where the answer sheet is defined…
+    assert.match(text, /اولویت این بخش بر همهٔ دستورهای عمومی توضیح آموزشی/);
+    assert.match(text, /در حالت فقط جواب نهایی الزام‌آور نیست/);
+    // …and again where the explanation rules are, so neither section can be read alone.
+    assert.match(text, /این بخش تابع بخش «پاسخ‌نامهٔ منبع: مرجع اصلی و الزام‌آور \(قاعدهٔ قطعی\)» است/);
+  }
+});
+
+test('«why is this right» is required only when the source states a solution', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع راه‌حل یا استدلال دارد، در پایان روشن بگو چرا این پاسخ درست است/);
+    assert.match(text, /در این حالت توضیحی که فقط جواب نهایی را تکرار کند قابل قبول نیست/);
+    // The unconditional demand that contradicted the final-answer-only shape is gone.
+    assert.doesNotMatch(text, /- در پایان روشن بگو چرا این پاسخ درست است؛/);
+    // A source that states only the answer is explained without inventing a method.
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع فقط جواب نهایی دارد، این الزام بر آن اعمال نمی‌شود/);
+    assert.match(text, /هیچ دلیل، روش، فرمول، رابطه یا استدلال تازه‌ای نساز/);
+    assert.match(text, /کوتاه‌بودن توضیح در این حالت نقص نیست/);
   }
 });
 

@@ -95,6 +95,15 @@ const MEASURE = '(' + (async function measure(fixture) {
   const environmentSource = '$$\\begin{cases} x + y = 5 \\\\ x - y = 1 \\end{cases}$$';
   window.CM.mathText.renderInto(environmentLine, window.CM.cmqVisibleText.normalize(environmentSource).text);
 
+  // A standalone formula from `q.formulas` is bare LaTeX with no delimiter: the
+  // sheet typesets exactly the stored string through `CM.math.formulaNode`, so
+  // it is normalized and rendered the same way here.
+  const standaloneHost = document.createElement('div');
+  standaloneHost.className = 'math-formulas';
+  compact.appendChild(standaloneHost);
+  const standalone = window.CM.cmqVisibleText.normalizeFormula('\\frac{1}{2} + \\sqrt{9} = 2');
+  standaloneHost.appendChild(window.CM.math.formulaNode(standalone.text));
+
   const brokenHost = document.createElement('div');
   brokenHost.className = 'math-formula';
   brokenHost.appendChild(window.CM.math.fallback(fixture.broken));
@@ -123,6 +132,12 @@ const MEASURE = '(' + (async function measure(fixture) {
     environmentText: environmentLine.textContent,
     environmentFontSize: environmentLine.querySelector('.katex')
       ? parseFloat(getComputedStyle(environmentLine.querySelector('.katex')).fontSize)
+      : null,
+    standaloneSource: standalone.text,
+    standaloneTypeset: !!standaloneHost.querySelector('.katex') && !standaloneHost.querySelector('.math-fallback'),
+    standaloneText: standaloneHost.textContent,
+    standaloneDirection: standaloneHost.querySelector('.math-formula')
+      ? getComputedStyle(standaloneHost.querySelector('.math-formula')).direction
       : null,
     fallbackText: brokenHost.textContent,
     displayText: displayKatex ? displayKatex.textContent : '',
@@ -347,6 +362,15 @@ test('the student answer sheet reads correctly in real Chromium', { timeout: 180
     assert.doesNotMatch(desktop.environmentText, /\$|\\begin/, 'and no delimiter or environment name reaches the student');
     assert.ok(desktop.environmentFontSize >= 14, 'the environment block keeps the display formula floor: ' + desktop.environmentFontSize);
 
+    // A standalone formula (`q.formulas`) is typeset from its bare source: the
+    // offline sheet renders it through the same helper, so it must not need a
+    // delimiter and must not reach the reader as LaTeX.
+    assert.equal(desktop.standaloneSource.indexOf('$'), -1, 'no delimiter is added to a formula entry');
+    assert.equal(desktop.standaloneTypeset, true, 'the standalone formula compiles instead of falling back to source');
+    assert.match(desktop.standaloneText.replace(/\s+/g, ''), /۱/, 'its digits are Persian');
+    assert.doesNotMatch(desktop.standaloneText, /\$|\\frac|\\sqrt/, 'and no LaTeX command reaches the student');
+    assert.equal(desktop.standaloneDirection, 'ltr', 'the standalone formula keeps its own left-to-right direction');
+
     assert.ok(fs.existsSync(desktopShot), 'a screenshot of the answer sheet is saved at ' + desktopShot);
     assert.ok(fs.statSync(desktopShot).size > 4000, 'the screenshot is a real render, not an empty frame');
 
@@ -354,6 +378,8 @@ test('the student answer sheet reads correctly in real Chromium', { timeout: 180
     const mobile = await readSheet(chromePath, origin, { width: 375, height: 800 }, mobileShot);
     assert.ok(mobile.scrollWidth <= mobile.clientWidth + 2, 'the sheet does not scroll sideways at 375px: ' + mobile.scrollWidth + ' vs ' + mobile.clientWidth);
     assert.match(mobile.sheetText, /۴۹/);
+    assert.equal(mobile.standaloneTypeset, true, 'the standalone formula also compiles on a phone screen');
+    assert.match(mobile.standaloneText.replace(/\s+/g, ''), /۱/, 'with Persian digits at 375px');
     assert.ok(fs.existsSync(mobileShot), 'a mobile screenshot is saved at ' + mobileShot);
   } finally {
     await new Promise((resolve) => server.close(resolve));

@@ -128,3 +128,62 @@ test('the same text normalizes to the same value, so a saved question is stable'
   assert.equal(twice.text, once.text);
   assert.deepEqual(twice.findings, []);
 });
+
+// ------------------------------------------------------- standalone formulas
+// `q.formulas` is a list of bare LaTeX sources that `CM.math.formulaNode`
+// typesets exactly as stored. It is therefore read as one formula and never as
+// a sentence: no `$` is added, and the same digit and argument rules apply.
+
+test('a standalone formula keeps its source and gains no delimiter', () => {
+  const result = V.normalizeFormula('\\frac{1}{2} + x = 3');
+  assert.equal(result.text, '\\frac{۱}{۲} + x = ۳', 'a formula entry is bare LaTeX with Persian digits');
+  assert.deepEqual(result.findings, []);
+  assert.equal(V.normalizeFormula('x=1').text.indexOf('$'), -1, 'no delimiter is invented for it');
+});
+
+test('the size argument of a box stays Latin while the content inside it becomes Persian', () => {
+  assert.equal(V.persianizeFormula('\\raisebox{2pt}{x=3}'), '\\raisebox{2pt}{x=۳}', 'the offset is a size, the content is not');
+  assert.equal(
+    V.persianizeFormula('\\raisebox{2pt}[1pt][2pt]{x=3}'),
+    '\\raisebox{2pt}[1pt][2pt]{x=۳}',
+    'the optional offsets are sizes too'
+  );
+  assert.equal(V.persianizeFormula('\\scalebox{1.5}[2]{y=12}'), '\\scalebox{1.5}[2]{y=۱۲}');
+  assert.equal(V.persianizeFormula('\\resizebox{2cm}{3cm}{z=4}'), '\\resizebox{2cm}{3cm}{z=۴}', 'two sizes, then the content');
+  assert.equal(V.persianizeFormula('\\makebox[3cm][c]{w=5}'), '\\makebox[3cm][c]{w=۵}');
+  assert.equal(V.persianizeFormula('\\parbox{4cm}{v=6}'), '\\parbox{4cm}{v=۶}');
+  assert.equal(V.persianizeFormula('\\fontsize{12}{14} u=7'), '\\fontsize{12}{14} u=۷', 'both font sizes are sizes');
+});
+
+test('a box conversion never moves a character', () => {
+  const source = '\\raisebox{2pt}{\\frac{1}{2}+x=3}';
+  const converted = V.persianizeFormula(source);
+  assert.equal(converted, '\\raisebox{2pt}{\\frac{۱}{۲}+x=۳}', 'the nested fraction is a fraction');
+  assert.equal(
+    converted.replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit))),
+    source,
+    'reading the digits back gives exactly the source: no bracket, operand or operator moved'
+  );
+});
+
+test('a standalone formula that cannot typeset is reported, never guessed into shape', () => {
+  const codesOf = (latex) => V.formulaFindings(latex, 'فرمول مستقل').map((finding) => finding.code);
+  assert.deepEqual(codesOf('\\frac{1}{2} + \\sqrt{3}'), [], 'valid LaTeX needs no review');
+  assert.deepEqual(codesOf('\\left( x + 1 \\right)'), [], 'a paired \\left is fine');
+  assert.deepEqual(codesOf('\\begin{cases} x=1 \\\\ y=2 \\end{cases}'), [], 'a closed environment is fine');
+  assert.deepEqual(codesOf('x + 1 = 2'), [], 'a formula without a command is still a formula');
+  assert.deepEqual(codesOf('\\left( x + 1'), ['MATH_LEFT_RIGHT_UNPAIRED'], 'an unpaired \\left is reported');
+  assert.deepEqual(codesOf('\\frac{1}'), ['MATH_FORMULA_INCOMPLETE'], 'a missing argument is reported');
+  assert.deepEqual(codesOf('\\frac'), ['MATH_FORMULA_INCOMPLETE']);
+  assert.deepEqual(codesOf('\\frac{1}{2'), ['MATH_FORMULA_INCOMPLETE'], 'an unbalanced brace is one finding, not two');
+  assert.deepEqual(codesOf('\\begin{cases} x=1'), ['MATH_ENVIRONMENT_UNPAIRED']);
+  assert.deepEqual(codesOf('$x=1$'), ['MATH_DELIMITER_IN_FORMULA'], 'a formula entry carries no delimiter');
+});
+
+test('the approval gate reads a standalone formula as a formula', () => {
+  assert.deepEqual(V.rawCode('\\frac{1}{2}', 'فرمول مستقل', { formula: true }), [], 'a valid formula is not raw code');
+  const unpaired = V.rawCode('\\left( x', 'فرمول مستقل', { formula: true });
+  assert.equal(unpaired[0].code, 'MATH_LEFT_RIGHT_UNPAIRED');
+  assert.match(unpaired[0].message, /^فرمول مستقل: /, 'the finding names the field the teacher knows');
+  assert.equal(V.rawCode('\\frac{1}', 'فرمول مستقل', { formula: true })[0].code, 'MATH_FORMULA_INCOMPLETE');
+});
