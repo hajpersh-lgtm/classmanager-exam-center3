@@ -31,7 +31,12 @@ note: it can never quietly become an exam.
   letters, Latin digits and hyphens only, with the exact `.cmq.zip` suffix. A Persian or
   Arabic letter, a Persian digit, a space or any other non-ASCII character is not allowed;
   the lesson/chapter part is left out rather than guessed, and the visible content of the
-  package stays Persian.
+  package stays Persian. At import time the selected file name is validated too: a single CMQ
+  archive must be named [a-z0-9-]+.cmq.zip; the outer batch archive must use a lowercase
+  ASCII .zip name; and every file below packages/ must be a flat
+  packages/[a-z0-9-]+.cmq.zip entry. Persian letters or digits, spaces, uppercase letters,
+  nested paths and any other non-ASCII characters are rejected. This rule applies only to
+  package filenames and does not restrict Persian asset names such as assets/سلام.png.
 - Required content: `manifest.json`, `questions.json`, optional `assets/` folder.
 - All asset paths are relative to the package root and never leave it.
 - The format is versioned. `schemaVersion` is `MAJOR.MINOR.PATCH`; a consumer accepts
@@ -611,7 +616,7 @@ Blocking errors (package rejected, nothing stored):
 `BAD_PATH`, `PATH_TRAVERSAL`, `ABSOLUTE_PATH`, `EXECUTABLE_CONTENT`, `DUPLICATE_ENTRY`,
 `MANIFEST_MISSING`, `QUESTIONS_MISSING`, `MANIFEST_INVALID`, `QUESTIONS_INVALID`,
 `QUESTIONS_EMPTY`, `TOO_MANY_QUESTIONS`, `FORMAT_UNKNOWN`, `SCHEMA_UNSUPPORTED`,
-`DUPLICATE_QUESTION_ID`, `INTEGRITY_MISMATCH`, `BATCH_CONTAINER`.
+`DUPLICATE_QUESTION_ID`, `INTEGRITY_MISMATCH`, `BATCH_CONTAINER`, `CMQ_FILENAME_INVALID`.
 
 `BATCH_CONTAINER` is the one blocking error that is not a defect: a multi-PDF batch output
 (`exam-batch.zip`, the container the prompt asks the assistant to build) is recognised by its

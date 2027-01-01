@@ -133,7 +133,7 @@ test('a Persian entry name written without the UTF-8 flag is decoded, not mangle
     at = raw.indexOf(placeholder, at + legacyName.length);
   }
 
-  const result = await CM.CMQ.validatePackage(raw);
+  const result = await CM.CMQ.validatePackage(raw, { fileName: 'riazi-sheshom-dars-1.cmq.zip' });
   assert.deepEqual(result.errors, []);
   assert.equal(result.questions[0].assets.length, 1, 'the asset the question references is found');
   assert.equal(result.questions[0].assets[0].path, persian);
@@ -199,6 +199,56 @@ test('an empty directory name is refused', async () => {
   assert.ok(['BAD_PATH', 'ABSOLUTE_PATH'].indexOf(codes(result)[0]) >= 0, 'a bare slash is not a path');
 });
 
+// ---------------------------------------------------- CMQ archive filenames
+test('a single CMQ archive requires a lowercase Finglish ASCII .cmq.zip filename', async () => {
+  const valid = await CM.CMQ.validatePackage(pack([]), { fileName: 'riazi-sheshom-dars-1.cmq.zip' });
+  assert.equal(valid.ok, true, JSON.stringify(valid.errors));
+
+  for (const name of [
+    'ریاضی ششم.cmq.zip',
+    'riazi sheshom.cmq.zip',
+    'Riazi-sheshom-dars-1.cmq.zip',
+    'riazi-sheshom.zip',
+    'riazi-sheshom.cmq.zip.bak'
+  ]) {
+    assertRejected(await CM.CMQ.validatePackage(pack([]), { fileName: name }), 'CMQ_FILENAME_INVALID', name);
+  }
+});
+
+test('a batch container keeps its Finglish outer name and rejects a Persian outer name', async () => {
+  const inner = pack([]);
+  const outer = buildZip([
+    entry('packages/01-riazi-sheshom-dars-1.cmq.zip', inner),
+    entry('batch-manifest.json', JSON.stringify({ files: [] }))
+  ]);
+  const validName = await CM.CMQ.validatePackage(outer, { fileName: 'exam-batch.zip' });
+  assertRejected(validName, 'BATCH_CONTAINER', 'the valid batch container');
+  assert.equal(codes(validName).includes('CMQ_FILENAME_INVALID'), false, 'the outer name is valid ASCII');
+
+  assertRejected(await CM.CMQ.validatePackage(outer, { fileName: 'آزمون.zip' }), 'CMQ_FILENAME_INVALID', 'a Persian batch filename');
+});
+
+test('every inner package path in a batch must be a flat lowercase Finglish .cmq.zip name', async () => {
+  const inner = pack([]);
+  for (const path of [
+    'packages/ریاضی-ششم.cmq.zip',
+    'packages/riazi sheshom.cmq.zip',
+    'packages/01-Riazi.cmq.zip',
+    'packages/01-riazi.zip',
+    'packages/nested/01-riazi.cmq.zip'
+  ]) {
+    const outer = buildZip([
+      entry(path, inner),
+      entry('batch-manifest.json', JSON.stringify({ files: [] }))
+    ]);
+    const result = await CM.CMQ.validatePackage(outer, { fileName: 'exam-batch.zip' });
+    assertRejected(result, 'CMQ_FILENAME_INVALID', path);
+    const filenameError = result.errors.find((row) => row.code === 'CMQ_FILENAME_INVALID');
+    assert.match(filenameError.message, /فینگلیش/);
+    assert.ok(filenameError.message.includes(path), 'the report identifies the invalid ZIP entry');
+  }
+});
+
 // ------------------------------------------------------- the batch container
 test('a batch ZIP is recognised as a container and names the packages inside', async () => {
   const inner = pack([]);
@@ -208,7 +258,7 @@ test('a batch ZIP is recognised as a container and names the packages inside', a
     entry('batch-manifest.json', JSON.stringify({ files: [] })),
     entry('batch-report.md', '# گزارش')
   ]);
-  const result = await CM.CMQ.validatePackage(outer);
+  const result = await CM.CMQ.validatePackage(outer, { fileName: 'exam-batch.zip' });
   assert.equal(result.ok, false);
   // One clear message: the inner packages are not reported as executable
   // content, because the container is recognised before its entries are read.

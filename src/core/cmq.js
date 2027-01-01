@@ -2536,6 +2536,25 @@
   }
 
   /**
+   * Package names are part of the interchange contract, not display content.
+   * Keep the rule here so both import surfaces and direct package validation
+   * use the same decision. Batch containers have their own plain .zip name;
+   * the CMQ packages inside them must carry the full .cmq.zip suffix.
+   */
+  function packageFileNameIssue(fileName, isBatch) {
+    if (fileName == null) return null;
+    const name = String(fileName);
+    const valid = isBatch
+      ? /^[a-z0-9-]+\.zip$/.test(name)
+      : /^[a-z0-9-]+\.cmq\.zip$/.test(name);
+    if (valid) return null;
+    const rule = isBatch
+      ? 'نام فایل ZIP مادر باید فقط شامل حروف کوچک لاتین، ارقام لاتین و خط تیره و پسوند .zip باشد.'
+      : 'نام فایل بستهٔ CMQ باید فینگلیش و فقط شامل حروف کوچک لاتین، ارقام لاتین و خط تیره با پسوند دقیق .cmq.zip باشد.';
+    return issue('CMQ_FILENAME_INVALID', rule + ' نام فعلی: «' + name + '».');
+  }
+
+  /**
    * Validates a set of inflated ZIP entries as a CMQ package.
    * Returns a full import report; nothing is stored here.
    */
@@ -2554,10 +2573,21 @@
     // an executable-content error per inner ZIP); the report now says what the
     // file is and names the packages inside, so the teacher imports each one.
     const rawNames = (entries || []).map((row) => String((row && row.name) || ''));
-    const innerPackages = rawNames.filter((name) => /^packages\/[^/]+\.cmq\.zip$/i.test(name));
-    const batchContainer = innerPackages.length > 0 || rawNames.indexOf('batch-manifest.json') >= 0;
+    // Ignore the optional packages/ directory marker; every actual entry below
+    // it must be one flat Finglish CMQ archive, never a Persian or nested path.
+    const packagePaths = rawNames.filter((name) => name.indexOf('packages/') === 0 && name !== 'packages/');
+    const innerPackages = packagePaths.filter((name) => /^packages\/[^/]+\.cmq\.zip$/i.test(name));
+    const batchContainer = packagePaths.length > 0 || rawNames.indexOf('batch-manifest.json') >= 0;
     const hasRootPackage = rawNames.indexOf('manifest.json') >= 0 && rawNames.indexOf('questions.json') >= 0;
     if (batchContainer && !hasRootPackage) {
+      packagePaths
+        .filter((name) => !/^packages\/[a-z0-9-]+\.cmq\.zip$/.test(name))
+        .forEach((name) => errors.push(issue(
+          'CMQ_FILENAME_INVALID',
+          'نام بستهٔ داخل ZIP مادر باید فینگلیش و در مسیر packages/ با الگوی packages/{name}.cmq.zip باشد؛ فقط حروف کوچک لاتین، ارقام لاتین و خط تیره مجازند. مسیر نامعتبر: «' + name + '».'
+        )));
+      const containerNameIssue = packageFileNameIssue(opts.fileName, true);
+      if (containerNameIssue) errors.push(containerNameIssue);
       errors.push(issue(
         'BATCH_CONTAINER',
         'این فایل یک ZIP مادر دسته‌ای (exam-batch) است، نه یک بستهٔ CMQ. هر بستهٔ داخل packages/ را جداگانه در همین صفحه وارد کنید' +
@@ -2565,6 +2595,8 @@
       ));
       return report(errors, warnings, null, [], new Map(), ignored);
     }
+    const packageNameIssue = packageFileNameIssue(opts.fileName, false);
+    if (packageNameIssue) return report([packageNameIssue], warnings, null, [], new Map(), ignored);
 
     (entries || []).forEach((entry) => {
       const name = checkEntryName(entry.name, errors, warnings, ignored);

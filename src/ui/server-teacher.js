@@ -2686,7 +2686,7 @@
       reportHost.appendChild(busy);
       try {
         const bytes = await D.readFileBuffer(file);
-        const parsed = await CM.CMQ.validatePackage(bytes);
+        const parsed = await CM.CMQ.validatePackage(bytes, { fileName: String(file.name || '') });
         // Oversized package images are re-encoded here when the browser can, so
         // they are not silently dropped from the reviewed question.
         if (parsed.ok && CM.CMQ.optimizeAssets) await CM.CMQ.optimizeAssets(parsed);

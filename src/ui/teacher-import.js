@@ -239,7 +239,7 @@
     host.appendChild(busy);
     try {
       const bytes = await D.readFileBuffer(file);
-      const result = await Q.validatePackage(bytes);
+      const result = await Q.validatePackage(bytes, { fileName: name });
       // Oversized package images are re-encoded here when the browser can, so
       // they are not silently dropped from the reviewed question.
       if (result.ok && Q.optimizeAssets) await Q.optimizeAssets(result);
