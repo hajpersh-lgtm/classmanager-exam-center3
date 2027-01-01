@@ -184,20 +184,18 @@ function compareRunOrder(left, right) {
 /**
  * A failed/cancelled workflow attempt may still have published: the host cron
  * can apply an uploaded package after Actions timed out waiting for its report.
- * It counts only when the signed host state names this exact attempt and commit,
- * and GitHub independently proves owner authorization, exact-commit CI,
- * package validation and successful FTPS upload.
+ * It counts only when the signed deployment pointer names this exact attempt
+ * and commit, and GitHub independently proves owner authorization, exact-commit
+ * CI, package validation and successful FTPS upload. Later failed attempts may
+ * change lastResult without changing the signed deployedRun/deployedSha pair.
  */
-function signedAppliedAttemptMatches(run, payload) {
+function signedDeployedAttemptMatches(run, payload) {
   const pair = workflowRunPair(run);
   return Boolean(
     pair &&
     payload &&
-    ['applied', 'noop'].includes(payload.lastResult) &&
     payload.deployedRun === pair &&
-    payload.lastWorkflowRun === pair &&
-    payload.deployedSha === run.headSha &&
-    payload.lastCommit === run.headSha
+    payload.deployedSha === run.headSha
   );
 }
 
@@ -219,7 +217,7 @@ function classifyRun(run, contract, payload) {
   }
 
   if (!['failure', 'cancelled'].includes(run.conclusion)) return NOT_A_DEPLOYMENT;
-  if (!signedAppliedAttemptMatches(run, payload)) return NOT_A_DEPLOYMENT;
+  if (!signedDeployedAttemptMatches(run, payload)) return NOT_A_DEPLOYMENT;
   if (!Array.isArray(run.jobs)) return UNCONFIRMED;
 
   const validationJob = run.jobs.find((entry) => entry && entry.name === contract.validationJobName);
@@ -245,8 +243,8 @@ function classifyRun(run, contract, payload) {
 /**
  * Binds the signed host state to GitHub's publish-attempt history. A failed
  * Actions attempt is recognized as a deployment only when the host's signed
- * applied/noop state and the same attempt's owner-gated successful upload
- * steps corroborate it. A matching SHA by itself is never sufficient.
+ * deployedRun/deployedSha pair and the same attempt's owner-gated successful
+ * upload steps corroborate it. A matching SHA by itself is never sufficient.
  */
 export function runHistoryProblem(payload, runs, currentRunId, contract = readPublishContract(), currentRunAttempt = null) {
   if (contract.problem) return contract.problem;
