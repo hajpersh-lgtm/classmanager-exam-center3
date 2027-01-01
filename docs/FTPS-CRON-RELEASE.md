@@ -683,9 +683,10 @@ Set these in the cron command only if the host differs from the defaults — exc
    risk report, which is exactly the place a wrong value would hurt: a hand-written file could claim
    the target commit is already deployed and hide a migration change. The Ed25519 signature (with a
    key the FTP account cannot reach), the `sequence`/`stateId`/`issuedAt` fields, and the requirement
-   that the state name the newest publish run whose publish job really ran and succeeded all close
-   that hole: an edited, truncated, replayed or unsigned mirror is "no baseline", which is High Risk,
-   never low risk. The baseline must also still be an ancestor of the published commit.
+   that the state name the newest confirmed publish attempt (with failed attempts accepted only when
+   the exact signed `deployedRun`/`deployedSha` pair and owner-gated successful upload steps agree)
+   all close that hole: an edited, truncated, replayed or unsigned mirror is "no baseline", which is
+   High Risk, never low risk. The baseline must also still be an ancestor of the published commit.
    The migration gate reads the same way: if the `git diff` of the migration files against that
    baseline fails, the change set is unknown and the gate stays closed — a failed diff is never an
    empty one.
