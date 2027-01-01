@@ -3,8 +3,10 @@
  * Path 3 — the local preview before any upload.
  *
  * The file is untrusted code, so the test pins the isolation itself: an opaque
- * origin (no `allow-same-origin`), a policy inside the document that forbids
- * every network request, package assets inlined instead of fetched, bridge
+ * origin (no `allow-same-origin`), a policy inside the document —
+ * «CSP درخواست‌های مربوط به منابع و اتصال‌های شبکه را محدود می‌کند؛ اما امکان
+ * هدایت خود iframe را نمی‌توان به‌طور مطلق مسدود کرد.» — package assets inlined
+ * instead of fetched, bridge
  * messages accepted only from that exact frame with both this preview's nonce
  * and its attempt id, `meta refresh` and link navigation stopped inside the
  * document, and the object URL released when the preview closes. It also pins
