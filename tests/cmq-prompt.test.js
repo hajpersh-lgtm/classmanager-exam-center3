@@ -308,7 +308,7 @@ test('student-facing explanations are clear, source-free and format maths left-t
     assert.match(text, /تمام عبارت‌ها و فرمول‌های ریاضی باید داخل delimiters ریاضی مستقل با \$\.\.\.\$ یا \$\$\.\.\.\$\$ قرار بگیرند/);
     assert.match(text, /چپ‌به‌راست و با ترتیب استاندارد ریاضی/);
     assert.match(text, /ترتیب عملوندها و عملگرها را هرگز برای راست‌چین شدن متن فارسی برعکس نکن/);
-    assert.ok(text.includes('$39\\times 2+1=79
+    assert.ok(text.includes(String.fromCharCode(36) + '39' + '\\times 2+1=79' + String.fromCharCode(36)));
     assert.doesNotMatch(text, /روش تبدیل را در explanation کوتاه توضیح بده/);
   }
 });
