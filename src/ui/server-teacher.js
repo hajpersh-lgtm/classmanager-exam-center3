@@ -2509,6 +2509,22 @@
     return CM.CMQ.toServerPayload(draft, report);
   }
 
+  /**
+   * The first few messages of a package, an approval or an import, in one line.
+   *
+   * It is shared by the import screen (a rejected package, the questions that
+   * could not be converted) and the review screen (the package's own warnings,
+   * the warnings of an approval, the images an import could not carry), so it
+   * belongs to the module rather than to one of those screens.
+   */
+  function messages(rows) {
+    return (rows || [])
+      .slice(0, 3)
+      .map((row) => (typeof row === 'string' ? row : (row && row.message) || ''))
+      .filter(Boolean)
+      .join(' — ');
+  }
+
   function copyText(text) {
     const done = () => D.toast('متن کپی شد.', 'success');
     if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
@@ -2665,14 +2681,6 @@
       }
       action();
     };
-
-    function messages(rows) {
-      return (rows || [])
-        .slice(0, 3)
-        .map((row) => (typeof row === 'string' ? row : (row && row.message) || ''))
-        .filter(Boolean)
-        .join(' — ');
-    }
 
     async function handleFile(file) {
       const autoGradeOnly = promptChoice.checked === true;
