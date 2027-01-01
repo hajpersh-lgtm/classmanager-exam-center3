@@ -45,6 +45,19 @@
       : '';
   }
 
+  /**
+   * A value of the result sheet as the student reads it.
+   *
+   * The answer sheet carries formulas like every other surface — «عدد بعدی»,
+   * a fraction, a calculation — so its text goes through the same renderer the
+   * question does instead of being printed with its delimiters. A value that is
+   * not a string (a list of accepted answers, a pair) is printed as it is.
+   */
+  function resultMathText(value, props) {
+    if (typeof value !== 'string') return h('span', { text: String(value == null ? '' : value) });
+    return D.mathText(value, Object.assign({ tag: 'span', class: 'math-text' }, props || {}));
+  }
+
   function currentStudent() {
     const id = CM.auth.getStudentId();
     if (!id) return null;
@@ -157,10 +170,10 @@
         detail.feedback ? D.notice('بازخورد معلم: ' + detail.feedback, 'info') : null
       ),
       ...detail.answers.map((answer, index) => h('div', { class: 'question-preview' },
-        h('h4', { text: U.faNum(index + 1) + '. ' + answer.questionText + ' (' + U.faNum(answer.points) + ' نمره)' }),
+        D.mathText(U.faNum(index + 1) + '. ' + answer.questionText + ' (' + U.faNum(answer.points) + ' نمره)', { tag: 'h4', class: 'math-text' }),
         D.formulas(answer),
-        h('div', { class: 'small' }, h('b', { text: 'پاسخ شما: ' }), answer.answer),
-        h('div', { class: 'small muted', style: { marginTop: '4px' } }, h('b', { text: 'پاسخ صحیح: ' }), answer.correctAnswer || '—'),
+        h('div', { class: 'small' }, h('b', { text: 'پاسخ شما: ' }), resultMathText(answer.answer)),
+        h('div', { class: 'small muted', style: { marginTop: '4px' } }, h('b', { text: 'پاسخ صحیح: ' }), resultMathText(answer.correctAnswer || '—')),
         h('div', { class: 'inline', style: { marginTop: '6px' } },
           D.badge(answer.isCorrect === true ? 'صحیح' : answer.isCorrect === false ? 'نادرست' : 'تصحیح دستی', answer.isCorrect === true ? 'green' : answer.isCorrect === false ? 'red' : 'gray'),
           h('span', { class: 'small muted', text: U.faNum(answer.earned) + ' از ' + U.faNum(answer.points) + ' نمره' })
@@ -183,8 +196,13 @@
           : null,
         answer.feedback ? h('div', { class: 'notice', style: { marginTop: '8px' }, text: 'بازخورد: ' + answer.feedback }) : null,
         // Only an explanation that teaches the subject is shown; an extractor's
-        // note about how it built the question is review material.
-        answerExplanation(answer) ? h('div', { class: 'notice', style: { marginTop: '8px' }, text: 'توضیح: ' + answerExplanation(answer) }) : null
+        // note about how it built the question is review material. What is left
+        // is the student's answer sheet, so its formulas are typeset here too.
+        answerExplanation(answer)
+          ? h('div', { class: 'notice', style: { marginTop: '8px' } },
+            h('div', { class: 'small' }, h('b', { text: 'توضیح:' })),
+            D.mathText(answerExplanation(answer), { class: 'math-text' }))
+          : null
       ))
     ]);
   }

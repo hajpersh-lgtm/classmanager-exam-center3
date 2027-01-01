@@ -200,6 +200,8 @@ test('the original-type mode still preserves essays and short answers', () => {
   assert.match(keep, /سؤال تشریحی را به نوع دیگری تبدیل نکن/);
   assert.match(keep, /answer\.value سؤال تشریحی را null و answer\.provenance را "unknown" بگذار/);
   assert.match(keep, /سؤال پاسخ کوتاه را به نوع دیگری تبدیل نکن/);
+  assert.match(keep, /توضیح مستقل و دانش‌آموزپسند در فیلد explanation/);
+  assert.doesNotMatch(keep, /آن را در فیلد explanation استخراج کن/);
   assert.match(keep, /- essay:/);
   assert.match(keep, /- short_answer:/);
   assert.notEqual(keep, prompt.build());
@@ -293,11 +295,34 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.4.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.4.0');
+test('prompt version 3.5.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.5.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
+
+test('student-facing explanations are clear, source-free and format maths left-to-right in both modes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.match(text, /## توضیح آموزشی قابل نمایش به دانش‌آموز \(قاعدهٔ قطعی\)/);
+    assert.match(text, /فیلد explanation متن نهایی‌ای است که ممکن است پس از انتشار نتیجه مستقیماً به دانش‌آموز نمایش داده شود/);
+    assert.match(text, /هرگز در explanation به «پاسخ‌نامه»، «کلید پاسخ»، شمارهٔ صفحه، PDF، فایل، سند یا منبع استخراج ارجاع نده/);
+    assert.match(text, /منشأ پاسخ، شمارهٔ صفحه، روش تبدیل سؤال، میزان اطمینان، ابهام OCR و هر توضیح دربارهٔ کار مدل را فقط در بخش داخلی\/گزارش مربوط ثبت کن/);
+    assert.match(text, /با \$\.\.\.\$ برای فرمول درون‌خطی یا \$\$\.\.\.\$\$ برای فرمول مستقل محصور کن/);
+    assert.match(text, /چپ‌به‌راست و با ترتیب استاندارد ریاضی/);
+    assert.match(text, /ترتیب عملوندها و عملگرها را هرگز برای راست‌چین شدن متن فارسی برعکس نکن/);
+    assert.ok(text.includes(String.fromCharCode(36) + '39' + '\\times 2+1=79' + String.fromCharCode(36)));
+    // A display formula keeps a line of its own, and a written calculation stays
+    // real LaTeX instead of degrading to OCR text or «عدد/عدد».
+    assert.match(text, /فرمول مستقل یا چندخطی را در خط جداگانه و بین دو \$\$ بگذار/);
+    assert.match(text, /کسر را با \\frac بنویس، توان را با \^ و پرانتزها را کامل بگذار/);
+    assert.ok(
+      text.includes(String.fromCharCode(36, 36) + '39 \\times 2 + 1 = 79' + String.fromCharCode(36, 36)),
+      'the worked example shows the display formula between the Persian sentences'
+    );
+    assert.doesNotMatch(text, /روش تبدیل را در explanation کوتاه توضیح بده/);
+  }
+});
+
 
 test('the prompt declares the package version the reader exports', () => {
   // One package-format version in code: the prompt reads it from the reader, so
