@@ -8,7 +8,8 @@ snapshot and the student's paper — without being re-typed or re-uploaded.
 Status: implemented and covered by `tests/math-text.test.js`, `tests/math-keys.test.js`,
 `tests/formula-surfaces.test.js`, `tests/question-images.test.js`,
 `tests/question-images-field.test.js`, `tests/question-bank-image-retention.test.js`,
-`tests/cmq-question-images.test.js` and `tests/cmq-prompt.test.js`.
+`tests/cmq-question-images.test.js`, `tests/cmq-prompt.test.js` and
+`tests/answer-sheet-math.test.js`.
 
 ## 1. The stored text is plain text with formulas marked
 
@@ -107,7 +108,7 @@ delete a question's pictures (`tests/question-bank-image-retention.test.js`).
 
 ## 4. CMQ extraction
 
-Prompt version **3.4.0** (`src/core/cmq-prompt.js`) states the rules the importer
+Prompt version **3.4.1** (`src/core/cmq-prompt.js`) states the rules the importer
 enforces:
 
 - keep every formula in place inside the question text, `$…$` when it sits in a
@@ -117,6 +118,35 @@ enforces:
 - extract the real picture into `assets/`, name it in that question's own `assets`, and
   give it a short Persian `alt`; never generate or guess a substitute picture;
 - a question that needs a figure and has none keeps its warning and a low confidence.
+
+### The answer sheet the student reads
+
+`explanation` is the answer sheet, not a note for the teacher, so one block
+(«پاسخ‌نامهٔ دانش‌آموز», both prompt modes) states what it must be:
+
+- written for the student: simple, fluent, matched to the grade, explaining the steps
+  of the method instead of reporting what the document said;
+- never a reference to the source — «پاسخ‌نامهٔ صفحهٔ ۳ می‌گوید»، «در فایل PDF آمده است»،
+  «طبق سند بارگذاری‌شده»، «در تصویر مشاهده می‌کنیم» and every note about the conversion,
+  the model or the prompt are refused by name; those belong in `warnings`;
+- every formula in its place: `$…$` inside the sentence, `$$…$$` on its own line, the
+  expression written in standard mathematical order (left to right), never re-ordered
+  by hand to make it look right in a right-to-left paragraph.
+
+The importer enforces the same rule it already applied to conversion notes
+(`INTERNAL_NOTE_PATTERNS` in `src/core/cmq.js`): an explanation that points at a page,
+file, source or picture is kept as the review note and never released to the student
+(`tests/cmq-explanation-release.test.js`).
+
+### Direction on screen
+
+The direction belongs to the renderer, not to the screen: `.math-inline` and
+`.math-formula` carry `direction: ltr; unicode-bidi: isolate`, so a formula is
+left-to-right in any container, while `.math-text` stays `direction: rtl` for the
+Persian prose around it. The answer sheet is rendered through the same helper as the
+question (`D.mathText`) on the student's result and in the teacher's preview, so a
+`$$…$$` block is typeset instead of reaching the reader as raw source
+(`tests/answer-sheet-math.test.js`).
 
 The importer validates the same rules: a path the package names but does not carry is a
 hard error (`ASSET_MISSING`), a question marked `imageNeeded` with no picture gets

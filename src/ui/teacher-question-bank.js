@@ -824,7 +824,7 @@
       metaChips(row),
       optionsView(row),
       h('div', { class: 'notice notice-info bank-answer' }, h('span', { text: 'کلید پاسخ: ' + answerKeyText(row) })),
-      row.explanation ? h('p', { class: 'muted bank-explanation', text: 'توضیح: ' + row.explanation }) : null,
+      row.explanation ? D.mathText('توضیح: ' + row.explanation, { class: 'muted bank-explanation math-text' }) : null,
       D.assetGallery(row.assets, { alt: 'تصویر سؤال' }),
       h('div', { class: 'bank-detail-foot' }, D.badge(U.faNum(row.points || 1) + ' نمره', 'violet'), row.reportCount ? D.badge(U.faNum(row.reportCount) + ' گزارش', 'orange') : null)
     ]);

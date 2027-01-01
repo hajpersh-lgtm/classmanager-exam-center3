@@ -111,6 +111,25 @@ test('the note marker is about the question, not about the subject', () => {
   assert.equal(isNote(null), false);
 });
 
+test('an answer sheet that points at the document is not released to the student', () => {
+  const release = CM.CMQ.releaseableExplanation;
+  const isNote = CM.CMQ.isInternalExtractionNote;
+  const sources = [
+    'پاسخ‌نامهٔ صفحهٔ ۳ می‌گوید هر عدد دو برابر شده و با ۱ جمع می‌شود؛ بنابراین ۳۹ × ۲ + ۱ = ۷۹.',
+    'در فایل PDF آمده است که نیرو برابر جرم ضرب در شتاب است.',
+    'طبق سند بارگذاری‌شده، پاسخ ۷۹ است.',
+    'در تصویر مشاهده می‌کنیم که دو خط موازی‌اند.'
+  ];
+  sources.forEach((text) => {
+    assert.equal(isNote(text), true, 'a source reference is review material: ' + text);
+    assert.equal(release({ explanation: text }), '', 'it never becomes student feedback');
+  });
+  // A lesson about files or a transformation is subject matter, not a note.
+  ['اطلاعات در فایل ذخیره می‌شود و بعد بازیابی می‌گردد.', 'انرژی پتانسیل به انرژی جنبشی تبدیل شده است.'].forEach((text) => {
+    assert.equal(isNote(text), false, 'the subject itself is still explained: ' + text);
+  });
+});
+
 test('a teacher-written explanation is marked as their own', async () => {
   const { draft } = await draftFrom(LEAKED_NOTE);
   const patched = CM.CMQ.applyDraftPatch(draft, { explanation: REAL_EXPLANATION });

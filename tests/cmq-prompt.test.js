@@ -293,10 +293,42 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.4.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.4.0');
+test('prompt version 3.4.1 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.4.1');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
+});
+
+test('the answer sheet is written for the student, in both modes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.ok(text.includes('## پاسخ‌نامهٔ دانش‌آموز (قاعدهٔ قطعی)'), 'one answer-sheet block reaches every mode');
+    // The field the student reads is the answer sheet, not a note for the teacher.
+    assert.match(text, /فیلد explanation همان پاسخ‌نامه‌ای است که دانش‌آموز پس از آزمون می‌خواند/);
+    assert.match(text, /زبان ساده، روان و متناسب با پایهٔ تحصیلی/);
+    assert.match(text, /گام‌به‌گام توضیح بده تا دانش‌آموز بتواند حل را یاد بگیرد/);
+    // Naming the source, the page, the file or the process is refused by name.
+    assert.match(text, /«پاسخ‌نامهٔ صفحهٔ ۳ می‌گوید»/);
+    assert.match(text, /«در فایل PDF آمده است»/);
+    assert.match(text, /«طبق سند بارگذاری‌شده»/);
+    assert.match(text, /«در تصویر مشاهده می‌کنیم»/);
+    assert.match(text, /هرگز به منبع، فایل، صفحه، تصویر یا فرایند تولید اشاره نکن/);
+    assert.match(text, /روش تبدیل، منشأ پاسخ، شمارهٔ صفحه، نام فایل و هر یادداشت کاری خودت را در warnings/);
+    // The direction rule: prose stays Persian, the calculation keeps its order.
+    assert.match(text, /فرمول مستقل را در خط جداگانه و بین دو \$\$ بگذار/);
+    assert.match(text, /همیشه به ترتیب استاندارد ریاضی و از چپ به راست/);
+    assert.match(text, /ترتیب نمادها را دستی جابه‌جا نکن/);
+  }
+  // The worked example is the one the rule is written around.
+  assert.ok(prompt.build().includes('$$39 \\times 2 + 1 = 79$$'), 'the good example is in the prompt');
+  assert.match(prompt.build(), /مثال نادرست: «پاسخ‌نامهٔ صفحهٔ ۳ می‌گوید/);
+});
+
+test('no prompt section sends the extraction note into the answer sheet', () => {
+  const auto = prompt.build();
+  assert.doesNotMatch(auto, /روش تبدیل را در explanation/);
+  assert.match(auto, /روش تبدیل را در warnings همان سؤال بنویس/);
+  const keep = prompt.build({ autoGradeOnly: false });
+  assert.match(keep, /آن را در فیلد explanation و به شکل پاسخ‌نامهٔ دانش‌آموز/);
 });
 
 test('the prompt declares the package version the reader exports', () => {

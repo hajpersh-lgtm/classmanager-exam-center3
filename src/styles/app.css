@@ -1076,7 +1076,13 @@ input.runner-answer { min-height: 48px; }
 /* Typeset formula blocks (bundled KaTeX). The block is LTR while the question
    around it stays RTL; a long formula scrolls instead of overflowing. */
 .math-formulas { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 10px; }
-.math-formula { direction: ltr; text-align: left; background: #f5f2fb; border: 1px solid #ece5f7; border-radius: 8px; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; }
+/* The direction belongs to the renderer's own nodes, not to the screen they sit
+   on: a formula is left-to-right wherever it appears, and the Persian text
+   around it keeps its own right-to-left direction. `isolate` is what stops the
+   bidi algorithm from reordering numbers, operators, brackets and `=` next to
+   Persian words. */
+.math-inline { direction: ltr; unicode-bidi: isolate; display: inline-block; vertical-align: middle; max-width: 100%; }
+.math-formula { direction: ltr; unicode-bidi: isolate; text-align: left; background: #f5f2fb; border: 1px solid #ece5f7; border-radius: 8px; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; }
 .math-formula .katex-display { margin: 0; }
 .math-formula .katex { font-size: 1.15em; }
 .math-fallback { display: block; margin: 0; background: transparent; padding: 0; }
@@ -3484,7 +3490,6 @@ input.runner-answer { min-height: 48px; }
  * scrolls inside its own box instead of widening the page.
  */
 .math-text { direction: rtl; text-align: right; white-space: pre-wrap; overflow-wrap: anywhere; }
-.math-text .math-inline { direction: ltr; unicode-bidi: isolate; display: inline-block; vertical-align: middle; max-width: 100%; }
 .math-text .math-inline .katex { font-size: 1.05em; }
 .math-text .math-inline .math-fallback { display: inline-block; max-width: 100%; overflow-x: auto; }
 .math-text > .math-formula { margin: 8px 0; }
@@ -3507,7 +3512,6 @@ input.runner-answer { min-height: 48px; }
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .math-field-preview:empty { display: none; }
-.math-field-preview .math-inline { direction: ltr; unicode-bidi: isolate; display: inline-block; vertical-align: middle; max-width: 100%; }
 .math-field-preview .math-formula { margin: 6px 0; }
 .math-keyboard {
   border: 1px solid var(--brand-100); border-radius: 12px; background: #fff; padding: 8px;

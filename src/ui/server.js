@@ -906,22 +906,18 @@
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
         h('p', { text: answer.text }),
         D.formulas(answer),
-        h('p', {
-          class: 'muted',
-          text:
-            'پاسخ شما: ' +
-            (answer.answerText != null && answer.answerText !== ''
-              ? answer.answerText
-              : typeof answer.answer === 'string'
-                ? answer.answer
-                : JSON.stringify(answer.answer == null ? '' : answer.answer))
-        }),
+        sheetLine('پاسخ شما: ',
+          answer.answerText != null && answer.answerText !== ''
+            ? answer.answerText
+            : typeof answer.answer === 'string'
+              ? answer.answer
+              : JSON.stringify(answer.answer == null ? '' : answer.answer)),
         statementBlock(answer),
-        answer.correctAnswer ? h('p', { class: 'muted', text: 'پاسخ صحیح: ' + answer.correctAnswer }) : null,
+        answer.correctAnswer ? sheetLine('پاسخ صحیح: ', answer.correctAnswer) : null,
         // A note that belongs to this answer alone (an adjusted question) stays
         // with it; the note written for the whole sheet was already shown above.
         answer.feedback && answer.feedback !== sheetNote ? h('p', { class: 'muted', text: 'نظر معلم: ' + answer.feedback }) : null,
-        studentExplanation(answer) ? h('p', { class: 'muted', text: 'توضیح: ' + studentExplanation(answer) }) : null
+        studentExplanation(answer) ? sheetLine('توضیح: ', studentExplanation(answer)) : null
       ));
     });
   }
@@ -1007,6 +1003,18 @@
     return CM.CMQ && typeof CM.CMQ.releaseableExplanation === 'function'
       ? CM.CMQ.releaseableExplanation(answer)
       : '';
+  }
+
+  /**
+   * One line of the answer sheet the student reads.
+   *
+   * The sheet carries formulas like every other surface — a calculation, a
+   * fraction, an answer written in LaTeX — so its text goes through the same
+   * renderer the question does, instead of reaching the student with its `$`
+   * delimiters and an order the bidi algorithm chose.
+   */
+  function sheetLine(label, value) {
+    return D.mathText(label + String(value == null ? '' : value), { class: 'muted math-text' });
   }
 
   function renderAttempt(attempt) {
