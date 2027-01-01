@@ -20,9 +20,11 @@
  *    sentence after it to its left;
  *  - the same holds at a 375px phone width, with no sideways scrolling.
  *
- * The run needs a Chrome/Chromium binary (`CHROME_BIN` or one on PATH) and is
- * skipped with a clear message when the machine has none, so the ordinary
- * `npm test` run stays browser-free.
+ * The run needs a Chrome/Chromium binary (`CHROME_BIN` or one on PATH) and fails
+ * with that message when the machine has none: this test is the only proof of
+ * the fix, so it never skips itself out of a green run. The browser is found the
+ * same way `tests/browser/katex-production.test.js` finds it, and the ordinary
+ * `npm test` run stays browser-free because it only runs `tests/*.test.js`.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -147,7 +149,8 @@ function findChrome() {
     const result = spawnSync(candidate, ['--version'], { encoding: 'utf8' });
     if (result.status === 0) return candidate;
   }
-  return null;
+  // No skip: a machine without a browser cannot prove the fix, so it fails.
+  throw new Error('No Chrome/Chromium executable found. The CI runner must provide CHROME_BIN or a Chrome binary on PATH.');
 }
 
 function contentType(filePath) {
@@ -346,7 +349,6 @@ function assertSequence(state, label) {
 
 test('a plain number sequence stays isolated inside a right-to-left sentence', { timeout: 180000 }, async () => {
   const chromePath = findChrome();
-  assert.ok(chromePath, 'no Chrome/Chromium binary found: set CHROME_BIN to run the sequence direction browser test');
 
   const server = createServer();
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

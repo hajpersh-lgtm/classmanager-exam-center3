@@ -200,6 +200,13 @@ jobs:
         run: deploy/cpanel/build.sh
       - name: Run real Chromium test for deferred KaTeX under Production CSP
         run: node --test tests/browser/katex-production.test.js
+      # The number sequence direction is a rendering rule too, so only a real
+      # engine proves it. This runs beside the KaTeX check, on the same runner
+      # and through the same browser discovery (CHROME_BIN, else Chrome or
+      # Chromium on PATH), and the test fails rather than skipping when the
+      # runner has no browser: it is the only proof of this fix.
+      - name: Run real Chromium test for the number sequence direction
+        run: node --test tests/browser/cmq-sequence-direction.test.js
       - name: Verify the static cache policy over HTTP
         run: node --test backend/dist/test/production-cache-headers.test.js
       - name: Assert the release tree
