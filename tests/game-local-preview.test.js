@@ -391,13 +391,20 @@ test('a click on a link inside the preview is blocked; in-page anchors still wor
   assert.equal(CM.gameLocalPreview.blockLinkClick(event(anchor('#step-2'))), false, 'an in-page anchor stays usable');
   assert.equal(blocked, 2);
 
+  const area = (href) => ({ tagName: 'AREA', getAttribute: (name) => (name === 'href' ? href : null), parentNode: null });
+  assert.equal(CM.gameLocalPreview.blockLinkClick(event(area('https://evil.example/map-target'))), true, 'an external image-map area is stopped');
+  assert.equal(blocked, 3);
+
+  assert.equal(CM.gameLocalPreview.blockLinkClick(event(area('#map-section'))), false, 'an in-page image-map area stays usable');
+  assert.equal(blocked, 3);
+
   const inside = { tagName: 'SPAN', parentNode: anchor('page2.html') };
   assert.equal(CM.gameLocalPreview.blockLinkClick(event(inside)), true, 'a click inside the link is the same navigation');
-  assert.equal(blocked, 3);
+  assert.equal(blocked, 4);
 
   assert.equal(CM.gameLocalPreview.blockLinkClick(event({ tagName: 'DIV', parentNode: null })), false);
   assert.equal(CM.gameLocalPreview.blockLinkClick({}), false);
-  assert.equal(blocked, 3);
+  assert.equal(blocked, 4);
 });
 
 test('the preview does not promise more than the browser can guarantee', async () => {
