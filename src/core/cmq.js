@@ -854,6 +854,26 @@
     return text;
   }
 
+  /**
+   * The visible form of one string a student may read.
+   *
+   * Every visible field of a package — the question, its options, the grouped
+   * statements, the pairs of a matching question, the accepted answers and the
+   * explanation — goes through the shared normalizer, so the same text is
+   * written the same way wherever it appears: Persian digits, a real ellipsis
+   * instead of `\ldots`, and a formula that keeps its delimiters and its own
+   * left-to-right order. What could not be repaired with certainty is returned
+   * unchanged together with a finding, so the teacher sees it in review rather
+   * than the student seeing raw code (src/core/cmq-visible-text.js).
+   */
+  function visibleText(value, findings, label) {
+    const source = String(value == null ? '' : value);
+    if (!source.trim() || !CM.cmqVisibleText) return source;
+    const result = CM.cmqVisibleText.normalize(source, { label: label });
+    result.findings.forEach((finding) => findings.push(finding));
+    return result.text;
+  }
+
   function normalizeQuestion(raw, index, ctx) {
     const warnings = [];
     const invalid = [];
@@ -885,11 +905,15 @@
       warnings.push(issue('TYPE_NOT_GRADABLE', 'نوع «' + CMQ_TYPES[questionType] + '» در این نسخه تصحیح خودکار نمی‌شود؛ پیش از تأیید، نوع سؤال را تغییر دهید یا آن را حذف کنید.', 'warn'));
     }
 
-    const text = U.safeText(q.text || '', LIMITS.maxQuestionText);
+    // Every visible string of this question is normalized once, here, and the
+    // findings it produced are reported on the question below.
+    const visibleFindings = [];
+    const text = visibleText(U.safeText(q.text || '', LIMITS.maxQuestionText), visibleFindings, 'متن سؤال');
     if (!text) invalid.push(issue('QUESTION_TEXT_MISSING', 'متن سؤال خالی است.', 'error'));
 
     const rawOptions = Array.isArray(q.options) ? q.options : [];
-    const options = optionTexts(rawOptions) || [];
+    const options = (optionTexts(rawOptions) || [])
+      .map((option, optionIndex) => visibleText(option, visibleFindings, 'گزینهٔ ' + U.faNum(optionIndex + 1)));
     const needsOptions = questionType === 'single_choice' || questionType === 'multiple_select';
     if (needsOptions) {
       if (options.length < 2) invalid.push(issue('OPTIONS_INVALID', 'سؤال گزینه‌ای باید حداقل دو گزینه داشته باشد.', 'error'));
@@ -938,7 +962,11 @@
       q.statements.forEach((raw, statementIndex) => {
         const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
         const label = U.faNum(statementIndex + 1);
-        const statementText = U.safeText(row.text != null ? row.text : row.statement, 1000);
+        const statementText = visibleText(
+          U.safeText(row.text != null ? row.text : row.statement, 1000),
+          visibleFindings,
+          'گزارهٔ ' + label
+        );
         const rawValue = row.answer !== undefined ? row.answer : (row.value !== undefined ? row.value : row.correct);
         let statementCorrect = null;
         if (rawValue === true || rawValue === 'true' || rawValue === 'درست') statementCorrect = true;
@@ -1058,6 +1086,27 @@
     // student: an extraction note stays with the review, an explanation of the
     // subject travels as the question's explanation.
     const extractedExplanation = splitExtractedExplanation(q.explanation || q.rubric || '');
+    // A note that points at the document instead of teaching the subject is
+    // kept for the review and never released — and the teacher is told why the
+    // student will see no explanation, instead of an empty field appearing
+    // without an explanation of its own.
+    if (extractedExplanation.explanationSource === 'extraction_note') {
+      warnings.push(issue(
+        'EXPLANATION_SOURCE_NOTE',
+        'توضیح ارسالی به فرایند استخراج یا پاسخ‌نامه ارجاع می‌دهد و برای دانش‌آموز منتشر نمی‌شود؛ آن را به شکل آموزش مستقیم موضوع بازنویسی کنید.',
+        'warn'
+      ));
+    }
+
+    // One warning per distinct visible-text finding: the same stray command in
+    // four options is one thing to repair, not four lines of review noise.
+    const seenVisibleFindings = new Set();
+    visibleFindings.forEach((finding) => {
+      const key = finding.code + '|' + finding.message;
+      if (seenVisibleFindings.has(key)) return;
+      seenVisibleFindings.add(key);
+      warnings.push(issue(finding.code, finding.message, finding.severity));
+    });
 
     const draft = {
       id: null,
@@ -1076,12 +1125,20 @@
       answerValueStated: statements.length > 0 && answer.value !== undefined && answer.value !== null && answer.value !== '',
       correctIndexes: normalized.correctIndexes || [],
       statements: statements,
-      pairs: normalized.pairs || [],
+      // The two columns of a matching question and the accepted forms of a
+      // written answer are read by the student too, so they are written the
+      // same way as the question itself.
+      pairs: (normalized.pairs || []).map((pair) => ({
+        id: pair.id,
+        left: visibleText(pair.left, visibleFindings, 'جفت تطبیقی'),
+        right: visibleText(pair.right, visibleFindings, 'جفت تطبیقی')
+      })),
       shuffleRight: false,
       numericAnswer: normalized.numericAnswer == null ? null : normalized.numericAnswer,
       tolerance: 0,
       caseSensitive: false,
-      acceptedAnswers: normalized.acceptedAnswers || [],
+      acceptedAnswers: (normalized.acceptedAnswers || [])
+        .map((answer) => visibleText(answer, visibleFindings, 'پاسخ')),
       points: points,
       scoreState: scoreState,
       scoreRaw: scored.state === 'ok' ? null : scoreRaw,
@@ -1091,7 +1148,7 @@
       lesson: lessonRange.lesson,
       lessonTo: lessonRange.lessonTo,
       difficulty: difficulty,
-      explanation: extractedExplanation.explanation,
+      explanation: visibleText(extractedExplanation.explanation, visibleFindings, 'توضیح'),
       // An extraction note is review material: it stays in the review and the
       // student's result never receives it (see releaseableExplanation).
       qcNote: extractedExplanation.qcNote,

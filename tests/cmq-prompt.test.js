@@ -295,8 +295,8 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.5.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.5.0');
+test('prompt version 3.6.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.6.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
 });
@@ -310,19 +310,70 @@ test('student-facing explanations are clear, source-free and format maths left-t
     assert.match(text, /با \$\.\.\.\$ برای فرمول درون‌خطی یا \$\$\.\.\.\$\$ برای فرمول مستقل محصور کن/);
     assert.match(text, /چپ‌به‌راست و با ترتیب استاندارد ریاضی/);
     assert.match(text, /ترتیب عملوندها و عملگرها را هرگز برای راست‌چین شدن متن فارسی برعکس نکن/);
-    assert.ok(text.includes(String.fromCharCode(36) + '39' + '\\times 2+1=79' + String.fromCharCode(36)));
+    assert.ok(text.includes(String.fromCharCode(36) + '۳۹' + '\\times ۲+۱=۷۹' + String.fromCharCode(36)));
     // A display formula keeps a line of its own, and a written calculation stays
     // real LaTeX instead of degrading to OCR text or «عدد/عدد».
     assert.match(text, /فرمول مستقل یا چندخطی را در خط جداگانه و بین دو \$\$ بگذار/);
     assert.match(text, /کسر را با \\frac بنویس، توان را با \^ و پرانتزها را کامل بگذار/);
     assert.ok(
-      text.includes(String.fromCharCode(36, 36) + '39 \\times 2 + 1 = 79' + String.fromCharCode(36, 36)),
+      text.includes(String.fromCharCode(36, 36) + '۳۹ \\times ۲ + ۱ = ۷۹' + String.fromCharCode(36, 36)),
       'the worked example shows the display formula between the Persian sentences'
     );
     assert.doesNotMatch(text, /روش تبدیل را در explanation کوتاه توضیح بده/);
   }
 });
 
+
+test('the answer sheet in the uploaded file outranks every other rule', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.ok(text.includes('## پاسخ‌نامهٔ منبع: مرجع اصلی و الزام‌آور (قاعدهٔ قطعی)'), 'one section states the rule in both modes');
+    assert.match(text, /همان پاسخ‌نامه مرجع اصلی تولید پاسخ است/);
+    assert.match(text, /مدل حق ندارد پاسخ متفاوت، نتیجهٔ دیگر یا روش حل دیگری را با اتکا به دانش خودش جایگزین کند/);
+    // The steps of the source solution are kept, in order.
+    assert.match(text, /همهٔ مراحل و منطق آن را به همان ترتیب حفظ کن/);
+    // Simplification is about language only.
+    assert.match(text, /فقط زبان، جمله‌بندی و واژگان آن را برای پایهٔ دانش‌آموز ساده‌تر کن/);
+    assert.match(text, /محتوای علمی، ترتیب مراحل، رابطه‌های ریاضی، اعداد، استدلال و نتیجه نباید تغییر کند/);
+    assert.match(text, /ساده‌سازی به معنای حذف مرحلهٔ مهم یا جایگزین‌کردن روش منبع با یک روش دلخواه نیست/);
+    // A final answer alone stays exactly that answer.
+    assert.match(text, /اگر پاسخ‌نامه فقط جواب نهایی دارد، همان جواب را دقیقاً نگه دار و روش حلی از خودت نساز/);
+    // Nothing is guessed, and a conflict is reported instead of silently fixed.
+    assert.match(text, /ناقص، ناخوانا، مبهم یا متناقض است، آن را با حدس یا دانش خودت کامل نکن/);
+    assert.match(text, /تعارض را گزارش کن؛ پاسخ را بی‌صدا اصلاح نکن/);
+    // Where the answer came from belongs to the teacher, not to the student.
+    assert.match(text, /اطلاعات مربوط به صفحه، فایل، PDF، OCR، مدل و فرایند تبدیل فقط در گزارش داخلی معلم/);
+    assert.match(text, /هرگز وانمود نکن که پاسخ از منبع استخراج شده است/);
+  }
+});
+
+test('visible numbers are Persian everywhere, and a formula keeps its order', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.match(text, /با ارقام فارسی \(۰ ۱ ۲ ۳ ۴ ۵ ۶ ۷ ۸ ۹\) نوشته می‌شوند/);
+    assert.match(text, /داخل فرمول هم رقم فارسی بنویس/);
+    assert.match(text, /فارسی‌بودن ارقام هرگز جهت ریاضی را تغییر نمی‌دهد/);
+    assert.match(text, /فقط ارقام عوض می‌شوند؛ هیچ عدد یا عملگری جابه‌جا و معکوس نمی‌شود/);
+    assert.match(text, /مقادیر عددی داده‌های سامانه .* همچنان عدد لاتین می‌مانند/);
+    // No LaTeX command may reach the student outside a formula.
+    assert.match(text, /هیچ دستور LaTeX خام نباید بیرون از محدودهٔ فرمول بیاید/);
+    assert.match(text, /برای سه‌نقطه از نویسهٔ … استفاده کن/);
+    assert.match(text, /«۵، ۹، ۱۳، ۱۷، …»/);
+    // The old instruction that asked for Latin digits inside formulas is gone.
+    assert.doesNotMatch(text, /داخل عبارت ریاضی از رقم‌های لاتین/);
+  }
+});
+
+test('the acceptance fixture states the source sheet, the explanation and both source shapes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.ok(text.includes('## نمونهٔ مرجع پذیرش پاسخ‌نامه (قاعدهٔ قطعی)'));
+    assert.match(text, /پاسخ نهایی: ۴۹/);
+    assert.match(text, /اختلاف هر دو جملهٔ پیاپی ۴ است/);
+    assert.match(text, /از جملهٔ اول تا جملهٔ دوازدهم، ۱۱ فاصله داریم/);
+    assert.match(text, /\$\$۵ \+ ۱۱ \\times ۴ = ۴۹\$\$/, 'the display formula is Persian and left-to-right');
+    assert.match(text, /\(۱\) منبع راه‌حل تشریحی کامل دارد؛ \(۲\) منبع فقط جواب نهایی ۴۹ را دارد/);
+    assert.match(text, /در هیچ‌کدام پاسخ نهایی یا روش معتبر منبع تغییر نمی‌کند/);
+    assert.match(text, /هیچ دستور LaTeX خام و هیچ علامت \$ بی‌جفت بیرون از فرمول در خروجی نماند/);
+  }
+});
 
 test('the prompt declares the package version the reader exports', () => {
   // One package-format version in code: the prompt reads it from the reader, so
