@@ -195,7 +195,7 @@ test('baseline history fetches the exact signed GitHub attempt and step evidence
   assert.ok(baseline.includes('steps: [.steps[]? | {name: .name, conclusion: .conclusion}]'), 'the history records per-step upload evidence');
   assert.ok(baseline.includes('--current-run-attempt "$CURRENT_RUN_ATTEMPT"'), 'only the active attempt is excluded from historical comparison');
 
-  assert.ok(verifier.includes('function signedAppliedAttemptMatches'), 'a signed state must name the exact applied attempt');
+  assert.ok(verifier.includes('function signedDeployedAttemptMatches'), 'a signed state must name the exact applied attempt');
   assert.ok(verifier.includes('payload.deployedRun === pair'), 'the host signature is bound to the exact run/attempt pair');
   assert.ok(verifier.includes('payload.lastWorkflowRun === pair'), 'the last agent result is bound to the same run/attempt pair');
   assert.ok(verifier.includes('RECOVERABLE_PUBLISH_STEPS'), 'failed attempts require successful checkout, CI, package validation and FTPS upload steps');
