@@ -459,6 +459,44 @@ test('a failed Actions attempt is a baseline only when the exact signed applied 
   assert.equal(baseline.deployedRun, deployedRun);
 });
 
+test('a later failed host-agent run does not erase the signed deployed attempt', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: '3000/3',
+    lastCommit: OTHER_COMMIT,
+    lastResult: 'failed',
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const deployedAttempt = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
+        { name: 'Checkout the exact approved commit', conclusion: 'success' },
+        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
+        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
+        { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
+      ] },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document,
+    publicKeyPem: key.publicKeyPem,
+    runs: [deployedAttempt],
+    currentRunId: '4000',
+    currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, true, baseline.problem);
+  assert.equal(baseline.baseline, COMMIT);
+  assert.equal(baseline.deployedRun, deployedRun);
+});
+
 test('a failed attempt without the successful owner-validation job is not a deployment', async () => {
   const { verifyBaseline } = await loadVerify();
   const key = newKeyPair();
