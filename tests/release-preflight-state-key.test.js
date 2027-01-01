@@ -73,6 +73,27 @@ const publishRun = (overrides = {}) => ({
 const PUBLISH_RUN_A = publishRun({ databaseId: 1000, headSha: COMMIT });
 const PUBLISH_RUN_B = publishRun({ databaseId: 2000, headSha: OTHER_COMMIT, createdAt: '2026-02-01T00:00:00Z' });
 
+const RECOVERABLE_PUBLISH_STEPS = [
+  'Checkout the exact approved commit',
+  'Wait for successful CI on this exact commit',
+  'Require the FTPS credentials',
+  'Require the release provenance signing key',
+  'Configure the FTPS client',
+  'Read and verify the deployed baseline',
+  'Build the cPanel release',
+  'Package and sign the release manifest',
+  'Assert the package answers the release health probes',
+  'Verify the package is production-eligible before upload',
+  'Read the host migration report over FTPS',
+  'Refuse an unreviewed migration change and report the risk',
+  'Upload the release over explicit FTPS',
+];
+
+const recoverableSteps = (overrides = {}) => RECOVERABLE_PUBLISH_STEPS.map((name) => ({
+  name,
+  conclusion: overrides[name] ?? 'success',
+}));
+
 /** A well-formed signed payload; `overrides` build the broken variants. */
 function statePayload(overrides = {}) {
   return {
@@ -420,10 +441,7 @@ test('a failed Actions attempt is a baseline only when the exact signed applied 
   }, key.privateKey);
 
   const steps = [
-    { name: 'Checkout the exact approved commit', conclusion: 'success' },
-    { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
-    { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
-    { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
+    ...recoverableSteps(),
     { name: 'Wait for the host agent to apply and verify the release', conclusion: 'failure' },
   ];
   const failedAppliedAttempt = publishRun({
@@ -477,12 +495,7 @@ test('a later failed host-agent run does not erase the signed deployed attempt',
     conclusion: 'failure',
     jobs: [
       { name: 'validate_dispatch', conclusion: 'success' },
-      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
-        { name: 'Checkout the exact approved commit', conclusion: 'success' },
-        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
-        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
-        { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
-      ] },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps() },
     ],
   });
   const baseline = verifyBaseline({
@@ -513,12 +526,7 @@ test('a failed attempt without the successful owner-validation job is not a depl
     attempt: 2,
     conclusion: 'failure',
     jobs: [
-      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
-        { name: 'Checkout the exact approved commit', conclusion: 'success' },
-        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
-        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
-        { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
-      ] },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps() },
     ],
   });
   const baseline = verifyBaseline({
@@ -547,12 +555,9 @@ test('a signed failed attempt still cannot anchor the baseline when FTPS upload 
     conclusion: 'failure',
     jobs: [
       { name: 'validate_dispatch', conclusion: 'success' },
-      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
-        { name: 'Checkout the exact approved commit', conclusion: 'success' },
-        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
-        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
-        { name: 'Upload the release over explicit FTPS', conclusion: 'failure' },
-      ] },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps({
+        'Upload the release over explicit FTPS': 'failure',
+      }) },
     ],
   });
   const baseline = verifyBaseline({
@@ -580,12 +585,7 @@ test('a failed run for the same commit but a different attempt cannot impersonat
     conclusion: 'failure',
     jobs: [
       { name: 'validate_dispatch', conclusion: 'success' },
-      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [
-        { name: 'Checkout the exact approved commit', conclusion: 'success' },
-        { name: 'Wait for successful CI on this exact commit', conclusion: 'success' },
-        { name: 'Verify the package is production-eligible before upload', conclusion: 'success' },
-        { name: 'Upload the release over explicit FTPS', conclusion: 'success' },
-      ] },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps() },
     ],
   });
   const baseline = verifyBaseline({
