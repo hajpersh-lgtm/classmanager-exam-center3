@@ -1829,12 +1829,12 @@ test('an old signed state replayed after a newer publish is refused', async () =
   const staleRun = signDeployedState(statePayload({ deployedSha: OTHER_COMMIT, lastCommit: OTHER_COMMIT }), privateKey);
   const staleVerdict = verifyBaseline({ document: staleRun, publicKeyPem, runs, currentRunId: '3000' });
   assert.equal(staleVerdict.baseline, null);
-  assert.match(staleVerdict.problem, /issued by publish run 1000, but the newest successful publish run is 2000/);
+  assert.match(staleVerdict.problem, /issued by publish attempt 1000\/1, but the newest confirmed publish attempt is 2000\/1/);
 
   // A run in progress cannot vouch for the state it is about to produce.
   const selfVouched = verifyBaseline({ document: replayed, publicKeyPem, runs: [PUBLISH_RUN_A], currentRunId: '1000' });
   assert.equal(selfVouched.baseline, null);
-  assert.match(selfVouched.problem, /no earlier successful publish run/);
+  assert.match(selfVouched.problem, /no earlier confirmed publish attempt/);
 
   // No history at all is not a baseline either.
   const noHistory = verifyBaseline({ document: replayed, publicKeyPem, runs: null, currentRunId: '3000' });
@@ -3620,6 +3620,7 @@ function runStateReadStep({ mode, stateDocument, publicKeyPem = '', extraEnv = {
       GH_REPO: 'owner/repo',
       GH_TOKEN: '',
       CURRENT_RUN_ID: '9999',
+      CURRENT_RUN_ATTEMPT: '1',
       FAKE_LFTP_MODE: mode,
       FAKE_LFTP_STATE_FILE: stateFile,
       ...extraEnv,

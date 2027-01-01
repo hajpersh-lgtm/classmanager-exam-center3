@@ -109,15 +109,14 @@ monotonic counter), `stateId` (random per write), `issuedAt`, `deployedRun` and 
 `previousDeployedSha`/`previousDeployedSequence` pair are what make a replayed, ambiguous or
 truncated state detectable.
 
-The workflow verifies all of that with `tools/verify-deployed-state.mjs` and the trusted public key,
-and additionally requires the state to name the **newest publish run whose publish job really ran
-and succeeded** — a record the FTP account cannot write. The anchor is job-level on purpose: a run
-can conclude `success` while its only job was skipped (not on `main`, or dispatched without the
-deploy confirmation), and such a run published nothing, so it must not invalidate the state the
-host really wrote. The workflow and job names come from `.github/workflows/publish.yml`, and a run
-whose job outcome GitHub cannot confirm is never counted as a deployment — the baseline is refused
-instead (fail-closed). Only then does `deployedSha` become the baseline the migration gate diffs
-against. A missing, forged, truncated, replayed, self-contradicting or unsigned mirror is "no
+The workflow verifies all of that with `tools/verify-deployed-state.mjs` and the trusted
+public key, then matches it to the newest confirmed publish attempt. A green publish job counts
+normally. A failed or cancelled attempt counts only when the signed `deployedRun`/`deployedSha`
+pair names that exact attempt and commit, and GitHub confirms the owner-validation job plus successful
+exact-commit CI, package validation and FTPS upload steps for that attempt. The validation job exists
+to prove the owner dispatch and exact SHA; a skipped, incomplete or merely failed attempt is never
+an anchor. A run whose evidence GitHub cannot provide stays unconfirmed and makes the baseline fail
+closed. Only then does `deployedSha` become the baseline the migration gate diffs against. A missing, forged, truncated, replayed, self-contradicting or unsigned mirror is "no
 baseline", and the gate then treats the release as **High Risk**.
 
 The state also carries the host's `environment` (from `CMEC_ENV`), and the workflow states the one
@@ -684,9 +683,10 @@ Set these in the cron command only if the host differs from the defaults — exc
    risk report, which is exactly the place a wrong value would hurt: a hand-written file could claim
    the target commit is already deployed and hide a migration change. The Ed25519 signature (with a
    key the FTP account cannot reach), the `sequence`/`stateId`/`issuedAt` fields, and the requirement
-   that the state name the newest publish run whose publish job really ran and succeeded all close
-   that hole: an edited, truncated, replayed or unsigned mirror is "no baseline", which is High Risk,
-   never low risk. The baseline must also still be an ancestor of the published commit.
+   that the state name the newest confirmed publish attempt (with failed attempts accepted only when
+   the exact signed `deployedRun`/`deployedSha` pair and owner-gated successful upload steps agree)
+   all close that hole: an edited, truncated, replayed or unsigned mirror is "no baseline", which is
+   High Risk, never low risk. The baseline must also still be an ancestor of the published commit.
    The migration gate reads the same way: if the `git diff` of the migration files against that
    baseline fails, the change set is unknown and the gate stays closed — a failed diff is never an
    empty one.

@@ -73,6 +73,27 @@ const publishRun = (overrides = {}) => ({
 const PUBLISH_RUN_A = publishRun({ databaseId: 1000, headSha: COMMIT });
 const PUBLISH_RUN_B = publishRun({ databaseId: 2000, headSha: OTHER_COMMIT, createdAt: '2026-02-01T00:00:00Z' });
 
+const RECOVERABLE_PUBLISH_STEPS = [
+  'Checkout the exact approved commit',
+  'Wait for successful CI on this exact commit',
+  'Require the FTPS credentials',
+  'Require the release provenance signing key',
+  'Configure the FTPS client',
+  'Read and verify the deployed baseline',
+  'Build the cPanel release',
+  'Package and sign the release manifest',
+  'Assert the package answers the release health probes',
+  'Verify the package is production-eligible before upload',
+  'Read the host migration report over FTPS',
+  'Refuse an unreviewed migration change and report the risk',
+  'Upload the release over explicit FTPS',
+];
+
+const recoverableSteps = (overrides = {}) => RECOVERABLE_PUBLISH_STEPS.map((name) => ({
+  name,
+  conclusion: overrides[name] ?? 'success',
+}));
+
 /** A well-formed signed payload; `overrides` build the broken variants. */
 function statePayload(overrides = {}) {
   return {
@@ -406,6 +427,174 @@ test('a stale state document authenticates the key but never becomes a baseline'
   assert.equal(baseline.ok, false);
   assert.equal(baseline.baseline, null, 'a replayed state is never a baseline');
   assert.match(baseline.problem, /the newest successful publish run deployed/);
+});
+
+test('a failed Actions attempt is a baseline only when the exact signed applied attempt and owner-gated upload steps agree', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: deployedRun,
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+
+  const steps = [
+    ...recoverableSteps(),
+    { name: 'Wait for the host agent to apply and verify the release', conclusion: 'failure' },
+  ];
+  const failedAppliedAttempt = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps },
+    ],
+  });
+  const currentRetryAttempt = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 3,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: [] },
+    ],
+  });
+
+  const baseline = verifyBaseline({
+    document,
+    publicKeyPem: key.publicKeyPem,
+    runs: [PUBLISH_RUN_A, failedAppliedAttempt, currentRetryAttempt],
+    currentRunId: '3000',
+    currentRunAttempt: 3,
+  });
+  assert.equal(baseline.ok, true, baseline.problem);
+  assert.equal(baseline.baseline, COMMIT);
+  assert.equal(baseline.deployedRun, deployedRun);
+});
+
+test('a later failed host-agent run does not erase the signed deployed attempt', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: '3000/3',
+    lastCommit: OTHER_COMMIT,
+    lastResult: 'failed',
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const deployedAttempt = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps() },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document,
+    publicKeyPem: key.publicKeyPem,
+    runs: [deployedAttempt],
+    currentRunId: '4000',
+    currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, true, baseline.problem);
+  assert.equal(baseline.baseline, COMMIT);
+  assert.equal(baseline.deployedRun, deployedRun);
+});
+
+test('a failed attempt without the successful owner-validation job is not a deployment', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: deployedRun,
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const run = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps() },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document, publicKeyPem: key.publicKeyPem, runs: [run],
+    currentRunId: '9999', currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, false);
+  assert.equal(baseline.baseline, null);
+  assert.match(baseline.problem, /outcome of publish job .* could not be confirmed/);
+});
+
+test('a signed failed attempt still cannot anchor the baseline when FTPS upload did not succeed', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const deployedRun = '3000/2';
+  const document = await signedState({
+    deployedRun,
+    lastWorkflowRun: deployedRun,
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const run = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 2,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps({
+        'Upload the release over explicit FTPS': 'failure',
+      }) },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document, publicKeyPem: key.publicKeyPem, runs: [run],
+    currentRunId: '9999', currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, false);
+  assert.equal(baseline.baseline, null);
+  assert.match(baseline.problem, /no earlier confirmed publish attempt/);
+});
+
+test('a failed run for the same commit but a different attempt cannot impersonate the signed deployment attempt', async () => {
+  const { verifyBaseline } = await loadVerify();
+  const key = newKeyPair();
+  const document = await signedState({
+    deployedRun: '3000/2',
+    lastWorkflowRun: '3000/9',
+    lastCommit: COMMIT,
+    deployedSha: COMMIT,
+  }, key.privateKey);
+  const run = publishRun({
+    databaseId: 3000,
+    headSha: COMMIT,
+    attempt: 9,
+    conclusion: 'failure',
+    jobs: [
+      { name: 'validate_dispatch', conclusion: 'success' },
+      { name: PUBLISH_JOB_NAME, conclusion: 'failure', steps: recoverableSteps() },
+    ],
+  });
+  const baseline = verifyBaseline({
+    document, publicKeyPem: key.publicKeyPem, runs: [run],
+    currentRunId: '9999', currentRunAttempt: 1,
+  });
+  assert.equal(baseline.ok, false);
+  assert.equal(baseline.baseline, null);
+  assert.match(baseline.problem, /no earlier confirmed publish attempt/);
 });
 
 test('the proof accepts exactly an applied or noop result for this run and commit', async () => {
