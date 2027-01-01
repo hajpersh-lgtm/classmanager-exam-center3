@@ -1081,11 +1081,24 @@ input.runner-answer { min-height: 48px; }
    around it keeps its own right-to-left direction. `isolate` is what stops the
    bidi algorithm from reordering numbers, operators, brackets and `=` next to
    Persian words. */
-.math-inline { direction: ltr; unicode-bidi: isolate; display: inline-block; vertical-align: middle; max-width: 100%; }
-.math-formula { direction: ltr; unicode-bidi: isolate; text-align: left; background: #f5f2fb; border: 1px solid #ece5f7; border-radius: 8px; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; }
+/* A formula is never smaller than the sentence it sits in. A question's text can
+   be shown inside a compact block (`.small` is 11px), and a formula that merely
+   inherited that size used to read as a row of tiny digits. The floor is on the
+   formula's own box, so the prose around it keeps the size its context gives it
+   and only the formula refuses to shrink below a readable size. */
+.math-inline { direction: ltr; unicode-bidi: isolate; display: inline-block; vertical-align: middle; max-width: 100%; font-size: max(1em, 13px); }
+.math-formula { direction: ltr; unicode-bidi: isolate; text-align: left; background: #f5f2fb; border: 1px solid #ece5f7; border-radius: 8px; padding: 8px 10px; overflow-x: auto; overflow-y: hidden; font-size: max(1em, 14px); }
 .math-formula .katex-display { margin: 0; }
 .math-formula .katex { font-size: 1.15em; }
-.math-fallback { display: block; margin: 0; background: transparent; padding: 0; }
+/* The vendored KaTeX fonts carry Latin glyphs only, so a Persian digit inside a
+   formula fell through to a generic serif and lost the formula's own metrics.
+   Naming the app's Persian font right after KaTeX_Main keeps the digit in the
+   same size and on the same baseline as the Latin digits around it. */
+.katex { font-family: KaTeX_Main, "Vazirmatn", "Times New Roman", serif; }
+.katex .mathnormal { font-family: KaTeX_Math, "Vazirmatn", "Times New Roman", serif; }
+/* The readable fallback is the formula's own source, so it is shown at the
+   formula's size — never at the smaller size of a formula list row. */
+.math-fallback { display: block; margin: 0; background: transparent; padding: 0; font-size: 1em; }
 .cmq-confidence { margin: 8px 0 4px; }
 .cmq-confidence-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; margin-bottom: 6px; }
 .cmq-confidence-rows { display: grid; gap: 5px; }
@@ -3494,6 +3507,9 @@ input.runner-answer { min-height: 48px; }
 .math-text .math-inline .math-fallback { display: inline-block; max-width: 100%; overflow-x: auto; }
 .math-text > .math-formula { margin: 8px 0; }
 .math-text > .math-formula .katex { font-size: 1.1em; }
+/* A long formula scrolls inside its own box instead of widening the page: on a
+   375px screen an inline formula is as wide as the column and no wider. */
+.math-text .math-inline { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
 .runner-question.math-text { line-height: 2.1; }
 .option-text.math-text { display: inline; white-space: pre-wrap; }
 .option-text .math-inline { display: inline-block; }

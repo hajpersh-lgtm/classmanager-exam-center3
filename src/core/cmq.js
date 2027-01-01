@@ -854,6 +854,202 @@
     return text;
   }
 
+  /**
+   * The visible form of one string a student may read.
+   *
+   * Every visible field of a package — the question, its options, the grouped
+   * statements, the pairs of a matching question, the accepted answers and the
+   * explanation — goes through the shared normalizer, so the same text is
+   * written the same way wherever it appears: Persian digits, a real ellipsis
+   * instead of `\ldots`, and a formula that keeps its delimiters and its own
+   * left-to-right order. What could not be repaired with certainty is returned
+   * unchanged together with a finding, so the teacher sees it in review rather
+   * than the student seeing raw code (src/core/cmq-visible-text.js).
+   */
+  function visibleText(value, findings, label) {
+    const source = String(value == null ? '' : value);
+    if (!source.trim() || !CM.cmqVisibleText) return source;
+    const result = CM.cmqVisibleText.normalize(source, { label: label });
+    result.findings.forEach((finding) => findings.push(finding));
+    return result.text;
+  }
+
+  /**
+   * The visible form of a question's standalone formulas.
+   *
+   * A formula entry is bare LaTeX that the renderer typesets exactly as stored
+   * (`CM.math.formulaNode`), so it is normalized as one formula and never as a
+   * sentence: its digits become Persian, its lengths and environment names keep
+   * Latin digits, no `$` is added, and one that would not typeset is reported
+   * under «فرمول مستقل» instead of being guessed into shape.
+   */
+  function visibleFormulas(input, findings) {
+    const list = CM.schema.normalizeFormulas(input);
+    if (!CM.cmqVisibleText || typeof CM.cmqVisibleText.normalizeFormula !== 'function') return list;
+    return list.map((latex) => {
+      const result = CM.cmqVisibleText.normalizeFormula(latex, { label: 'فرمول مستقل' });
+      result.findings.forEach((finding) => findings.push(finding));
+      return result.text;
+    });
+  }
+
+  /**
+   * Every visible string of a question, with the field it belongs to and the
+   * name the teacher knows it by.
+   *
+   * One list for both rules that have to look at all of them: the importer's
+   * normalization, and the approval gate's "is anything raw still in there?".
+   */
+  function visibleTextFields(draft) {
+    const q = draft || {};
+    const rows = [];
+    const push = (field, label, value, options) => {
+      const text = value == null ? '' : String(value);
+      if (!text.trim()) return;
+      const row = { field: field, label: label, value: text };
+      if (options && options.formula) row.formula = true;
+      rows.push(row);
+    };
+    const textOf = (value) => (value && typeof value === 'object' ? value.text : value);
+    push('text', 'متن سؤال', textOf(q.text));
+    (Array.isArray(q.options) ? q.options : []).forEach((option, index) => {
+      push('options', 'گزینهٔ ' + U.faNum(index + 1), textOf(option));
+    });
+    (Array.isArray(q.statements) ? q.statements : []).forEach((row, index) => {
+      push('text', 'گزارهٔ ' + U.faNum(index + 1), textOf(row));
+    });
+    (Array.isArray(q.pairs) ? q.pairs : []).forEach((pair, index) => {
+      push('answer', 'جفت تطبیقی ' + U.faNum(index + 1), pair && pair.left);
+      push('answer', 'جفت تطبیقی ' + U.faNum(index + 1), pair && pair.right);
+    });
+    (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).forEach((answer, index) => {
+      push('answer', 'پاسخ پذیرفته‌شدهٔ ' + U.faNum(index + 1), textOf(answer));
+    });
+    // A standalone formula is what `CM.math.formulaNode` typesets, so it is read
+    // as one formula and not as a sentence that may contain formulas: no `$` is
+    // added to it and none belongs in it.
+    (Array.isArray(q.formulas) ? q.formulas : []).forEach((formula) => {
+      const latex = typeof formula === 'string' ? formula : (formula && formula.latex);
+      push('formulas', 'فرمول مستقل', latex, { formula: true });
+    });
+    push('explanation', 'توضیح پاسخ‌نامه', q.explanation);
+    return rows;
+  }
+
+  /**
+   * The final result a source answer sheet states, when it states one.
+   *
+   * A sheet states its result in one of two shapes: after a closing label
+   * («پاسخ نهایی: ۴۹»، «جواب صحیح = ۴۹»), or as the right-hand side of the last
+   * calculation it shows (`$5 + 11 \times 4 = 49$`). Nothing else counts as the
+   * answer: a number that merely appears in the prose (a page number, a count of
+   * steps, a year) is not a claim about the result, and reading one as such
+   * would report a contradiction that does not exist.
+   *
+   * Two limits keep a false contradiction out of the review:
+   *
+   *  - the generic «نتیجه» is only read as a label (`نتیجه:` / `نتیجه =`). A step
+   *    sentence («در نتیجه ۱۱ بار ۴ واحد اضافه می‌کنیم») is not a final answer,
+   *    and its ۱۱ is not one either;
+   *  - the result must be one plain number. A fraction (`\frac{1}{2}`), a root,
+   *    a power or an expression is never guessed from its first number: it is
+   *    returned as `unclear` for the teacher, never compared.
+   */
+  const FINAL_ANSWER_LABEL = /(?:پاسخ\s+نهایی|پاسخ\s+صحیح|جواب\s+نهایی|جواب\s+صحیح|نتیجه[ٔ]?\s+نهایی)\s*[:=]?\s*/g;
+  const RESULT_LABEL = /نتیجه\s*[:=]\s*/g;
+  // A number that is the whole result: digits, optionally signed and decimal.
+  const SHEET_NUMBER = /^[-+]?\d+(?:[.,]\d+)?/;
+  // What may not follow it — another number, a fraction bar, a power, a brace or
+  // a command — because then the value is more than one number.
+  const SHEET_NUMBER_TAIL = /^\s*(?:\d|\/|\^|\{|\}|\\[a-zA-Z])/;
+  const PERSIAN_TO_LATIN = (value) => String(value == null ? '' : value)
+    .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+    .replace(/٫/g, '.');
+
+  /** The plain number a fragment starts with, or null when it is more than a number. */
+  function plainResultNumber(fragment) {
+    const text = PERSIAN_TO_LATIN(fragment).trim();
+    const match = SHEET_NUMBER.exec(text);
+    if (!match) return null;
+    if (SHEET_NUMBER_TAIL.test(text.slice(match[0].length))) return null;
+    const value = Number(match[0].replace(',', '.'));
+    return Number.isFinite(value) ? { value: value, raw: match[0] } : null;
+  }
+
+  function statedFinalResult(explanation) {
+    const text = String(explanation == null ? '' : explanation);
+    if (!text.trim()) return null;
+
+    // A closing label is the strongest statement the sheet can make.
+    let marker = null;
+    let match;
+    FINAL_ANSWER_LABEL.lastIndex = 0;
+    while ((match = FINAL_ANSWER_LABEL.exec(text))) marker = match;
+    if (!marker) {
+      RESULT_LABEL.lastIndex = 0;
+      while ((match = RESULT_LABEL.exec(text))) marker = match;
+    }
+    if (marker) {
+      const after = text.slice(marker.index + marker[0].length);
+      const stated = plainResultNumber(after);
+      if (stated) return stated;
+      return { unclear: true, raw: after.replace(/\s+/g, ' ').trim().slice(0, 60) };
+    }
+
+    // Otherwise: the right-hand side of the last calculation the sheet shows.
+    const segments = (CM.mathText && typeof CM.mathText.parse === 'function') ? CM.mathText.parse(text) : [];
+    let last = null;
+    segments.forEach((segment) => {
+      if (segment.type !== 'math') return;
+      const latex = PERSIAN_TO_LATIN(segment.latex).replace(/\\[a-zA-Z]+/g, ' ');
+      const equals = latex.lastIndexOf('=');
+      if (equals < 0) return;
+      const right = latex.slice(equals + 1);
+      const stated = plainResultNumber(right);
+      last = stated || { unclear: true, raw: right.replace(/\s+/g, ' ').trim().slice(0, 60) };
+    });
+    return last;
+  }
+
+  /**
+   * The contradiction between an answer sheet and the key it is stored with.
+   *
+   * The sheet is what the student reads and the key is what the question is
+   * graded on, so the two must state the same result. When they do not, the
+   * recorded answer is kept exactly as the source stated it — a model's own
+   * arithmetic never replaces the reference answer — and the question waits for
+   * the teacher to settle which one is right.
+   *
+   * A result that cannot be read as one number is never turned into a
+   * contradiction: it comes back as `unclear` so the teacher compares it by
+   * hand, because a fraction or a root read as its first number would report a
+   * disagreement the source never made.
+   */
+  function answerSheetConflict(draft) {
+    const q = draft || {};
+    const key = q.numericAnswer;
+    // Only a numeric key can be compared with a stated result; without one there
+    // is nothing to contradict.
+    if (key == null || !Number.isFinite(Number(key))) return null;
+    const stated = statedFinalResult(q.explanation);
+    if (!stated) return null;
+    if (stated.unclear) {
+      return {
+        unclear: true,
+        raw: stated.raw,
+        message: 'نتیجهٔ پاسخ‌نامه به‌صورت یک عدد روشن نوشته نشده است («' + (stated.raw || '—') +
+          '»)؛ تعارضی ثبت نشد و مقایسهٔ پاسخ برای بررسی معلم علامت گذاشته شد.'
+      };
+    }
+    if (stated.value === Number(key)) return null;
+    return {
+      stated: stated.value,
+      key: Number(key),
+      message: 'پاسخ نهایی در پاسخ‌نامه («' + U.faNum(stated.value) + '») با پاسخ ثبت‌شده («' + U.faNum(key) +
+        '») یکی نیست؛ پاسخ ثبت‌شده بدون تغییر نگه داشته شد. پیش از تأیید، پاسخ‌نامه یا کلید را با پاسخ‌نامهٔ منبع هماهنگ کنید.'
+    };
+  }
+
   function normalizeQuestion(raw, index, ctx) {
     const warnings = [];
     const invalid = [];
@@ -885,11 +1081,15 @@
       warnings.push(issue('TYPE_NOT_GRADABLE', 'نوع «' + CMQ_TYPES[questionType] + '» در این نسخه تصحیح خودکار نمی‌شود؛ پیش از تأیید، نوع سؤال را تغییر دهید یا آن را حذف کنید.', 'warn'));
     }
 
-    const text = U.safeText(q.text || '', LIMITS.maxQuestionText);
+    // Every visible string of this question is normalized once, here, and the
+    // findings it produced are reported on the question below.
+    const visibleFindings = [];
+    const text = visibleText(U.safeText(q.text || '', LIMITS.maxQuestionText), visibleFindings, 'متن سؤال');
     if (!text) invalid.push(issue('QUESTION_TEXT_MISSING', 'متن سؤال خالی است.', 'error'));
 
     const rawOptions = Array.isArray(q.options) ? q.options : [];
-    const options = optionTexts(rawOptions) || [];
+    const options = (optionTexts(rawOptions) || [])
+      .map((option, optionIndex) => visibleText(option, visibleFindings, 'گزینهٔ ' + U.faNum(optionIndex + 1)));
     const needsOptions = questionType === 'single_choice' || questionType === 'multiple_select';
     if (needsOptions) {
       if (options.length < 2) invalid.push(issue('OPTIONS_INVALID', 'سؤال گزینه‌ای باید حداقل دو گزینه داشته باشد.', 'error'));
@@ -938,7 +1138,11 @@
       q.statements.forEach((raw, statementIndex) => {
         const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
         const label = U.faNum(statementIndex + 1);
-        const statementText = U.safeText(row.text != null ? row.text : row.statement, 1000);
+        const statementText = visibleText(
+          U.safeText(row.text != null ? row.text : row.statement, 1000),
+          visibleFindings,
+          'گزارهٔ ' + label
+        );
         const rawValue = row.answer !== undefined ? row.answer : (row.value !== undefined ? row.value : row.correct);
         let statementCorrect = null;
         if (rawValue === true || rawValue === 'true' || rawValue === 'درست') statementCorrect = true;
@@ -1035,9 +1239,10 @@
       ));
     }
 
-    // Bounded, normalized by the shared schema so the offline review, the
-    // server payload and the bank all carry exactly the same sources.
-    const formulas = CM.schema.normalizeFormulas(q.formulas);
+    // Bounded by the shared schema, then written the way a reader sees it, so the
+    // offline review, the server payload and the bank carry exactly the same
+    // sources with the same digits.
+    const formulas = visibleFormulas(q.formulas, visibleFindings);
 
     const difficulty = DIFFICULTY_MAP[String(q.difficulty || '').toLowerCase()] || DIFFICULTY_MAP[q.difficulty] || '';
     if (!difficulty) warnings.push(issue('DIFFICULTY_MISSING', 'سطح دشواری مشخص نشده است؛ آن را تعیین کنید یا از هوش مصنوعی بخواهید آن را استخراج کند.', 'warn'));
@@ -1058,6 +1263,17 @@
     // student: an extraction note stays with the review, an explanation of the
     // subject travels as the question's explanation.
     const extractedExplanation = splitExtractedExplanation(q.explanation || q.rubric || '');
+    // A note that points at the document instead of teaching the subject is
+    // kept for the review and never released — and the teacher is told why the
+    // student will see no explanation, instead of an empty field appearing
+    // without an explanation of its own.
+    if (extractedExplanation.explanationSource === 'extraction_note') {
+      warnings.push(issue(
+        'EXPLANATION_SOURCE_NOTE',
+        'توضیح ارسالی به فرایند استخراج یا پاسخ‌نامه ارجاع می‌دهد و برای دانش‌آموز منتشر نمی‌شود؛ آن را به شکل آموزش مستقیم موضوع بازنویسی کنید.',
+        'warn'
+      ));
+    }
 
     const draft = {
       id: null,
@@ -1076,12 +1292,20 @@
       answerValueStated: statements.length > 0 && answer.value !== undefined && answer.value !== null && answer.value !== '',
       correctIndexes: normalized.correctIndexes || [],
       statements: statements,
-      pairs: normalized.pairs || [],
+      // The two columns of a matching question and the accepted forms of a
+      // written answer are read by the student too, so they are written the
+      // same way as the question itself.
+      pairs: (normalized.pairs || []).map((pair) => ({
+        id: pair.id,
+        left: visibleText(pair.left, visibleFindings, 'جفت تطبیقی'),
+        right: visibleText(pair.right, visibleFindings, 'جفت تطبیقی')
+      })),
       shuffleRight: false,
       numericAnswer: normalized.numericAnswer == null ? null : normalized.numericAnswer,
       tolerance: 0,
       caseSensitive: false,
-      acceptedAnswers: normalized.acceptedAnswers || [],
+      acceptedAnswers: (normalized.acceptedAnswers || [])
+        .map((answer) => visibleText(answer, visibleFindings, 'پاسخ')),
       points: points,
       scoreState: scoreState,
       scoreRaw: scored.state === 'ok' ? null : scoreRaw,
@@ -1091,7 +1315,7 @@
       lesson: lessonRange.lesson,
       lessonTo: lessonRange.lessonTo,
       difficulty: difficulty,
-      explanation: extractedExplanation.explanation,
+      explanation: visibleText(extractedExplanation.explanation, visibleFindings, 'توضیح'),
       // An extraction note is review material: it stays in the review and the
       // student's result never receives it (see releaseableExplanation).
       qcNote: extractedExplanation.qcNote,
@@ -1113,6 +1337,34 @@
       structureStrict: !!ctx.structureStrict,
       bankQuestionId: null
     };
+
+    // One warning per distinct visible-text finding: the same stray command in
+    // four options is one thing to repair, not four lines of review noise. It
+    // runs here, after every visible field above — the question, the options,
+    // the statements, the pairs, the accepted answers and the explanation — has
+    // been normalized, so a finding from any of them reaches the teacher.
+    const seenVisibleFindings = new Set();
+    visibleFindings.forEach((finding) => {
+      const key = finding.code + '|' + finding.message;
+      if (seenVisibleFindings.has(key)) return;
+      seenVisibleFindings.add(key);
+      warnings.push(issue(finding.code, finding.message, finding.severity));
+    });
+
+    // The sheet and the key must tell the student the same thing. A
+    // contradiction is reported here as well as blocking approval, so the
+    // teacher reads it on the review card and not only on the field.
+    const sheetConflict = answerSheetConflict(draft);
+    if (sheetConflict) {
+      // A stated result that cannot be read as one number is a «compare this by
+      // hand» note, not a contradiction: it keeps its own code so the review
+      // card says which of the two the teacher is looking at.
+      warnings.push(issue(
+        sheetConflict.unclear ? 'ANSWER_SHEET_RESULT_UNCLEAR' : 'ANSWER_SHEET_CONFLICT',
+        sheetConflict.message,
+        'warn'
+      ));
+    }
 
     invalid.forEach((item) => draft.warnings.push(item));
     warnings.forEach((item) => {
@@ -1620,7 +1872,8 @@
     text: 'متن سؤال',
     points: 'بارم',
     options: 'گزینه‌ها',
-    answer: 'پاسخ صحیح'
+    answer: 'پاسخ صحیح',
+    explanation: 'توضیح پاسخ‌نامه'
   };
 
   function trimmed(value) {
@@ -1643,7 +1896,11 @@
   function missingMandatoryFields(draft) {
     const q = draft || {};
     const missing = [];
-    const add = (field, message) => missing.push({ field: field, label: MANDATORY_LABELS[field] || field, message: message });
+    const add = (field, message, label) => missing.push({
+      field: field,
+      label: label || MANDATORY_LABELS[field] || field,
+      message: message
+    });
     if (CM.schema.GRADES.indexOf(trimmed(q.grade)) < 0) {
       add('grade', 'پایه تحصیلی این سؤال مشخص نیست؛ یکی از پایه‌های اول تا دوازدهم را انتخاب کنید.');
     }
@@ -1704,6 +1961,34 @@
             : 'answer';
       add(field, row.message);
     });
+    // Nothing raw may reach a student. A math command the importer could not
+    // convert with certainty, a `$` left without its pair, or a standalone
+    // formula that would not typeset (an unbalanced brace, an unpaired `\left`
+    // or environment, a command without its arguments) stays in the text exactly
+    // as the package wrote it; the question may not be approved or published
+    // until a teacher fixes that field. This is the same scan the importer
+    // reports as a warning, asked here as a blocking field — on the server too,
+    // because this function is the one gate every approval, import and publish
+    // path calls.
+    if (CM.cmqVisibleText && typeof CM.cmqVisibleText.rawCode === 'function') {
+      const reported = new Set();
+      visibleTextFields(q).forEach((row) => {
+        const findings = CM.cmqVisibleText.rawCode(row.value, row.label, { formula: row.formula === true });
+        if (!findings.length) return;
+        const key = row.field + '|' + row.label;
+        if (reported.has(key)) return;
+        reported.add(key);
+        add(row.field, findings[0].message, row.label);
+      });
+    }
+    // A question whose answer sheet contradicts its own key is not complete:
+    // one of the two is wrong, and publishing it would grade a correct student
+    // wrong. The recorded answer is left untouched and the teacher decides.
+    // A result that cannot be read as one number is not a contradiction: it is
+    // flagged for the teacher (as a warning on import) and never blocks a
+    // question the source may state perfectly well.
+    const conflict = answerSheetConflict(q);
+    if (conflict && !conflict.unclear) add('answer', conflict.message);
     return missing;
   }
 
@@ -2251,6 +2536,25 @@
   }
 
   /**
+   * Package names are part of the interchange contract, not display content.
+   * Keep the rule here so both import surfaces and direct package validation
+   * use the same decision. Batch containers have their own plain .zip name;
+   * the CMQ packages inside them must carry the full .cmq.zip suffix.
+   */
+  function packageFileNameIssue(fileName, isBatch) {
+    if (fileName == null) return null;
+    const name = String(fileName);
+    const valid = isBatch
+      ? /^[a-z0-9-]+\.zip$/.test(name)
+      : /^[a-z0-9-]+\.cmq\.zip$/.test(name);
+    if (valid) return null;
+    const rule = isBatch
+      ? 'نام فایل ZIP مادر باید فقط شامل حروف کوچک لاتین، ارقام لاتین و خط تیره و پسوند .zip باشد.'
+      : 'نام فایل بستهٔ CMQ باید فینگلیش و فقط شامل حروف کوچک لاتین، ارقام لاتین و خط تیره با پسوند دقیق .cmq.zip باشد.';
+    return issue('CMQ_FILENAME_INVALID', rule + ' نام فعلی: «' + name + '».');
+  }
+
+  /**
    * Validates a set of inflated ZIP entries as a CMQ package.
    * Returns a full import report; nothing is stored here.
    */
@@ -2269,10 +2573,21 @@
     // an executable-content error per inner ZIP); the report now says what the
     // file is and names the packages inside, so the teacher imports each one.
     const rawNames = (entries || []).map((row) => String((row && row.name) || ''));
-    const innerPackages = rawNames.filter((name) => /^packages\/[^/]+\.cmq\.zip$/i.test(name));
-    const batchContainer = innerPackages.length > 0 || rawNames.indexOf('batch-manifest.json') >= 0;
+    // Ignore the optional packages/ directory marker; every actual entry below
+    // it must be one flat Finglish CMQ archive, never a Persian or nested path.
+    const packagePaths = rawNames.filter((name) => name.indexOf('packages/') === 0 && name !== 'packages/');
+    const innerPackages = packagePaths.filter((name) => /^packages\/[^/]+\.cmq\.zip$/i.test(name));
+    const batchContainer = packagePaths.length > 0 || rawNames.indexOf('batch-manifest.json') >= 0;
     const hasRootPackage = rawNames.indexOf('manifest.json') >= 0 && rawNames.indexOf('questions.json') >= 0;
     if (batchContainer && !hasRootPackage) {
+      packagePaths
+        .filter((name) => !/^packages\/[a-z0-9-]+\.cmq\.zip$/.test(name))
+        .forEach((name) => errors.push(issue(
+          'CMQ_FILENAME_INVALID',
+          'نام بستهٔ داخل ZIP مادر باید فینگلیش و در مسیر packages/ با الگوی packages/{name}.cmq.zip باشد؛ فقط حروف کوچک لاتین، ارقام لاتین و خط تیره مجازند. مسیر نامعتبر: «' + name + '».'
+        )));
+      const containerNameIssue = packageFileNameIssue(opts.fileName, true);
+      if (containerNameIssue) errors.push(containerNameIssue);
       errors.push(issue(
         'BATCH_CONTAINER',
         'این فایل یک ZIP مادر دسته‌ای (exam-batch) است، نه یک بستهٔ CMQ. هر بستهٔ داخل packages/ را جداگانه در همین صفحه وارد کنید' +
@@ -2280,6 +2595,8 @@
       ));
       return report(errors, warnings, null, [], new Map(), ignored);
     }
+    const packageNameIssue = packageFileNameIssue(opts.fileName, false);
+    if (packageNameIssue) return report([packageNameIssue], warnings, null, [], new Map(), ignored);
 
     (entries || []).forEach((entry) => {
       const name = checkEntryName(entry.name, errors, warnings, ignored);
@@ -3039,6 +3356,9 @@
     missingMandatoryFields,
     isTeacherApprovable,
     isApprovable,
+    visibleTextFields,
+    statedFinalResult,
+    answerSheetConflict,
     AUTO_GRADABLE_TYPES,
     AUTO_GRADE_BLOCK_MESSAGE,
     autoGradeConversionIssues,

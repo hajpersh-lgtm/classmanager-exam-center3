@@ -57,6 +57,14 @@ const html5Prompt = require(path.join(repoRoot, 'src', 'core', 'html5-prompt.js'
 // page text its own package carries.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 require(path.join(repoRoot, 'src', 'core', 'cmq-source-evidence.js'));
+// The delimiter reader and the visible-form module it feeds. The server runs the
+// same "does this string still show raw code?" rule the review card shows, so
+// the approval and publish gates hold a question back for exactly the fields the
+// teacher sees marked, instead of trusting that the client normalized them.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'math-text.js'));
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+require(path.join(repoRoot, 'src', 'core', 'cmq-visible-text.js'));
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const cmq = require(path.join(repoRoot, 'src', 'core', 'cmq.js'));
 

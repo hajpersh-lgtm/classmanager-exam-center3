@@ -548,7 +548,10 @@ test('mathematical formulas and multiple assets per question are preserved', asy
     manifestOverrides: { assetCount: 2 }
   }));
   const draft = result.questions[0];
-  assert.deepEqual(draft.formulas, ['\\frac{1}{2}']);
+  // A standalone formula is what the student reads, so its digits are written
+  // the way every other visible number is: the fraction itself, its arguments
+  // and its order are unchanged (src/core/cmq-visible-text.js).
+  assert.deepEqual(draft.formulas, ['\\frac{۱}{۲}']);
   assert.equal(draft.assets.length, 2);
   assert.ok(draft.assets.every((asset) => asset.persisted));
 });

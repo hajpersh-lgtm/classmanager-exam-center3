@@ -27,6 +27,8 @@ const core = path.join(__dirname, '..', '..', 'src', 'core');
   'backup.js',
   'auth.js',
   'cmq-source-evidence.js',
+  'math-text.js',
+  'cmq-visible-text.js',
   'cmq.js',
   'cmq-prompt.js',
   'cmq-review-session.js',

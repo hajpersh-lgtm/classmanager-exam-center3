@@ -26,17 +26,20 @@ function manifest(count) {
 
 // Every fixture states its key on the first option, exactly as the model tends
 // to do, so a pass proves the reader moved it.
+// Visible text carries Persian digits (see src/core/cmq-visible-text.js), so the
+// fixture states its own numbers the way a student reads them.
 function choiceQuestion(index, overrides) {
+  const n = CM.util.faNum(index + 1);
   return Object.assign({
     id: 'q-' + String(index + 1).padStart(3, '0'),
     number: String(index + 1),
     type: 'single_choice',
-    text: 'سؤال شمارهٔ ' + (index + 1) + ' دربارهٔ مبحث ' + (index + 1) + ' چیست؟',
+    text: 'سؤال شمارهٔ ' + n + ' دربارهٔ مبحث ' + n + ' چیست؟',
     options: [
-      { id: 'a', text: 'پاسخ صحیح ' + (index + 1) },
-      { id: 'b', text: 'گزینهٔ انحرافی ' + (index + 1) + ' الف' },
-      { id: 'c', text: 'گزینهٔ انحرافی ' + (index + 1) + ' ب' },
-      { id: 'd', text: 'گزینهٔ انحرافی ' + (index + 1) + ' ج' }
+      { id: 'a', text: 'پاسخ صحیح ' + n },
+      { id: 'b', text: 'گزینهٔ انحرافی ' + n + ' الف' },
+      { id: 'c', text: 'گزینهٔ انحرافی ' + n + ' ب' },
+      { id: 'd', text: 'گزینهٔ انحرافی ' + n + ' ج' }
     ],
     answer: { value: 'a', provenance: 'explicit' },
     score: 1,
@@ -82,9 +85,10 @@ test('moving the options keeps the key pointing at the same text', async () => {
   for (let i = 0; i < 6; i += 1) questions.push(choiceQuestion(i));
   const result = await read(questions);
   result.questions.forEach((q, i) => {
-    assert.equal(q.options[q.correct], 'پاسخ صحیح ' + (i + 1), 'stored key still names the correct option');
+    const n = CM.util.faNum(i + 1);
+    assert.equal(q.options[q.correct], 'پاسخ صحیح ' + n, 'stored key still names the correct option');
     // Every option text survives the move, exactly once.
-    const expected = ['پاسخ صحیح ' + (i + 1), 'گزینهٔ انحرافی ' + (i + 1) + ' الف', 'گزینهٔ انحرافی ' + (i + 1) + ' ب', 'گزینهٔ انحرافی ' + (i + 1) + ' ج'];
+    const expected = ['پاسخ صحیح ' + n, 'گزینهٔ انحرافی ' + n + ' الف', 'گزینهٔ انحرافی ' + n + ' ب', 'گزینهٔ انحرافی ' + n + ' ج'];
     assert.deepEqual([...q.options].sort(), [...expected].sort());
   });
 });

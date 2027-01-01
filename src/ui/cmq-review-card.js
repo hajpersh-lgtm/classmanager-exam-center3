@@ -161,7 +161,9 @@
     ));
     if (summary.lines.length) {
       const body = h('div', { class: 'cmq-answer-body' });
-      summary.lines.forEach((line) => body.appendChild(h('p', { class: 'cmq-answer-line', text: line })));
+      // The key is read by the teacher exactly as the student will read it, so
+      // its formula is typeset here too instead of being printed with `$…$`.
+      summary.lines.forEach((line) => body.appendChild(D.mathText(line, { tag: 'p', class: 'cmq-answer-line math-text' })));
       box.appendChild(body);
     } else {
       box.appendChild(h('p', { class: 'cmq-answer-line is-empty', text: summary.empty }));

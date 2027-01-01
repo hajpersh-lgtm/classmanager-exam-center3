@@ -164,22 +164,20 @@ test('no prompt section still permits a single-statement true/false question', (
 test('the batch contract names the outer ZIP layout and every per-file report field', () => {
   const text = prompt.build();
   assert.match(text, /├── packages\//);
-  assert.match(text, /01-<درس> <پایه> - درس <شمارهٔ درس>\.cmq\.zip/);
-  // A single package is named after the real subject, grade and lesson of that
-  // package, so the teacher sees a meaningful Persian name instead of a generic
-  // one. The exact shape is the sample the teacher asked for.
-  assert.match(text, /«<درس> <پایه> - درس <شمارهٔ درس>\.cmq\.zip»/);
-  assert.match(text, /ریاضی ششم - درس ۱\.cmq\.zip/);
+  assert.match(text, /01-riazi-sheshom-dars-1\.cmq\.zip/);
+  // A single package is named from the real subject, grade and lesson of that
+  // package, written in Finglish ASCII so the file opens on every system.
+  assert.match(text, /riazi-sheshom-dars-1\.cmq\.zip/);
   // The lesson/chapter part is filled only from the package's own fields: an
   // unknown lesson is never invented, and the name stops at grade when the
   // source carries no lesson or chapter.
-  assert.match(text, /«ریاضی ششم - فصل ۲»/);
-  assert.match(text, /«ریاضی ششم\.cmq\.zip»/);
+  assert.match(text, /riazi-sheshom-fasl-2\.cmq\.zip/);
+  assert.match(text, /riazi-panjom\.cmq\.zip/);
   assert.match(text, /شمارهٔ درس، فصل یا پایه را هرگز حدس نزن/);
   // A batch can span several grades and subjects, so only the inner packages
-  // carry the teacher-facing name.
+  // carry the per-package name.
   assert.match(text, /نام بستهٔ مادر \(exam-batch\.zip\) عمومی می‌ماند/);
-  assert.match(text, /همهٔ نام‌های فارسی را با کدگذاری UTF-8 در ZIP بنویس/);
+  assert.doesNotMatch(text, /همهٔ نام‌های فارسی را با کدگذاری UTF-8 در ZIP بنویس/);
   assert.match(text, /├── batch-manifest\.json/);
   assert.match(text, /└── batch-report\.md/);
   for (const field of ['sourceFile', 'outputPackage', 'status', 'questionCount', 'grade', 'subject', 'chapter']) {
@@ -191,6 +189,49 @@ test('the batch contract names the outer ZIP layout and every per-file report fi
   assert.match(text, /ZIP خالی یا گمراه‌کننده نساز/);
   assert.match(text, /ZIPهای تو در تو را باز نکن/);
   assert.match(text, /هیچ فایل اجرایی یا محتوای فعال را اجرا نکن/);
+});
+
+test('every CMQ package file name in the prompt is Finglish ASCII with the exact .cmq.zip suffix', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // Every name the prompt shows, wherever it appears, is bare ASCII.
+    const names = [...text.matchAll(/[^\s"'«»()`؛:،\/\\]+\.cmq\.zip/g)].map((match) => match[0]);
+    assert.ok(names.length >= 6, 'the prompt shows the package names it asks for');
+    for (const name of names) {
+      assert.match(name, /^[a-z0-9-]*\.cmq\.zip$/, name + ' is lowercase ASCII with the exact suffix');
+      assert.doesNotMatch(name, /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/, name + ' carries no Persian or Arabic letter');
+      assert.doesNotMatch(name, /[\u0660-\u0669\u06F0-\u06F9]/, name + ' carries no Persian or Arabic digit');
+      assert.equal(name.includes(' '), false, name + ' carries no space');
+      assert.ok(name.endsWith('.cmq.zip'), name + ' keeps the exact .cmq.zip suffix');
+      assert.doesNotMatch(name, /[A-Z]/, name + ' is lowercase only');
+    }
+    for (const expected of [
+      'riazi-sheshom-dars-1.cmq.zip',
+      'riazi-sheshom-dars-3-ta-5.cmq.zip',
+      'riazi-sheshom-fasl-2.cmq.zip',
+      'riazi-panjom.cmq.zip',
+      '02-oloom-hashtom-fasl-2.cmq.zip',
+      '01-riazi-sheshom-dars-1.cmq.zip'
+    ]) {
+      assert.match(expected, /^[a-z0-9-]+\.cmq\.zip$/);
+      assert.ok(names.includes(expected), 'the prompt shows ' + expected);
+    }
+    // The inner packages of a batch ZIP are numbered and stay unique.
+    const inner = [...text.matchAll(/[├└]── ([a-z0-9-]+\.cmq\.zip)/g)].map((match) => match[1]);
+    assert.ok(inner.length >= 2, 'the batch layout lists numbered inner packages');
+    assert.equal(new Set(inner).size, inner.length, 'no two inner packages share a name');
+    assert.match(text, /هیچ دو بسته‌ای در یک خروجی نام یکسان نگیرند/);
+    // The manifest points at the real file inside the ZIP, character for character.
+    assert.match(text, /مقدار outputPackage باید مو‌به‌مو با مسیر و نام واقعی همان فایل داخل packages\/ یکی باشد/);
+    assert.match(text, /"packages\/01-riazi-sheshom-dars-1\.cmq\.zip"/);
+    // The old Persian-name rule is gone from every instruction line.
+    assert.doesNotMatch(text, /با نام فارسی|همهٔ نام‌های فارسی را با کدگذاری UTF-8/);
+    assert.doesNotMatch(text, /ریاضی ششم - درس|ریاضی ششم - فصل|ریاضی ششم\.cmq\.zip/);
+    assert.match(text, /نام فایل همیشه فینگلیش است/);
+    assert.match(text, /فقط حروف کوچک لاتین \(a-z\)، ارقام لاتین \(0-9\) و خط تیره مجاز است/);
+    assert.match(text, /پسوند دقیقاً \.cmq\.zip است و هیچ بخشی بعد از آن نمی‌آید/);
+    // Only the file name changes: the visible content stays Persian.
+    assert.match(text, /این قاعده فقط برای نام فایل و مسیر خروجی است؛ متن فارسی سؤال‌ها، manifest، گزارش معلم و عنوان‌های نمایشی بدون تغییر و فارسی می‌مانند/);
+  }
 });
 
 test('the original-type mode still preserves essays and short answers', () => {
@@ -295,10 +336,26 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.5.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.5.0');
+test('prompt version 3.10.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.10.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
+});
+
+test('the source answer sheet is the authority, and a conflict with it is reported', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // The two shapes a source can arrive in, and the rule for each of them.
+    assert.match(text, /منبع راه‌حل تشریحی کامل دارد/);
+    assert.match(text, /منبع فقط جواب نهایی ۴۹ را دارد/);
+    assert.match(text, /در حالت دوم فقط همان جواب نگه داشته می‌شود و روش تازه‌ای ساخته نمی‌شود/);
+    // A generated answer that disagrees with the source is reported, never
+    // swapped in for it.
+    assert.match(text, /اگر نتیجهٔ محاسبهٔ تو با پاسخ پاسخ‌نامهٔ منبع یکی نبود/);
+    assert.match(text, /هرگز پاسخ خودت را جای پاسخ منبع نگذار/);
+    // Simplifying the language may not change the method, the steps or the result.
+    assert.match(text, /فقط زبان، جمله‌بندی و واژگان آن را برای پایهٔ دانش‌آموز ساده‌تر کن/);
+    assert.match(text, /ترتیب مراحل، رابطه‌های ریاضی، اعداد، استدلال و نتیجه نباید تغییر کند/);
+  }
 });
 
 test('student-facing explanations are clear, source-free and format maths left-to-right in both modes', () => {
@@ -310,19 +367,116 @@ test('student-facing explanations are clear, source-free and format maths left-t
     assert.match(text, /با \$\.\.\.\$ برای فرمول درون‌خطی یا \$\$\.\.\.\$\$ برای فرمول مستقل محصور کن/);
     assert.match(text, /چپ‌به‌راست و با ترتیب استاندارد ریاضی/);
     assert.match(text, /ترتیب عملوندها و عملگرها را هرگز برای راست‌چین شدن متن فارسی برعکس نکن/);
-    assert.ok(text.includes(String.fromCharCode(36) + '39' + '\\times 2+1=79' + String.fromCharCode(36)));
+    assert.ok(text.includes(String.fromCharCode(36) + '۳۹' + '\\times ۲+۱=۷۹' + String.fromCharCode(36)));
     // A display formula keeps a line of its own, and a written calculation stays
     // real LaTeX instead of degrading to OCR text or «عدد/عدد».
     assert.match(text, /فرمول مستقل یا چندخطی را در خط جداگانه و بین دو \$\$ بگذار/);
     assert.match(text, /کسر را با \\frac بنویس، توان را با \^ و پرانتزها را کامل بگذار/);
     assert.ok(
-      text.includes(String.fromCharCode(36, 36) + '39 \\times 2 + 1 = 79' + String.fromCharCode(36, 36)),
+      text.includes(String.fromCharCode(36, 36) + '۳۹ \\times ۲ + ۱ = ۷۹' + String.fromCharCode(36, 36)),
       'the worked example shows the display formula between the Persian sentences'
     );
     assert.doesNotMatch(text, /روش تبدیل را در explanation کوتاه توضیح بده/);
   }
 });
 
+
+test('the answer sheet in the uploaded file outranks every other rule', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.ok(text.includes('## پاسخ‌نامهٔ منبع: مرجع اصلی و الزام‌آور (قاعدهٔ قطعی)'), 'one section states the rule in both modes');
+    assert.match(text, /همان پاسخ‌نامه مرجع اصلی تولید پاسخ است/);
+    assert.match(text, /مدل حق ندارد پاسخ متفاوت، نتیجهٔ دیگر یا روش حل دیگری را با اتکا به دانش خودش جایگزین کند/);
+    // The steps of the source solution are kept, in order.
+    assert.match(text, /همهٔ مراحل و منطق آن را به همان ترتیب حفظ کن/);
+    // Simplification is about language only.
+    assert.match(text, /فقط زبان، جمله‌بندی و واژگان آن را برای پایهٔ دانش‌آموز ساده‌تر کن/);
+    assert.match(text, /محتوای علمی، ترتیب مراحل، رابطه‌های ریاضی، اعداد، استدلال و نتیجه نباید تغییر کند/);
+    assert.match(text, /ساده‌سازی به معنای حذف مرحلهٔ مهم یا جایگزین‌کردن روش منبع با یک روش دلخواه نیست/);
+    // A final answer alone stays exactly that answer.
+    assert.match(text, /اگر پاسخ‌نامه فقط جواب نهایی دارد، همان جواب را دقیقاً نگه دار و روش حلی از خودت نساز/);
+    // Nothing is guessed, and a conflict is reported instead of silently fixed.
+    assert.match(text, /ناقص، ناخوانا، مبهم یا متناقض است، آن را با حدس یا دانش خودت کامل نکن/);
+    assert.match(text, /تعارض را گزارش کن؛ پاسخ را بی‌صدا اصلاح نکن/);
+    // Where the answer came from belongs to the teacher, not to the student.
+    assert.match(text, /اطلاعات مربوط به صفحه، فایل، PDF، OCR، مدل و فرایند تبدیل فقط در گزارش داخلی معلم/);
+    assert.match(text, /هرگز وانمود نکن که پاسخ از منبع استخراج شده است/);
+  }
+});
+
+test('the source answer sheet outranks the general explanation rules in both modes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // The precedence is stated where the answer sheet is defined…
+    assert.match(text, /اولویت این بخش بر همهٔ دستورهای عمومی توضیح آموزشی/);
+    assert.match(text, /در حالت فقط جواب نهایی الزام‌آور نیست/);
+    // …and again where the explanation rules are, so neither section can be read alone.
+    assert.match(text, /این بخش تابع بخش «پاسخ‌نامهٔ منبع: مرجع اصلی و الزام‌آور \(قاعدهٔ قطعی\)» است/);
+  }
+});
+
+test('«why is this right» is required only when the source states a solution', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع راه‌حل یا استدلال دارد، در پایان روشن بگو چرا این پاسخ درست است/);
+    assert.match(text, /در این حالت توضیحی که فقط جواب نهایی را تکرار کند قابل قبول نیست/);
+    // The unconditional demand that contradicted the final-answer-only shape is gone.
+    assert.doesNotMatch(text, /- در پایان روشن بگو چرا این پاسخ درست است؛/);
+    // A source that states only the answer is explained without inventing a method.
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع فقط جواب نهایی دارد، این الزام بر آن اعمال نمی‌شود/);
+    assert.match(text, /هیچ دلیل، روش، فرمول، رابطه یا استدلال تازه‌ای نساز/);
+    assert.match(text, /کوتاه‌بودن توضیح در این حالت نقص نیست/);
+  }
+});
+
+test('the computational instruction is subordinated to the source answer sheet in both modes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // The general «explain the relation, substitute the data, show the
+    // calculation» order is conditional on the shape of the source sheet.
+    assert.match(text, /دستور محاسباتی همین بخش هم تابع پاسخ‌نامهٔ منبع است و به‌تنهایی اجرا نمی‌شود/);
+    assert.match(text, /اگر منبع راه‌حل تشریحی دارد، قاعده یا رابطهٔ منبع را به زبان ساده توضیح بده، داده‌های منبع را در همان رابطه جای‌گذاری کن/);
+    // With a final answer only, the order cannot be carried out at all.
+    assert.match(text, /اگر منبع فقط جواب نهایی دارد، این دستور اجرا نمی‌شود و فقط همان جواب را با یک جملهٔ روشن و دانش‌آموزفهم بیان می‌کنی/);
+    assert.match(text, /هیچ رابطه، جای‌گذاری، محاسبه، فرمول یا استدلال تازه‌ای نمی‌سازی/);
+    // No source sheet, an unclear one, and a contradictory one each have a rule.
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع وجود ندارد، توضیح آموزشی متناسب با پایه و محتوای سؤال مجاز است/);
+    assert.match(text, /اگر پاسخ‌نامهٔ منبع مبهم یا متناقض است، آن را برای بررسی معلم گزارش کن/);
+    // And no other general instruction may override the final-answer-only rule.
+    assert.match(text, /هیچ دستور عمومی دیگری در این پرامپت .* نمی‌تواند قاعدهٔ «فقط جواب نهایی» را نقض کند/);
+    // The unconditional order it replaced is gone, so the two cannot be read
+    // against each other.
+    assert.doesNotMatch(
+      text,
+      /- در سؤال‌های محاسباتی، قاعده یا رابطهٔ مورد استفاده را به زبان ساده توضیح بده، داده‌ها را در رابطه جای‌گذاری کن و محاسبه را تا نتیجهٔ نهایی نشان بده؛/
+    );
+  }
+});
+
+test('visible numbers are Persian everywhere, and a formula keeps its order', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.match(text, /با ارقام فارسی \(۰ ۱ ۲ ۳ ۴ ۵ ۶ ۷ ۸ ۹\) نوشته می‌شوند/);
+    assert.match(text, /داخل فرمول هم رقم فارسی بنویس/);
+    assert.match(text, /فارسی‌بودن ارقام هرگز جهت ریاضی را تغییر نمی‌دهد/);
+    assert.match(text, /فقط ارقام عوض می‌شوند؛ هیچ عدد یا عملگری جابه‌جا و معکوس نمی‌شود/);
+    assert.match(text, /مقادیر عددی داده‌های سامانه .* همچنان عدد لاتین می‌مانند/);
+    // No LaTeX command may reach the student outside a formula.
+    assert.match(text, /هیچ دستور LaTeX خام نباید بیرون از محدودهٔ فرمول بیاید/);
+    assert.match(text, /برای سه‌نقطه از نویسهٔ … استفاده کن/);
+    assert.match(text, /«۵، ۹، ۱۳، ۱۷، …»/);
+    // The old instruction that asked for Latin digits inside formulas is gone.
+    assert.doesNotMatch(text, /داخل عبارت ریاضی از رقم‌های لاتین/);
+  }
+});
+
+test('the acceptance fixture states the source sheet, the explanation and both source shapes', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    assert.ok(text.includes('## نمونهٔ مرجع پذیرش پاسخ‌نامه (قاعدهٔ قطعی)'));
+    assert.match(text, /پاسخ نهایی: ۴۹/);
+    assert.match(text, /اختلاف هر دو جملهٔ پیاپی ۴ است/);
+    assert.match(text, /از جملهٔ اول تا جملهٔ دوازدهم، ۱۱ فاصله داریم/);
+    assert.match(text, /\$\$۵ \+ ۱۱ \\times ۴ = ۴۹\$\$/, 'the display formula is Persian and left-to-right');
+    assert.match(text, /\(۱\) منبع راه‌حل تشریحی کامل دارد؛ \(۲\) منبع فقط جواب نهایی ۴۹ را دارد/);
+    assert.match(text, /در هیچ‌کدام پاسخ نهایی یا روش معتبر منبع تغییر نمی‌کند/);
+    assert.match(text, /هیچ دستور LaTeX خام و هیچ علامت \$ بی‌جفت بیرون از فرمول در خروجی نماند/);
+  }
+});
 
 test('the prompt declares the package version the reader exports', () => {
   // One package-format version in code: the prompt reads it from the reader, so
