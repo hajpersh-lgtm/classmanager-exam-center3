@@ -120,373 +120,173 @@ export function loadPublicKey(pem) {
 /** The workflow definition this tool anchors its replay check to. */
 const WORKFLOW_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'publish.yml');
 
-/**
- * The workflow and job names the replay anchor depends on, read from the
- * workflow file itself so a rename there cannot silently leave this tool
- * watching a job that no longer exists. `name:` at the top of the file names
- * the workflow; the single `name:` at job indentation names the publish job
- * (step names sit one level deeper, so they never match).
- */
+/** Read the publish and owner-validation job names from the workflow source. */
 export function readPublishContract(file = WORKFLOW_FILE) {
   let text;
   try {
     text = fs.readFileSync(file, 'utf8');
   } catch (error) {
-    return { workflowName: null, jobName: null, problem: `the publish workflow definition could not be read (${error.code || error.message})` };
+    return { workflowName: null, jobName: null, validationJobName: null, problem: `the publish workflow definition could not be read (${error.code || error.message})` };
   }
   const workflow = text.match(/^name:[ \t]*(.+?)[ \t]*$/m);
   if (!workflow) {
-    return { workflowName: null, jobName: null, problem: 'the publish workflow has no top-level name' };
+    return { workflowName: null, jobName: null, validationJobName: null, problem: 'the publish workflow has no top-level name' };
   }
   const jobNames = [...text.matchAll(/^ {4}name:[ \t]*(.+?)[ \t]*$/gm)].map((match) => match[1]);
   if (jobNames.length !== 1) {
     return {
       workflowName: workflow[1],
       jobName: null,
+      validationJobName: null,
       problem: `the publish workflow must have exactly one job-level name to anchor on, but ${jobNames.length} were found`,
     };
   }
-  return { workflowName: workflow[1], jobName: jobNames[0], problem: null };
+  if (!/^ {2}validate_dispatch:[ \t]*$/m.test(text)) {
+    return {
+      workflowName: workflow[1],
+      jobName: jobNames[0],
+      validationJobName: null,
+      problem: 'the publish workflow has no validate_dispatch job to prove owner authorization',
+    };
+  }
+  return { workflowName: workflow[1], jobName: jobNames[0], validationJobName: 'validate_dispatch', problem: null };
 }
 
 const NOT_A_DEPLOYMENT = 'not-a-deployment';
 const DEPLOYMENT = 'deployment';
 const UNCONFIRMED = 'unconfirmed';
 
+const RECOVERABLE_PUBLISH_STEPS = [
+  'Checkout the exact approved commit',
+  'Wait for successful CI on this exact commit',
+  'Verify the package is production-eligible before upload',
+  'Upload the release over explicit FTPS',
+];
+
+function attemptNumberOf(run) {
+  const value = Number(run && (run.attempt ?? run.runAttempt ?? run.run_attempt ?? 1));
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function workflowRunPair(run) {
+  const id = run && run.databaseId;
+  const attempt = attemptNumberOf(run);
+  if (!/^[1-9][0-9]*$/.test(String(id ?? '')) || attempt === null) return null;
+  return `${id}/${attempt}`;
+}
+
+function compareRunOrder(left, right) {
+  const idDifference = Number(left.databaseId) - Number(right.databaseId);
+  if (idDifference !== 0) return idDifference;
+  return (attemptNumberOf(left) ?? 0) - (attemptNumberOf(right) ?? 0);
+}
+
 /**
- * What one run in the history is worth as a replay anchor.
- *
- * `not-a-deployment`: the run cannot have published anything — another branch,
- * a dispatch without the confirmation (its job is skipped), a failed or
- * cancelled job, or a run that has not finished. It neither proves nor
- * disproves the signed state, so it is ignored.
- *
- * `deployment`: the publish job itself ran and succeeded on `main`.
- *
- * `unconfirmed`: the run looks like it could be a deployment but GitHub did not
- * let us see its job outcome. That is not evidence of anything, and it is not
- * allowed to become evidence: the caller fails closed.
+ * A failed/cancelled workflow attempt may still have published: the host cron
+ * can apply an uploaded package after Actions timed out waiting for its report.
+ * It counts only when the signed host state names this exact attempt and commit,
+ * and GitHub independently proves owner authorization, exact-commit CI,
+ * package validation and successful FTPS upload.
  */
-function classifyRun(run, contract) {
+function signedAppliedAttemptMatches(run, payload) {
+  const pair = workflowRunPair(run);
+  return Boolean(
+    pair &&
+    payload &&
+    ['applied', 'noop'].includes(payload.lastResult) &&
+    payload.deployedRun === pair &&
+    payload.lastWorkflowRun === pair &&
+    payload.deployedSha === run.headSha &&
+    payload.lastCommit === run.headSha
+  );
+}
+
+/** Classify an individual workflow-run attempt, including prior attempts. */
+function classifyRun(run, contract, payload) {
   if (!run || typeof run !== 'object') return UNCONFIRMED;
   if (run.workflowName !== contract.workflowName) {
-    // A run listed under the workflow file but carrying another name is not
-    // this workflow at all; a run with no name cannot be checked.
     return typeof run.workflowName === 'string' ? NOT_A_DEPLOYMENT : UNCONFIRMED;
   }
   if (run.headBranch !== 'main') return NOT_A_DEPLOYMENT;
   if (run.event !== 'workflow_dispatch') return NOT_A_DEPLOYMENT;
   if (run.status !== 'completed') return NOT_A_DEPLOYMENT;
-  if (run.conclusion !== 'success') return NOT_A_DEPLOYMENT;
+
+  if (run.conclusion === 'success') {
+    if (!Array.isArray(run.jobs)) return UNCONFIRMED;
+    const job = run.jobs.find((entry) => entry && entry.name === contract.jobName);
+    if (!job) return UNCONFIRMED;
+    return job.conclusion === 'success' ? DEPLOYMENT : NOT_A_DEPLOYMENT;
+  }
+
+  if (!['failure', 'cancelled'].includes(run.conclusion)) return NOT_A_DEPLOYMENT;
+  if (!signedAppliedAttemptMatches(run, payload)) return NOT_A_DEPLOYMENT;
   if (!Array.isArray(run.jobs)) return UNCONFIRMED;
-  const job = run.jobs.find((entry) => entry && entry.name === contract.jobName);
-  if (!job) return UNCONFIRMED;
-  return job.conclusion === 'success' ? DEPLOYMENT : NOT_A_DEPLOYMENT;
+
+  const validationJob = run.jobs.find((entry) => entry && entry.name === contract.validationJobName);
+  const publishJob = run.jobs.find((entry) => entry && entry.name === contract.jobName);
+  if (!validationJob || !publishJob) return UNCONFIRMED;
+  if (validationJob.conclusion !== 'success') return NOT_A_DEPLOYMENT;
+  if (publishJob.conclusion === 'success') return DEPLOYMENT;
+  if (!['failure', 'cancelled'].includes(publishJob.conclusion)) return NOT_A_DEPLOYMENT;
+  if (!Array.isArray(publishJob.steps)) return UNCONFIRMED;
+
+  const steps = new Map(
+    publishJob.steps
+      .filter((step) => step && typeof step.name === 'string')
+      .map((step) => [step.name, step.conclusion])
+  );
+  for (const requiredStep of RECOVERABLE_PUBLISH_STEPS) {
+    if (!steps.has(requiredStep)) return UNCONFIRMED;
+    if (steps.get(requiredStep) !== 'success') return NOT_A_DEPLOYMENT;
+  }
+  return DEPLOYMENT;
 }
 
 /**
- * Binds the signed state to GitHub's own record of this workflow. The newest
- * run in which the publish job really ran and succeeded is the deployment the
- * repository itself believes is live; a signed state that names any other
- * commit, or that was issued by any other run, is an old or forged state and is
- * refused.
+ * Binds the signed host state to GitHub's publish-attempt history. A failed
+ * Actions attempt is recognized as a deployment only when the host's signed
+ * applied/noop state and the same attempt's owner-gated successful upload
+ * steps corroborate it. A matching SHA by itself is never sufficient.
  */
-export function runHistoryProblem(payload, runs, currentRunId, contract = readPublishContract()) {
+export function runHistoryProblem(payload, runs, currentRunId, contract = readPublishContract(), currentRunAttempt = null) {
   if (contract.problem) return contract.problem;
   if (!Array.isArray(runs)) {
     return 'the publish run history could not be read, so a replayed state cannot be ruled out';
   }
-  const others = runs.filter(
-    (run) => run && typeof run.headSha === 'string' && SHA_RE.test(run.headSha) && String(run.databaseId) !== String(currentRunId),
-  );
+  const currentPair = currentRunAttempt === null || currentRunAttempt === undefined
+    ? null
+    : `${currentRunId}/${currentRunAttempt}`;
+  const others = runs.filter((run) => {
+    if (!run || typeof run.headSha !== 'string' || !SHA_RE.test(run.headSha)) return false;
+    if (String(run.databaseId) !== String(currentRunId)) return true;
+    return currentPair !== null && workflowRunPair(run) !== currentPair;
+  });
   const deployments = others
-    .filter((run) => classifyRun(run, contract) === DEPLOYMENT)
-    .sort((a, b) => Number(b.databaseId) - Number(a.databaseId));
-  const unconfirmed = others.filter((run) => classifyRun(run, contract) === UNCONFIRMED);
+    .filter((run) => classifyRun(run, contract, payload) === DEPLOYMENT)
+    .sort((a, b) => compareRunOrder(b, a));
+  const unconfirmed = others.filter((run) => classifyRun(run, contract, payload) === UNCONFIRMED);
 
   if (deployments.length === 0) {
     if (unconfirmed.length > 0) {
       return `the outcome of publish job "${contract.jobName}" could not be confirmed for ${unconfirmed.length} run(s), so a newer deployment cannot be ruled out`;
     }
-    return 'no earlier successful publish run is recorded for this repository, so the signed state cannot be matched to one';
+    return 'no earlier confirmed publish attempt is recorded for this repository, so the signed state cannot be matched to one';
   }
   const newest = deployments[0];
-  const newerUnconfirmed = unconfirmed.filter((run) => Number(run.databaseId) > Number(newest.databaseId));
+  const newerUnconfirmed = unconfirmed.filter((run) => compareRunOrder(run, newest) > 0);
   if (newerUnconfirmed.length > 0) {
-    return `publish run ${newerUnconfirmed[0].databaseId} is newer than the newest confirmed deployment (${newest.databaseId}) but its publish job outcome could not be confirmed, so a replayed state cannot be ruled out`;
+    newerUnconfirmed.sort((a, b) => compareRunOrder(b, a));
+    return `publish run ${workflowRunPair(newerUnconfirmed[0]) ?? newerUnconfirmed[0].databaseId} is newer than the newest confirmed deployment (${workflowRunPair(newest) ?? newest.databaseId}) but its publish job outcome could not be confirmed, so a replayed state cannot be ruled out`;
   }
   if (newest.headSha !== payload.deployedSha) {
     return `the signed state names ${payload.deployedSha}, but the newest successful publish run deployed ${newest.headSha}`;
   }
-  const recorded = typeof payload.deployedRun === 'string' ? payload.deployedRun.split('/')[0] : '';
-  if (recorded !== String(newest.databaseId)) {
-    return `the signed state was issued by publish run ${recorded || '(none)'}, but the newest successful publish run is ${newest.databaseId}`;
+  const recorded = typeof payload.deployedRun === 'string' ? payload.deployedRun : '';
+  const newestPair = workflowRunPair(newest);
+  if (recorded !== newestPair) {
+    return `the signed state was issued by publish attempt ${recorded || '(none)'}, but the newest confirmed publish attempt is ${newestPair || '(unknown)'}`;
   }
   return null;
-}
-
-/** The environments a release host may state, matching the agent's own list. */
-export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
-
-/** The report results that mean "this run published something". */
-export const PUBLISHED_RESULTS = ['applied', 'noop'];
-
-/** `<run id>/<attempt>`, the shape both the manifest and the state carry. */
-const RUN_PAIR_RE = /^\d+\/\d+$/;
-
-/**
- * Pre-flight validation of the state signing key, before anything is uploaded.
- *
- * `STATE_SIGNING_PUBLIC_KEY` is the workflow's only way to authenticate the
- * host: it decides the migration baseline before the upload, and it is the only
- * thing that can prove a publish afterwards. A wrong or missing key used to be
- * discovered at the very end of a run — after the package had been uploaded and
- * applied — when the publication proof could not authenticate the signed
- * state. This verdict closes that window: it is computed BEFORE the build and
- * the upload, and the workflow must fail on `ok: false` before a single byte
- * reaches the host.
- *
- * What blocks the release, and nothing can overrule it (least of all the
- * migration attestation, which states that migrations were applied by hand and
- * says nothing about this key):
- *
- *   - the variable is missing, is not a PEM public key, is private key
- *     material, or is not Ed25519;
- *   - the host already has a state document that cannot be authenticated with
- *     this key — the wrong key is configured, or the state was not written by
- *     the agent. Both must be explained by an operator before a release.
- *
- * What does not block it:
- *
- *   - the host genuinely has no state document (`stateStatus: 'absent'`), and
- *     the caller proved that with a successful listing of the staging root.
- *     That is the documented, explicit path for the genuine first release:
- *     nothing has ever been deployed. It is not a bypass — the baseline stays
- *     unknown and the migration gate still requires the operator's explicit
- *     attestation.
- *
- * What an unstated read outcome does: nothing. A read that failed (connection,
- * timeout, permission denied, partial bytes) is NOT a first install, and the
- * workflow used to make the two indistinguishable by pre-creating an empty
- * `deployed.json` and swallowing lftp's exit status with `|| true`. The caller
- * therefore states the outcome it observed:
- *
- *   `present`     the file was read; its bytes are authenticated below
- *   `absent`      a successful listing of the staging root did not list it
- *   `unreadable`  anything else — refused, never bootstrapped
- *
- * With no status stated, a parsed document is still its own evidence (direct
- * callers pass one), but a missing document is refused instead of being read
- * as a first install.
- *
- * `stateText` is the raw bytes the workflow read from `<staging>/deployed.json`
- * (an existing file that is empty is ambiguous and blocks; a non-empty file
- * that is not JSON is a document this key cannot authenticate, so it blocks).
- * Callers that already parsed the document may omit it.
- *
- * The verdict never contains the key itself, only pass/fail and a reason.
- */
-export const STATE_READ_STATUSES = ['present', 'absent', 'unreadable'];
-
-export function verifyPreflight({ document, publicKeyPem, stateText, stateStatus, now = Date.now() } = {}) {
-  const empty = {
-    ok: false,
-    problem: null,
-    keyOk: false,
-    statePresent: false,
-    stateTrusted: false,
-    bootstrap: false,
-    baseline: null,
-    keyId: null,
-    sequence: null,
-  };
-  const status = stateStatus === undefined || stateStatus === null ? null : String(stateStatus);
-  if (status !== null && !STATE_READ_STATUSES.includes(status)) {
-    return { ...empty, problem: `the state read outcome "${status}" is not one of ${STATE_READ_STATUSES.join(', ')}` };
-  }
-  const { key, problem } = loadPublicKey(publicKeyPem);
-  if (!key) return { ...empty, problem };
-  const ready = { ...empty, keyOk: true };
-
-  // A failed read says nothing about whether the host has a state, so it can
-  // never become a first-install bootstrap: the release stops here.
-  if (status === 'unreadable') {
-    return {
-      ...ready,
-      problem:
-        'the host state (deployed.json) could not be read, so it cannot be treated as a first install; nothing may be uploaded until the read succeeds',
-    };
-  }
-  // The explicit, documented bootstrap: a successful listing proved the file
-  // does not exist on the host.
-  if (status === 'absent') {
-    return { ...ready, bootstrap: true, ok: true };
-  }
-  if (status === 'present') {
-    if (typeof stateText !== 'string') {
-      return {
-        ...ready,
-        statePresent: true,
-        problem:
-          'the host state (deployed.json) was reported present but its bytes were not provided, so it cannot be authenticated; nothing may be uploaded until it is explained',
-      };
-    }
-    if (stateText.trim() === '') {
-      // An existing but empty document is not "no state yet": the file is
-      // there, so something wrote it, and only an operator can explain it.
-      return {
-        ...ready,
-        statePresent: true,
-        problem:
-          'the host has a deployed state document (deployed.json) that is empty; an existing but empty file is not a first install, so nothing may be uploaded until it is explained',
-      };
-    }
-    if (document === null || document === undefined) {
-      return {
-        ...ready,
-        statePresent: true,
-        problem:
-          'the host has a deployed state document (deployed.json) that is not JSON, so it cannot be authenticated with the trusted key; nothing may be uploaded until it is explained',
-      };
-    }
-  }
-  // No status stated: a parsed document is its own evidence, a missing one is
-  // ambiguous and is refused rather than read as a first install.
-  if (status === null && (document === null || document === undefined)) {
-    return {
-      ...ready,
-      problem:
-        'the host state could not be read and the read outcome was not stated, so it cannot be treated as a first install; state the read as absent to bootstrap a genuine first release',
-    };
-  }
-  const verified = verifySignedState(document, key, { now });
-  if (!verified.ok) {
-    return {
-      ...ready,
-      statePresent: true,
-      problem: `the host's deployed state does not authenticate with the configured STATE_SIGNING_PUBLIC_KEY: ${verified.reason}. Either the repository variable holds the wrong public key, or the state on the host was not written by the agent; nothing may be uploaded until this is resolved`,
-    };
-  }
-  return {
-    ...ready,
-    statePresent: true,
-    stateTrusted: true,
-    ok: true,
-    baseline: verified.baseline,
-    keyId: document.keyId,
-    sequence: verified.payload.sequence,
-  };
-}
-
-/** A state signed for another environment is not a proof for this one. */
-function environmentProblem(payload, expectedEnvironment) {
-  if (!expectedEnvironment) return null;
-  const expected = String(expectedEnvironment).trim().toLowerCase();
-  const actual = payload.environment ? String(payload.environment) : '';
-  if (actual !== expected) {
-    return `the host state belongs to "${actual || 'an unnamed environment'}", not "${expected}"`;
-  }
-  return null;
-}
-
-/**
- * The publication proof: the verdict the publish workflow needs *after* the
- * host agent's report says `applied`.
- *
- * `report.json` is written inside the FTP staging root, so the FTP account —
- * the same account the workflow uploads through — could write a report that
- * names this commit and this run without the host having applied anything.
- * A report therefore starts the proof, it never finishes one. The only
- * authenticated record of what the host published is the agent's signed state
- * (`deployed.json`, mirrored with its Ed25519 signature; the key lives outside
- * the FTP chroot), and this function accepts the report's claim only when that
- * state:
- *
- *   1. verifies with the trusted public key (STATE_SIGNING_PUBLIC_KEY),
- *   2. was written for the environment the workflow is publishing to,
- *   3. records this exact run's result as `applied` or `noop`,
- *   4. names this exact commit as the last release **and** as the deployed one,
- *   5. names this exact workflow run as the run that deployed it.
- *
- * Anything else — no key, no state, a forged or replayed state, a state for
- * another environment, another commit, or another run — is `ok: false` with a
- * reason, and the workflow must fail the publish rather than announce it. This
- * is deliberately stricter than `verifyBaseline`: that function decides what
- * the *previous* release was, this one decides whether *this* release happened.
- */
-export function verifyPublishedProof({
-  document,
-  publicKeyPem,
-  expectedCommit,
-  expectedRun,
-  expectedEnvironment = '',
-  now = Date.now(),
-} = {}) {
-  const empty = {
-    ok: false,
-    problem: null,
-    deployedSha: null,
-    deployedRun: null,
-    lastCommit: null,
-    lastResult: null,
-    sequence: null,
-    stateId: null,
-    keyId: null,
-  };
-  if (typeof expectedCommit !== 'string' || !SHA_RE.test(expectedCommit)) {
-    throw new TypeError(`expectedCommit must be a full 40-character lowercase commit SHA (got ${JSON.stringify(expectedCommit)})`);
-  }
-  if (typeof expectedRun !== 'string' || !RUN_PAIR_RE.test(expectedRun)) {
-    throw new TypeError(`expectedRun must be a "<run id>/<attempt>" pair (got ${JSON.stringify(expectedRun)})`);
-  }
-  const { key, problem } = loadPublicKey(publicKeyPem);
-  if (!key) return { ...empty, problem };
-  if (document === null || document === undefined) {
-    return { ...empty, problem: 'no signed deployment state was found on the host (deployed.json is missing, empty or not JSON)' };
-  }
-  const verified = verifySignedState(document, key, { now });
-  if (!verified.ok) return { ...empty, problem: `the signed host state is not authentic: ${verified.reason}` };
-  const payload = verified.payload;
-  const info = {
-    sequence: payload.sequence,
-    stateId: payload.stateId,
-    deployedSha: payload.deployedSha,
-    deployedRun: payload.deployedRun,
-    lastCommit: payload.lastCommit,
-    lastResult: payload.lastResult,
-    keyId: document.keyId,
-  };
-  const environment = environmentProblem(payload, expectedEnvironment);
-  if (environment) return { ...empty, ...info, problem: `the signed host state cannot prove this publish: ${environment}` };
-  if (!PUBLISHED_RESULTS.includes(payload.lastResult)) {
-    return {
-      ...empty,
-      ...info,
-      problem: `the signed state's last release result is "${payload.lastResult}", not a publish, so nothing proves this run applied ${expectedCommit}`,
-    };
-  }
-  if (payload.lastCommit !== expectedCommit) {
-    return {
-      ...empty,
-      ...info,
-      problem: `the signed state's last release was ${payload.lastCommit ?? 'not named'}, not ${expectedCommit}`,
-    };
-  }
-  if (payload.deployedSha !== expectedCommit) {
-    return {
-      ...empty,
-      ...info,
-      problem: `the signed state says ${payload.deployedSha ?? 'nothing'} is deployed, not ${expectedCommit}`,
-    };
-  }
-  if (payload.deployedRun !== expectedRun) {
-    return {
-      ...empty,
-      ...info,
-      problem: `the signed state names publish run ${payload.deployedRun ?? '(none)'} for ${expectedCommit}, not this run (${expectedRun})`,
-    };
-  }
-  return { ...empty, ...info, ok: true };
 }
 
 /**
@@ -494,7 +294,7 @@ export function verifyPublishedProof({
  * `baseline` is the only value the workflow may use, and it is non-null only
  * when every check passed.
  */
-export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, contract, expectedEnvironment = '', now = Date.now() }) {
+export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, currentRunAttempt = null, contract, expectedEnvironment = '', now = Date.now() }) {
   const empty = { ok: false, baseline: null, problem: null, reason: null, sequence: null, stateId: null, deployedSha: null, deployedRun: null, keyId: null };
   const { key, problem } = loadPublicKey(publicKeyPem);
   if (!key) return { ...empty, problem };
@@ -526,7 +326,7 @@ export function verifyBaseline({ document, publicKeyPem, runs, currentRunId, con
     keyId: document.keyId,
   };
   if (!verified.baseline) return { ...empty, ...info, reason: verified.reason, problem: verified.reason };
-  const history = runHistoryProblem(payload, runs, currentRunId, contract);
+  const history = runHistoryProblem(payload, runs, currentRunId, contract, currentRunAttempt);
   if (history) return { ...empty, ...info, problem: `the host baseline cannot be trusted: ${history}` };
   return { ...empty, ...info, ok: true, baseline: verified.baseline };
 }
@@ -722,6 +522,7 @@ if (invokedDirectly) {
       publicKeyPem: readOrNull(args['public-key']) ?? '',
       runs,
       currentRunId: typeof args['current-run'] === 'string' ? args['current-run'] : '',
+      currentRunAttempt: typeof args['current-run-attempt'] === 'string' && /^[1-9][0-9]*$/.test(args['current-run-attempt']) ? Number(args['current-run-attempt']) : null,
       expectedEnvironment: typeof args.environment === 'string' ? args.environment : '',
       now: typeof args.now === 'string' && !Number.isNaN(Date.parse(args.now)) ? Date.parse(args.now) : Date.now(),
     });
