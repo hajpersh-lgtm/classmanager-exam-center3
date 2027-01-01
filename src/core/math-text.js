@@ -13,6 +13,10 @@
  * shows a question goes through `renderInto`, so a formula is typeset on every
  * surface with the same renderer (`CM.math`, KaTeX, `trust: false`) and the
  * original source is never interpreted as markup.
+ *
+ * A plain number sequence (`۴، ۹، ۱۹، ۳۹، …`) is not a formula and stays plain
+ * text in the data, but `renderInto` gives it its own isolated left-to-right
+ * element: the sentence is Persian and right-to-left, the sequence is not.
  */
 (function (root) {
   'use strict';
@@ -20,6 +24,27 @@
 
   const INLINE = '$';
   const DISPLAY = '$$';
+
+  /*
+   * A plain number sequence — `۴، ۹، ۱۹، ۳۹، …` — is not a formula: the teacher
+   * and the model write it as ordinary prose, with Persian digits and the real
+   * ellipsis. It is still a run of left-to-right notation, so the renderer puts
+   * exactly that run inside its own isolated element and leaves the sentence
+   * around it right-to-left. The characters are never rewritten: the match is
+   * what the reader sees.
+   */
+  const DIGIT = '0-9\\u06F0-\\u06F9\\u0660-\\u0669';
+  const GAP = ' \\t\\u00a0';
+  const COMMA = '\\u060C,';
+  const SEQUENCE = new RegExp(
+    // Three numbers or more, separated by a Persian or a Latin comma.
+    '[' + DIGIT + ']+(?:[' + GAP + ']*[' + COMMA + '][' + GAP + ']*[' + DIGIT + ']+){2,}' +
+    // An optional ellipsis continues the sequence, with or without a comma
+    // before it. A trailing comma without an ellipsis stays outside, so the
+    // sentence's own punctuation keeps its place in the right-to-left prose.
+    '(?:[' + GAP + ']*(?:[' + COMMA + '][' + GAP + ']*)?(?:\u2026|\\.{3}))?',
+    'g'
+  );
 
   /**
    * Splits a string into plain-text and formula segments.
@@ -196,22 +221,66 @@
   }
 
   /**
+   * Every number sequence in a text, in order, with the characters it holds.
+   * `۴، ۹، ۱۹، ۳۹، …` is one sequence; the prose around it is not part of it.
+   */
+  function sequences(text) {
+    const source = String(text == null ? '' : text);
+    const out = [];
+    SEQUENCE.lastIndex = 0;
+    let match = SEQUENCE.exec(source);
+    while (match) {
+      out.push({ value: match[0], start: match.index, end: match.index + match[0].length });
+      match = SEQUENCE.exec(source);
+    }
+    return out;
+  }
+
+  /**
+   * One sequence as its own element: `dir="ltr"` and `unicode-bidi: isolate`
+   * keep its digits, commas and ellipsis in the order they were written, while
+   * the right-to-left paragraph around it is untouched.
+   */
+  function sequenceNode(value) {
+    const node = document.createElement('bdi');
+    node.setAttribute('dir', 'ltr');
+    node.className = 'math-sequence';
+    node.textContent = value;
+    return node;
+  }
+
+  /** Appends prose, isolating every number sequence it contains. */
+  function appendProse(parent, value) {
+    let cursor = 0;
+    sequences(value).forEach((sequence) => {
+      if (sequence.start > cursor) parent.appendChild(document.createTextNode(value.slice(cursor, sequence.start)));
+      parent.appendChild(sequenceNode(sequence.value));
+      cursor = sequence.end;
+    });
+    if (cursor < value.length) parent.appendChild(document.createTextNode(value.slice(cursor)));
+  }
+
+  /**
    * Appends the text to `parent`, typesetting every formula in place. Plain
    * segments stay text nodes (never HTML), so nothing a teacher or a model
-   * writes can become markup.
+   * writes can become markup — except a number sequence, which gets its own
+   * isolated left-to-right element.
    */
   function renderInto(parent, text, options) {
     if (!parent || typeof document === 'undefined') return parent;
     const opts = options || {};
-    const segments = parse(text);
-    if (!segments.some((segment) => segment.type === 'math')) {
-      parent.appendChild(document.createTextNode(String(text == null ? '' : text)));
+    const source = String(text == null ? '' : text);
+    const segments = parse(source);
+    const hasFormula = segments.some((segment) => segment.type === 'math');
+    const hasSequence = sequences(source).length > 0;
+    if (!hasFormula && !hasSequence) {
+      parent.appendChild(document.createTextNode(source));
       return parent;
     }
     if (opts.container !== false) parent.setAttribute('dir', opts.dir || 'rtl');
     segments.forEach((segment) => {
       if (segment.type === 'text') {
-        if (segment.value) parent.appendChild(document.createTextNode(segment.value));
+        if (segment.value) appendProse(parent, segment.value);
         return;
       }
       const node = mathNode(segment.latex, segment.display);
@@ -282,6 +351,8 @@
     expandTemplate: expandTemplate,
     insertFormula: insertFormula,
     renderInto: renderInto,
+    sequences: sequences,
+    sequenceNode: sequenceNode,
     truncate: truncate,
     element: element
   };
