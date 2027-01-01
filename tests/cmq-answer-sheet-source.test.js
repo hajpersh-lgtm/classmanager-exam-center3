@@ -143,6 +143,30 @@ test('a command with no certain reading is reported, not shown as code', async (
   assert.equal(draft.text.includes('\\left'), true, 'the text is kept exactly as the package stated it');
 });
 
+test('a repair in the explanation or a matching pair still reaches the review', async () => {
+  // The explanation is normalized after the question's own fields, and a
+  // matching pair after that, so a warning collected only from those fields
+  // would be dropped on the floor and the teacher would never learn that the
+  // importer rewrote the text the student is about to read.
+  const draft = await read(numericQuestion({
+    type: 'matching',
+    originalType: 'matching',
+    text: 'هر عبارت را به پاسخش وصل کنید.',
+    answer: { value: [['نصف', '\\frac{1}{2}'], ['دو برابر', '2']], provenance: 'explicit' },
+    explanation: 'برای نصف کردن، عدد را در \\frac{1}{2} ضرب می‌کنیم.'
+  }));
+  assert.deepEqual(
+    draft.pairs.map((pair) => pair.right),
+    ['$\\frac{۱}{۲}$', '۲'],
+    'the pair a student reads is a real formula with Persian digits'
+  );
+  assert.match(draft.explanation, /\$\\frac\{۱\}\{۲\}\$/, 'the explanation is repaired the same way');
+  assert.ok(
+    warningCodes(draft).includes('MATH_COMMAND_WRAPPED'),
+    'the repair is reported, even though it was found after the question text: ' + warningCodes(draft).join(',')
+  );
+});
+
 test('an explanation that points at the document is withheld, and the teacher is told why', async () => {
   const draft = await read(numericQuestion({ explanation: SOURCE_ATTRIBUTION }));
   assert.equal(draft.explanation, '', 'the student never reads a page reference');

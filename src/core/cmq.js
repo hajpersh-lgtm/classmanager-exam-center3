@@ -1098,16 +1098,6 @@
       ));
     }
 
-    // One warning per distinct visible-text finding: the same stray command in
-    // four options is one thing to repair, not four lines of review noise.
-    const seenVisibleFindings = new Set();
-    visibleFindings.forEach((finding) => {
-      const key = finding.code + '|' + finding.message;
-      if (seenVisibleFindings.has(key)) return;
-      seenVisibleFindings.add(key);
-      warnings.push(issue(finding.code, finding.message, finding.severity));
-    });
-
     const draft = {
       id: null,
       cmqId: cmqId,
@@ -1170,6 +1160,19 @@
       structureStrict: !!ctx.structureStrict,
       bankQuestionId: null
     };
+
+    // One warning per distinct visible-text finding: the same stray command in
+    // four options is one thing to repair, not four lines of review noise. It
+    // runs here, after every visible field above — the question, the options,
+    // the statements, the pairs, the accepted answers and the explanation — has
+    // been normalized, so a finding from any of them reaches the teacher.
+    const seenVisibleFindings = new Set();
+    visibleFindings.forEach((finding) => {
+      const key = finding.code + '|' + finding.message;
+      if (seenVisibleFindings.has(key)) return;
+      seenVisibleFindings.add(key);
+      warnings.push(issue(finding.code, finding.message, finding.severity));
+    });
 
     invalid.forEach((item) => draft.warnings.push(item));
     warnings.forEach((item) => {

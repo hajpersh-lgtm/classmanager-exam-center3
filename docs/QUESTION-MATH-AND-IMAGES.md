@@ -8,8 +8,10 @@ snapshot and the student's paper — without being re-typed or re-uploaded.
 Status: implemented and covered by `tests/math-text.test.js`, `tests/math-keys.test.js`,
 `tests/formula-surfaces.test.js`, `tests/question-images.test.js`,
 `tests/question-images-field.test.js`, `tests/question-bank-image-retention.test.js`,
-`tests/cmq-question-images.test.js`, `tests/cmq-prompt.test.js` and
-`tests/answer-sheet-math.test.js`.
+`tests/cmq-question-images.test.js`, `tests/cmq-prompt.test.js`,
+`tests/answer-sheet-math.test.js`, `tests/cmq-visible-text.test.js`,
+`tests/cmq-answer-sheet-source.test.js`, `tests/math-readability.test.js` and, in a real
+Chromium, `tests/browser/cmq-math-readability.test.js`.
 
 ## 1. The stored text is plain text with formulas marked
 
@@ -108,7 +110,7 @@ delete a question's pictures (`tests/question-bank-image-retention.test.js`).
 
 ## 4. CMQ extraction
 
-Prompt version **3.5.0** (`src/core/cmq-prompt.js`) states the rules the importer
+Prompt version **3.6.0** (`src/core/cmq-prompt.js`) states the rules the importer
 enforces:
 
 - keep every formula in place inside the question text, `$…$` when it sits in a
@@ -138,7 +140,38 @@ The importer enforces the same rule it already applied to conversion notes
 file, source or picture is kept as the review note and never released to the student
 (`tests/cmq-explanation-release.test.js`).
 
-### Direction on screen
+### The source answer sheet is the authority
+
+A file that carries its own answer sheet, answer key or worked solution is the reference
+for the answer, and the importer never replaces it with the model's own method: the
+generated answer must agree with the source, and when the source shows the steps, they
+are the steps the student reads. The prompt states this in both modes, together with the
+worked example every sheet is measured against (`tests/cmq-answer-sheet-source.test.js`).
+
+### The visible form of what the student reads
+
+`src/core/cmq-visible-text.js` (`CM.cmqVisibleText`) is the one place that decides how a
+visible string is written, and the importer runs every visible field of a package through
+it — question text, options, statements, matching pairs, accepted answers and the
+explanation:
+
+- every number is written with Persian digits, while a digit inside a Latin token
+  (`H2O`, `cm2`) stays as it is, because there it is notation and not a number;
+- a formula keeps its delimiters and its own left-to-right order, and only its digits
+  change: `$39 \times 2 + 1 = 79$` becomes `$۳۹ \times ۲ + ۱ = ۷۹$`, never re-ordered;
+- a LaTeX command that escaped the delimiters is repaired: `\ldots` becomes `…`, and a
+  command that carries its own arguments (`\frac{1}{2}`) becomes a real inline formula;
+- a command it cannot convert with certainty (`\left`, `\right`) is left exactly as
+  written and reported, so the teacher sees it in review instead of a student seeing raw
+  code — the importer adds one warning per distinct finding, and the warning names the
+  field («متن سؤال»، «گزینهٔ ۲»، «توضیح»);
+- a dimension argument keeps Latin digits (`\hspace{2mm}`), because KaTeX refuses a
+  Persian digit in a length and the formula would fall back to its raw source.
+
+The text stays a plain string, so the same value travels through the bank, the exam
+snapshot, the published result and a backup.
+
+### Direction and readable size on screen
 
 The direction belongs to the renderer, not to the screen: `.math-inline` and
 `.math-formula` carry `direction: ltr; unicode-bidi: isolate`, so a formula is
@@ -147,6 +180,13 @@ Persian prose around it. The answer sheet is rendered through the same helper as
 question (`D.mathText`) on the student's result and in the teacher's preview, so a
 `$$…$$` block is typeset instead of reaching the reader as raw source
 (`tests/answer-sheet-math.test.js`).
+
+A formula also has a readable floor: `.math-inline` and `.math-formula` carry
+`font-size: max(1em, 13px)` / `max(1em, 14px)`, and the readable-source fallback is
+declared after the compact `.cmq-formula` rule, so a formula inside an 11px answer-sheet
+line is never smaller than the sentence it sits in. A long formula scrolls inside itself
+instead of widening the page at 375px. The declarations are guarded by
+`tests/math-readability.test.js` and the rendering by `tests/browser/cmq-math-readability.test.js`.
 
 The importer validates the same rules: a path the package names but does not carry is a
 hard error (`ASSET_MISSING`), a question marked `imageNeeded` with no picture gets
