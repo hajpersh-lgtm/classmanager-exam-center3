@@ -93,8 +93,9 @@
   }
 
   /**
-   * Blocks a click on a link inside the preview document before the browser can
-   * navigate the frame to it. In-page anchors (`#...`) stay usable.
+   * Blocks a click on a link or image-map area inside the preview document
+   * before the browser can navigate the frame to it. In-page anchors (`#...`)
+   * stay usable.
    *
    * Exported, and embedded into the preview document through `toString()`, so
    * the tests exercise exactly the code the frame runs.
@@ -102,7 +103,12 @@
   function blockLinkClick(event) {
     if (!event || !event.target) return false;
     var node = event.target;
-    while (node && String(node.tagName || '').toUpperCase() !== 'A') node = node.parentNode;
+    var tagName = '';
+    while (node) {
+      tagName = String(node.tagName || '').toUpperCase();
+      if (tagName === 'A' || tagName === 'AREA') break;
+      node = node.parentNode;
+    }
     if (!node) return false;
     var href = String((node.getAttribute && node.getAttribute('href')) || '');
     if (href.charAt(0) === '#') return false;
