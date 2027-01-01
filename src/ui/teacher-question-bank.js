@@ -583,12 +583,16 @@
     // themselves, so an edit opens on the full row: the field then starts from
     // the pictures the question really has, and saving keeps them instead of
     // replacing them with the empty list a list row would have given it.
+    let assetsKnown = true;
     if (question && question.id && !Array.isArray(question.assets)) {
       try {
         question = Object.assign({}, question, await client().get('/questions/' + question.id));
       } catch (error) {
         /* the row as it came from the list is still editable */
       }
+      // Without the full row the pictures are unknown; saving must not send an
+      // empty list, which would delete the pictures the question already has.
+      assetsKnown = Array.isArray(question.assets);
     }
     const data = question || {};
     let catalog;
@@ -675,7 +679,7 @@
         },
         // The pictures the teacher kept, added, replaced or reordered travel
         // with the question, so saving never drops one.
-        images ? { assets: images.assets() } : {},
+        images && assetsKnown ? { assets: images.assets() } : {},
         answers.values(type)
       );
     }
@@ -727,6 +731,7 @@
       answers.el,
       D.field('برچسب‌ها', tags),
       images ? images.el : null,
+      assetsKnown ? null : D.notice('تصویرهای این سؤال بارگیری نشد؛ ذخیره، تصویرهای موجود را حذف نمی‌کند اما تغییر تصویر هم اعمال نمی‌شود.', 'warn'),
       D.field('نشانی تصویر سؤال', mediaUrl, 'تصویر از نشانی امن https بارگذاری می‌شود.'),
       D.field('توضیح پاسخ', withMathField(explanation)),
       h('label', { class: 'check' }, publish, h('span', { text: 'انتشار در بانک سؤال اشتراکی (برای همه معلمان قابل مشاهده)' }))
