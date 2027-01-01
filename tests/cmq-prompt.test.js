@@ -308,7 +308,61 @@ test('student-facing explanations are clear, source-free and format maths left-t
     assert.match(text, /تمام عبارت‌ها و فرمول‌های ریاضی باید داخل delimiters ریاضی مستقل با \$\.\.\.\$ یا \$\$\.\.\.\$\$ قرار بگیرند/);
     assert.match(text, /چپ‌به‌راست و با ترتیب استاندارد ریاضی/);
     assert.match(text, /ترتیب عملوندها و عملگرها را هرگز برای راست‌چین شدن متن فارسی برعکس نکن/);
-    assert.ok(text.includes('$39\\\\times 2+1=79$'));
+    assert.ok(text.includes('$39\\times 2+1=79
+    assert.doesNotMatch(text, /روش تبدیل را در explanation کوتاه توضیح بده/);
+  }
+});
+
+
+test('the prompt declares the package version the reader exports', () => {
+  // One package-format version in code: the prompt reads it from the reader, so
+  // a built package can never declare a contract the reader does not know.
+  assert.equal(prompt.schemaVersion, '1.1.0');
+  assert.equal(prompt.schemaVersion, CM.CMQ.SCHEMA_VERSION);
+  assert.ok(prompt.build().includes('"schemaVersion": "' + prompt.schemaVersion + '"'));
+  assert.ok(prompt.build({ autoGradeOnly: false }).includes('"schemaVersion": "' + prompt.schemaVersion + '"'));
+});
+
+test('the production CMQ screen renders one builder for copy, download and preview', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'server-teacher.js'), 'utf8');
+  const start = ui.indexOf('async function renderImport(body)');
+  const end = ui.indexOf('Opens the server-side review session', start);
+  const screen = ui.slice(start, end);
+  assert.ok(start >= 0 && end > start, 'the server-rendered CMQ import screen exists');
+  assert.match(screen, /const promptChoice = h\('input', \{ type: 'checkbox', checked: true \}\)/, 'the option starts enabled');
+  assert.match(screen, /h\('span', \{ text: 'تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار' \}\)/, 'the option carries the new title');
+  assert.match(screen, /پاسخ کوتاه و تشریحی در این حالت مجاز نیستند/, 'the explanation under the option is shown');
+  assert.match(
+    screen,
+    /prompt\.build\(\{ autoGradeOnly: promptChoice\.checked === true, packageInfo: packageInfo\(\) \}\)/,
+    'the selected state and the stated package information build the actual prompt'
+  );
+  assert.match(screen, /const autoGradeOnly = promptChoice\.checked === true;/, 'the ZIP is checked in the selected mode');
+  assert.match(screen, /copyText\(selectedPromptText\(\)\)/, 'copy uses the selected prompt');
+  assert.match(screen, /selectedPromptText\(\), 'text\/plain'\)/, 'download uses the selected prompt');
+  assert.match(screen, /promptPreview\.textContent = selectedPromptText\(\)/, 'preview uses the selected prompt');
+  assert.match(screen, /'xdars-cmq-prompt-v' \+ prompt\.version \+ \(promptChoice\.checked \? '-auto-grade' : '-keep-types'\)/, 'the downloaded file is named after the mode');
+  assert.match(ui, /autoGradeOnly: autoGradeOnly === true/, 'the review session retains the selected mode');
+  assert.match(ui, /autoGradeOnly: session\.autoGradeOnly === true/, 'each review card is gated in the same mode');
+  assert.match(screen, /CM\.CMQ\.autoGradeConversionIssues\(parsed\.questions\)/, 'the package output is checked against the mode');
+  assert.match(screen, /CM\.teacherDefaults\.defaultGrade\(/);
+  assert.match(screen, /CM\.taxonomy\.subjectsForGrade\(infoGrade\.value, null\)/);
+  assert.equal(screen.includes('prompt.text'), false, 'Production has no fixed-string fallback');
+  assert.equal(/essayStaysAsIs/.test(ui), false, 'no old inverted flag survives in the production screen');
+});
+
+test('the offline CMQ screen uses the same option, mode and builder', () => {
+  const ui = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'teacher-import.js'), 'utf8');
+  assert.match(ui, /const promptState = \{ autoGradeOnly: true \};/);
+  assert.match(ui, /h\('span', \{ text: 'تبدیل همهٔ سؤال‌ها به قالب‌های کاملاً قابل تصحیح خودکار' \}\)/);
+  assert.match(ui, /CM\.CMQ_PROMPT\.build\(\{ autoGradeOnly: autoGradeOnly !== false \}\)/);
+  assert.match(ui, /'xdars-cmq-prompt-v' \+ CM\.CMQ_PROMPT\.version \+ \(autoGradeOnly !== false \? '-auto-grade' : '-keep-types'\)/);
+  assert.match(ui, /I\.createBatch\(result, \{ fileName: name, size: file\.size, autoGradeOnly: promptState\.autoGradeOnly \}\)/);
+  assert.match(ui, /Q\.AUTO_GRADE_BLOCK_MESSAGE/);
+  assert.match(ui, /CM\.taxonomy/);
+  assert.equal(/essayStaysAsIs/.test(ui), false);
+});
+));
     assert.doesNotMatch(text, /روش تبدیل را در explanation کوتاه توضیح بده/);
   }
 });
