@@ -289,6 +289,270 @@ export function runHistoryProblem(payload, runs, currentRunId, contract = readPu
   return null;
 }
 
+/** The environments a release host may state, matching the agent's own list. */
+export const RELEASE_ENVIRONMENTS = ['production', 'staging'];
+
+/** The report results that mean "this run published something". */
+export const PUBLISHED_RESULTS = ['applied', 'noop'];
+
+/** `<run id>/<attempt>`, the shape both the manifest and the state carry. */
+const RUN_PAIR_RE = /^\d+\/\d+$/;
+
+/**
+ * Pre-flight validation of the state signing key, before anything is uploaded.
+ *
+ * `STATE_SIGNING_PUBLIC_KEY` is the workflow's only way to authenticate the
+ * host: it decides the migration baseline before the upload, and it is the only
+ * thing that can prove a publish afterwards. A wrong or missing key used to be
+ * discovered at the very end of a run — after the package had been uploaded and
+ * applied — when the publication proof could not authenticate the signed
+ * state. This verdict closes that window: it is computed BEFORE the build and
+ * the upload, and the workflow must fail on `ok: false` before a single byte
+ * reaches the host.
+ *
+ * What blocks the release, and nothing can overrule it (least of all the
+ * migration attestation, which states that migrations were applied by hand and
+ * says nothing about this key):
+ *
+ *   - the variable is missing, is not a PEM public key, is private key
+ *     material, or is not Ed25519;
+ *   - the host already has a state document that cannot be authenticated with
+ *     this key — the wrong key is configured, or the state was not written by
+ *     the agent. Both must be explained by an operator before a release.
+ *
+ * What does not block it:
+ *
+ *   - the host genuinely has no state document (`stateStatus: 'absent'`), and
+ *     the caller proved that with a successful listing of the staging root.
+ *     That is the documented, explicit path for the genuine first release:
+ *     nothing has ever been deployed. It is not a bypass — the baseline stays
+ *     unknown and the migration gate still requires the operator's explicit
+ *     attestation.
+ *
+ * What an unstated read outcome does: nothing. A read that failed (connection,
+ * timeout, permission denied, partial bytes) is NOT a first install, and the
+ * workflow used to make the two indistinguishable by pre-creating an empty
+ * `deployed.json` and swallowing lftp's exit status with `|| true`. The caller
+ * therefore states the outcome it observed:
+ *
+ *   `present`     the file was read; its bytes are authenticated below
+ *   `absent`      a successful listing of the staging root did not list it
+ *   `unreadable`  anything else — refused, never bootstrapped
+ *
+ * With no status stated, a parsed document is still its own evidence (direct
+ * callers pass one), but a missing document is refused instead of being read
+ * as a first install.
+ *
+ * `stateText` is the raw bytes the workflow read from `<staging>/deployed.json`
+ * (an existing file that is empty is ambiguous and blocks; a non-empty file
+ * that is not JSON is a document this key cannot authenticate, so it blocks).
+ * Callers that already parsed the document may omit it.
+ *
+ * The verdict never contains the key itself, only pass/fail and a reason.
+ */
+export const STATE_READ_STATUSES = ['present', 'absent', 'unreadable'];
+
+export function verifyPreflight({ document, publicKeyPem, stateText, stateStatus, now = Date.now() } = {}) {
+  const empty = {
+    ok: false,
+    problem: null,
+    keyOk: false,
+    statePresent: false,
+    stateTrusted: false,
+    bootstrap: false,
+    baseline: null,
+    keyId: null,
+    sequence: null,
+  };
+  const status = stateStatus === undefined || stateStatus === null ? null : String(stateStatus);
+  if (status !== null && !STATE_READ_STATUSES.includes(status)) {
+    return { ...empty, problem: `the state read outcome "${status}" is not one of ${STATE_READ_STATUSES.join(', ')}` };
+  }
+  const { key, problem } = loadPublicKey(publicKeyPem);
+  if (!key) return { ...empty, problem };
+  const ready = { ...empty, keyOk: true };
+
+  // A failed read says nothing about whether the host has a state, so it can
+  // never become a first-install bootstrap: the release stops here.
+  if (status === 'unreadable') {
+    return {
+      ...ready,
+      problem:
+        'the host state (deployed.json) could not be read, so it cannot be treated as a first install; nothing may be uploaded until the read succeeds',
+    };
+  }
+  // The explicit, documented bootstrap: a successful listing proved the file
+  // does not exist on the host.
+  if (status === 'absent') {
+    return { ...ready, bootstrap: true, ok: true };
+  }
+  if (status === 'present') {
+    if (typeof stateText !== 'string') {
+      return {
+        ...ready,
+        statePresent: true,
+        problem:
+          'the host state (deployed.json) was reported present but its bytes were not provided, so it cannot be authenticated; nothing may be uploaded until it is explained',
+      };
+    }
+    if (stateText.trim() === '') {
+      // An existing but empty document is not "no state yet": the file is
+      // there, so something wrote it, and only an operator can explain it.
+      return {
+        ...ready,
+        statePresent: true,
+        problem:
+          'the host has a deployed state document (deployed.json) that is empty; an existing but empty file is not a first install, so nothing may be uploaded until it is explained',
+      };
+    }
+    if (document === null || document === undefined) {
+      return {
+        ...ready,
+        statePresent: true,
+        problem:
+          'the host has a deployed state document (deployed.json) that is not JSON, so it cannot be authenticated with the trusted key; nothing may be uploaded until it is explained',
+      };
+    }
+  }
+  // No status stated: a parsed document is its own evidence, a missing one is
+  // ambiguous and is refused rather than read as a first install.
+  if (status === null && (document === null || document === undefined)) {
+    return {
+      ...ready,
+      problem:
+        'the host state could not be read and the read outcome was not stated, so it cannot be treated as a first install; state the read as absent to bootstrap a genuine first release',
+    };
+  }
+  const verified = verifySignedState(document, key, { now });
+  if (!verified.ok) {
+    return {
+      ...ready,
+      statePresent: true,
+      problem: `the host's deployed state does not authenticate with the configured STATE_SIGNING_PUBLIC_KEY: ${verified.reason}. Either the repository variable holds the wrong public key, or the state on the host was not written by the agent; nothing may be uploaded until this is resolved`,
+    };
+  }
+  return {
+    ...ready,
+    statePresent: true,
+    stateTrusted: true,
+    ok: true,
+    baseline: verified.baseline,
+    keyId: document.keyId,
+    sequence: verified.payload.sequence,
+  };
+}
+
+/** A state signed for another environment is not a proof for this one. */
+function environmentProblem(payload, expectedEnvironment) {
+  if (!expectedEnvironment) return null;
+  const expected = String(expectedEnvironment).trim().toLowerCase();
+  const actual = payload.environment ? String(payload.environment) : '';
+  if (actual !== expected) {
+    return `the host state belongs to "${actual || 'an unnamed environment'}", not "${expected}"`;
+  }
+  return null;
+}
+
+/**
+ * The publication proof: the verdict the publish workflow needs *after* the
+ * host agent's report says `applied`.
+ *
+ * `report.json` is written inside the FTP staging root, so the FTP account —
+ * the same account the workflow uploads through — could write a report that
+ * names this commit and this run without the host having applied anything.
+ * A report therefore starts the proof, it never finishes one. The only
+ * authenticated record of what the host published is the agent's signed state
+ * (`deployed.json`, mirrored with its Ed25519 signature; the key lives outside
+ * the FTP chroot), and this function accepts the report's claim only when that
+ * state:
+ *
+ *   1. verifies with the trusted public key (STATE_SIGNING_PUBLIC_KEY),
+ *   2. was written for the environment the workflow is publishing to,
+ *   3. records this exact run's result as `applied` or `noop`,
+ *   4. names this exact commit as the last release **and** as the deployed one,
+ *   5. names this exact workflow run as the run that deployed it.
+ *
+ * Anything else — no key, no state, a forged or replayed state, a state for
+ * another environment, another commit, or another run — is `ok: false` with a
+ * reason, and the workflow must fail the publish rather than announce it. This
+ * is deliberately stricter than `verifyBaseline`: that function decides what
+ * the *previous* release was, this one decides whether *this* release happened.
+ */
+export function verifyPublishedProof({
+  document,
+  publicKeyPem,
+  expectedCommit,
+  expectedRun,
+  expectedEnvironment = '',
+  now = Date.now(),
+} = {}) {
+  const empty = {
+    ok: false,
+    problem: null,
+    deployedSha: null,
+    deployedRun: null,
+    lastCommit: null,
+    lastResult: null,
+    sequence: null,
+    stateId: null,
+    keyId: null,
+  };
+  if (typeof expectedCommit !== 'string' || !SHA_RE.test(expectedCommit)) {
+    throw new TypeError(`expectedCommit must be a full 40-character lowercase commit SHA (got ${JSON.stringify(expectedCommit)})`);
+  }
+  if (typeof expectedRun !== 'string' || !RUN_PAIR_RE.test(expectedRun)) {
+    throw new TypeError(`expectedRun must be a "<run id>/<attempt>" pair (got ${JSON.stringify(expectedRun)})`);
+  }
+  const { key, problem } = loadPublicKey(publicKeyPem);
+  if (!key) return { ...empty, problem };
+  if (document === null || document === undefined) {
+    return { ...empty, problem: 'no signed deployment state was found on the host (deployed.json is missing, empty or not JSON)' };
+  }
+  const verified = verifySignedState(document, key, { now });
+  if (!verified.ok) return { ...empty, problem: `the signed host state is not authentic: ${verified.reason}` };
+  const payload = verified.payload;
+  const info = {
+    sequence: payload.sequence,
+    stateId: payload.stateId,
+    deployedSha: payload.deployedSha,
+    deployedRun: payload.deployedRun,
+    lastCommit: payload.lastCommit,
+    lastResult: payload.lastResult,
+    keyId: document.keyId,
+  };
+  const environment = environmentProblem(payload, expectedEnvironment);
+  if (environment) return { ...empty, ...info, problem: `the signed host state cannot prove this publish: ${environment}` };
+  if (!PUBLISHED_RESULTS.includes(payload.lastResult)) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state's last release result is "${payload.lastResult}", not a publish, so nothing proves this run applied ${expectedCommit}`,
+    };
+  }
+  if (payload.lastCommit !== expectedCommit) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state's last release was ${payload.lastCommit ?? 'not named'}, not ${expectedCommit}`,
+    };
+  }
+  if (payload.deployedSha !== expectedCommit) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state says ${payload.deployedSha ?? 'nothing'} is deployed, not ${expectedCommit}`,
+    };
+  }
+  if (payload.deployedRun !== expectedRun) {
+    return {
+      ...empty,
+      ...info,
+      problem: `the signed state names publish run ${payload.deployedRun ?? '(none)'} for ${expectedCommit}, not this run (${expectedRun})`,
+    };
+  }
+  return { ...empty, ...info, ok: true };
+}
+
 /**
  * The full verdict: signature, schema, chain and run-history binding.
  * `baseline` is the only value the workflow may use, and it is non-null only
