@@ -681,7 +681,12 @@
     parseZip: parseZip,
     inspect: inspect,
     extractable: extractable,
-    readFiles: readFiles
+    readFiles: readFiles,
+    // Shared with the local preview, so a package reference is resolved by the
+    // same rule the validator used to decide it exists.
+    resolveRef: resolveRef,
+    extOf: extOf,
+    decodeText: decodeText
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = CM.html5Package;
