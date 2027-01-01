@@ -303,6 +303,10 @@
     if (!precheck.ok) throw new Error(precheck.error);
     const read = await readFile(file);
     let dataUrl = await dataUrlOf(read.bytes, read.mime);
+    // The type the stored data URL actually carries: compressing a PNG or a WebP
+    // turns it into a JPEG, so the asset must be built from the re-encoded type,
+    // never from the type of the file the teacher picked.
+    let mime = read.mime;
     if (read.mime === 'image/gif' && dataUrl.length > LIMITS.maxAssetLength) {
       throw new Error('تصویر GIF متحرک بزرگ‌تر از سقف مجاز است؛ آن را کوچک‌تر کنید.');
     }
@@ -310,11 +314,12 @@
       const smaller = await shrink(dataUrl, read.mime, LIMITS.maxAssetLength);
       if (!smaller) throw new Error('این تصویر پس از فشرده‌سازی هم بزرگ‌تر از سقف مجاز است.');
       dataUrl = smaller.dataUrl;
+      mime = smaller.mime || mime;
     }
     const check = canAdd(assets, dataUrl);
     if (!check.ok) throw new Error(check.error);
     const asset = makeAsset({
-      mime: read.mime,
+      mime: mime,
       dataUrl: dataUrl,
       name: read.name,
       alt: String(read.name || '').replace(/\.[^.]+$/, ''),
