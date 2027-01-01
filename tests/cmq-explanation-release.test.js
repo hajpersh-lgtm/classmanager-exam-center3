@@ -18,6 +18,7 @@ const { buildZip, entry } = require('./support/zip');
 
 const LEAKED_NOTE = 'پاسخ سؤال ۱۴ به جملهٔ ناقص تبدیل شده و عبارت پاسخ عیناً از متن جدول گرفته شده است.';
 const REAL_EXPLANATION = 'نیروی وارد بر جسم برابر است با جرم ضرب در شتاب؛ پس با دو برابر شدن جرم، نیرو هم دو برابر می‌شود.';
+const SOURCE_ATTRIBUTION_NOTE = 'پاسخ‌نامهٔ صفحهٔ ۳ می‌گوید هر عدد دو برابر شده و با ۱ جمع می‌شود؛ بنابراین ۳۹ × ۲ + ۱ = ۷۹.';
 
 function manifest() {
   return {
@@ -73,6 +74,14 @@ test('an extraction note is moved out of the explanation into the review note', 
   assert.equal(draft.explanationSource, 'extraction_note', 'the draft says what the note is');
 });
 
+test('an answer-key/page attribution is held as an internal note, not released to students', async () => {
+  const { draft } = await draftFrom(SOURCE_ATTRIBUTION_NOTE);
+  assert.equal(draft.explanation, '');
+  assert.equal(draft.qcNote, SOURCE_ATTRIBUTION_NOTE);
+  assert.equal(draft.explanationSource, 'extraction_note');
+  assert.equal(CM.CMQ.releaseableExplanation({ explanation: SOURCE_ATTRIBUTION_NOTE }), '');
+});
+
 test('a genuine explanation stays the question explanation', async () => {
   const { draft } = await draftFrom(REAL_EXPLANATION);
   assert.equal(draft.explanation, REAL_EXPLANATION);
@@ -101,6 +110,7 @@ test('the release predicate withholds a note and keeps a real explanation', () =
 test('the note marker is about the question, not about the subject', () => {
   const isNote = CM.CMQ.isInternalExtractionNote;
   assert.equal(isNote(LEAKED_NOTE), true);
+  assert.equal(isNote(SOURCE_ATTRIBUTION_NOTE), true);
   assert.equal(isNote('روش تبدیل: پرسش به جملهٔ جای خالی تبدیل شد.'), true);
   assert.equal(isNote('صورت سؤال برای جای خالی بازنویسی شد.'), true);
   // Subject-matter explanations that merely describe a transformation are not
