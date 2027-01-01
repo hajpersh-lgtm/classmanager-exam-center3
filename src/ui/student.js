@@ -170,7 +170,7 @@
         detail.feedback ? D.notice('بازخورد معلم: ' + detail.feedback, 'info') : null
       ),
       ...detail.answers.map((answer, index) => h('div', { class: 'question-preview' },
-        h('h4', { text: U.faNum(index + 1) + '. ' + answer.questionText + ' (' + U.faNum(answer.points) + ' نمره)' }),
+        D.mathText(U.faNum(index + 1) + '. ' + answer.questionText + ' (' + U.faNum(answer.points) + ' نمره)', { tag: 'h4', class: 'math-text' }),
         D.formulas(answer),
         h('div', { class: 'small' }, h('b', { text: 'پاسخ شما: ' }), resultMathText(answer.answer)),
         h('div', { class: 'small muted', style: { marginTop: '4px' } }, h('b', { text: 'پاسخ صحیح: ' }), resultMathText(answer.correctAnswer || '—')),

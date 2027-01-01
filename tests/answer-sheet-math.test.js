@@ -42,7 +42,7 @@ function sheetScenario(options) {
   const classroom = CM.Service.createClass({ name: 'ششم الف', grade: 'ششم' });
   const student = CM.Service.createStudent({ firstName: 'علی', lastName: 'رضایی', classIds: [classroom.id] });
   const question = CM.Service.saveQuestion({
-    text: 'عدد بعدی دنباله چند است؟',
+    text: opts.questionText || 'عدد بعدی دنباله چند است؟',
     type: 'numeric',
     numericAnswer: 79,
     points: 2,
@@ -74,9 +74,9 @@ function sheetScenario(options) {
   return { student: student, submission: submitted.submission };
 }
 
-function openSheet(explanation) {
+function openSheet(explanation, questionText) {
   setup();
-  const scenario = sheetScenario({ explanation: explanation });
+  const scenario = sheetScenario({ explanation: explanation, questionText: questionText });
   globalThis.document.body.textContent = '';
   CM.auth.setStudent(scenario.student.id);
   CM.views.student.openResultDetail(scenario.submission.id, scenario.student);
@@ -102,7 +102,7 @@ test('the answer sheet typesets its formula instead of printing the delimiters',
 
 test('the Persian prose around the formula stays right-to-left', () => {
   const body = openSheet();
-  const sheet = holders(body, 'math-text').find((node) => node.textContent.includes('عدد بعدی'));
+  const sheet = holders(body, 'math-text').find((node) => node.textContent.includes('برای پیدا کردن عدد بعدی'));
   assert.ok(sheet, 'the answer sheet renders through the shared math text');
   assert.equal(sheet.getAttribute('dir'), 'rtl', 'the prose keeps its own direction');
 
@@ -139,6 +139,15 @@ test('the answer sheet of an extractor note never reaches the student', () => {
   assert.equal(body.textContent.includes('می‌گوید هر عدد دو برابر'), false);
 });
 
+test('the question itself is typeset on the sheet, not printed with its delimiters', () => {
+  const body = openSheet(undefined, 'حاصل $39 \\times 2 + 1$ چند است؟');
+  const inline = holders(body, 'math-inline');
+  assert.equal(inline.length, 1, 'the formula inside the question text is typeset');
+  assert.equal(inline[0].getAttribute('dir'), 'ltr', 'it keeps its own direction');
+  assert.equal(inline[0].innerHTML.replace(/<[^>]+>/g, ''), '39×2+1', 'it reads left to right');
+  assert.equal(body.textContent.includes('$'), false, 'no delimiter reaches the student');
+});
+
 test('the teacher detail shows the answer sheet with its formula typeset', () => {
   const source = fs.readFileSync(path.join(root, 'src', 'ui', 'teacher-question-bank.js'), 'utf8');
   assert.match(source, /D\.mathText\('توضیح: ' \+ row\.explanation/, 'the bank detail renders the explanation through the math helper');
@@ -151,6 +160,8 @@ test('the server answer sheet renders its lines through the shared renderer', ()
   assert.match(source, /sheetLine\('توضیح: ', studentExplanation\(answer\)\)/, 'the explanation is typeset');
   assert.match(source, /sheetLine\('پاسخ صحیح: ', answer\.correctAnswer\)/, 'the correct answer is typeset');
   assert.doesNotMatch(source, /text: 'توضیح: ' \+ studentExplanation\(answer\)/, 'no line prints raw formula source');
+  assert.match(source, /D\.mathText\(answer\.text, \{ tag: 'p', class: 'question-text math-text' \}\)/, 'the question text is typeset');
+  assert.doesNotMatch(source, /h\('p', \{ text: answer\.text \}\)/, 'the question text is never printed as raw source');
 });
 
 test('the direction belongs to the renderer, so every container shows it the same', () => {

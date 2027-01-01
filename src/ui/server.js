@@ -888,7 +888,7 @@
         // answer when the student simply left it empty.
         const verdict = statement.answer == null ? 'بدون داوری' : statement.isCorrect === true ? 'درست' : 'نادرست';
         box.appendChild(h('div', { class: 'result-statement' },
-          h('p', { text: U.faNum(sIndex + 1) + '. ' + (statement.text || '') }),
+          D.mathText(U.faNum(sIndex + 1) + '. ' + (statement.text || ''), { tag: 'p', class: 'math-text' }),
           h('div', { class: 'inline' },
             D.badge('پاسخ شما: ' + given, statement.answer == null ? 'gray' : 'violet'),
             D.badge('وضعیت: ' + verdict, statement.answer == null ? 'gray' : statement.isCorrect ? 'green' : 'red'),
@@ -904,7 +904,9 @@
     answers.forEach((answer, index) => {
       modal.body.appendChild(h('div', { class: 'card' },
         h('div', { class: 'card-head' }, h('h3', { text: 'سؤال ' + U.faNum(index + 1) }), D.badge(U.faNum(answer.earned) + ' از ' + U.faNum(answer.points), answer.earned > 0 ? 'green' : 'red')),
-        h('p', { text: answer.text }),
+        // The question's own formulas are typeset here as well: the student
+        // reads the sheet, not the `$…$` source the extractor stored.
+        D.mathText(answer.text, { tag: 'p', class: 'question-text math-text' }),
         D.formulas(answer),
         sheetLine('پاسخ شما: ',
           answer.answerText != null && answer.answerText !== ''
