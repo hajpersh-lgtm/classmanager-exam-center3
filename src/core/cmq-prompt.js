@@ -12,7 +12,7 @@
   'use strict';
   const CM = (root.CM = root.CM || {});
 
-  const PROMPT_VERSION = '3.6.0';
+  const PROMPT_VERSION = '3.7.0';
   // The package contract 3.0 produces. 1.1.0 is the same package format with
   // two explicit extensions: grouped true/false statements and the strict
   // option counts (four for a single-answer question, four or five for a
@@ -146,6 +146,7 @@
       display + calculation + display,
       'و نتیجه: «پس جملهٔ دوازدهم ۴۹ است.» — جملهٔ فارسی، سپس فرمول مستقل در خط خودش و سپس ادامهٔ جمله.',
       '- این نمونه را در دو حالت بساز: (۱) منبع راه‌حل تشریحی کامل دارد؛ (۲) منبع فقط جواب نهایی ۴۹ را دارد. در هیچ‌کدام پاسخ نهایی یا روش معتبر منبع تغییر نمی‌کند: در حالت اول همهٔ مراحل حفظ می‌شود و در حالت دوم فقط همان جواب نگه داشته می‌شود و روش تازه‌ای ساخته نمی‌شود.',
+      '- اگر نتیجهٔ محاسبهٔ تو با پاسخ پاسخ‌نامهٔ منبع یکی نبود، پاسخ منبع را در answer.value نگه دار، روش و نتیجهٔ منبع را در explanation بنویس و همین تعارض را در warnings گزارش کن؛ هرگز پاسخ خودت را جای پاسخ منبع نگذار و کلید را با محاسبهٔ خودت هماهنگ نکن.',
       '- معیار پذیرش: ۴۹ با ارقام فارسی، دنبالهٔ سؤال با سه‌نقطهٔ واقعی «…» و بدون فرمول، و محاسبه با ترتیب چپ‌به‌راست ' + dollar + calculation + dollar + ' نوشته شود؛ هیچ دستور LaTeX خام و هیچ علامت $ بی‌جفت بیرون از فرمول در خروجی نماند.'
     ].join('\n');
   }

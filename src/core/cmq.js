@@ -874,6 +874,108 @@
     return result.text;
   }
 
+  /**
+   * Every visible string of a question, with the field it belongs to and the
+   * name the teacher knows it by.
+   *
+   * One list for both rules that have to look at all of them: the importer's
+   * normalization, and the approval gate's "is anything raw still in there?".
+   */
+  function visibleTextFields(draft) {
+    const q = draft || {};
+    const rows = [];
+    const push = (field, label, value) => {
+      const text = value == null ? '' : String(value);
+      if (text.trim()) rows.push({ field: field, label: label, value: text });
+    };
+    const textOf = (value) => (value && typeof value === 'object' ? value.text : value);
+    push('text', 'متن سؤال', textOf(q.text));
+    (Array.isArray(q.options) ? q.options : []).forEach((option, index) => {
+      push('options', 'گزینهٔ ' + U.faNum(index + 1), textOf(option));
+    });
+    (Array.isArray(q.statements) ? q.statements : []).forEach((row, index) => {
+      push('text', 'گزارهٔ ' + U.faNum(index + 1), textOf(row));
+    });
+    (Array.isArray(q.pairs) ? q.pairs : []).forEach((pair, index) => {
+      push('answer', 'جفت تطبیقی ' + U.faNum(index + 1), pair && pair.left);
+      push('answer', 'جفت تطبیقی ' + U.faNum(index + 1), pair && pair.right);
+    });
+    (Array.isArray(q.acceptedAnswers) ? q.acceptedAnswers : []).forEach((answer, index) => {
+      push('answer', 'پاسخ پذیرفته‌شدهٔ ' + U.faNum(index + 1), textOf(answer));
+    });
+    push('explanation', 'توضیح پاسخ‌نامه', q.explanation);
+    return rows;
+  }
+
+  /**
+   * The final result a source answer sheet states, when it states one.
+   *
+   * A sheet states its result in one of two shapes: after a closing phrase
+   * («پاسخ نهایی: ۴۹»، «بنابراین ۴۹»), or as the right-hand side of the last
+   * calculation it shows (`$5 + 11 \times 4 = 49$`). Nothing else counts as the
+   * answer: a number that merely appears in the prose (a page number, a count
+   * of steps, a year) is not a claim about the result, and reading one as such
+   * would report a contradiction that does not exist.
+   */
+  const FINAL_ANSWER_MARKER = /(?:پاسخ\s+نهایی|پاسخ\s+صحیح|جواب\s+نهایی|جواب\s+صحیح|نتیجهٔ\s+نهایی|نتیجه)\s*[:=]?\s*/g;
+  const SHEET_NUMBER = /-?\d+(?:[.,٫]\d+)?/;
+  const PERSIAN_TO_LATIN = (value) => String(value == null ? '' : value)
+    .replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)))
+    .replace(/٫/g, '.');
+
+  function statedFinalResult(explanation) {
+    const text = String(explanation == null ? '' : explanation);
+    if (!text.trim()) return null;
+    const toValue = (raw) => Number(String(raw).replace(',', '.'));
+
+    // A closing phrase is the strongest statement the sheet can make.
+    let marker = null;
+    FINAL_ANSWER_MARKER.lastIndex = 0;
+    let match;
+    while ((match = FINAL_ANSWER_MARKER.exec(text))) marker = match;
+    if (marker) {
+      const after = text.slice(marker.index + marker[0].length);
+      const number = SHEET_NUMBER.exec(PERSIAN_TO_LATIN(after));
+      if (number && Number.isFinite(toValue(number[0]))) return { value: toValue(number[0]), raw: number[0] };
+    }
+
+    // Otherwise: the right-hand side of the last calculation the sheet shows.
+    const segments = (CM.mathText && typeof CM.mathText.parse === 'function') ? CM.mathText.parse(text) : [];
+    let last = null;
+    segments.forEach((segment) => {
+      if (segment.type !== 'math') return;
+      const latex = PERSIAN_TO_LATIN(segment.latex).replace(/\\[a-zA-Z]+/g, ' ');
+      const equals = latex.lastIndexOf('=');
+      if (equals < 0) return;
+      const number = SHEET_NUMBER.exec(latex.slice(equals + 1));
+      if (number && Number.isFinite(toValue(number[0]))) last = { value: toValue(number[0]), raw: number[0] };
+    });
+    return last;
+  }
+
+  /**
+   * The contradiction between an answer sheet and the key it is stored with.
+   *
+   * The sheet is what the student reads and the key is what the question is
+   * graded on, so the two must state the same result. When they do not, the
+   * recorded answer is kept exactly as the source stated it — a model's own
+   * arithmetic never replaces the reference answer — and the question waits for
+   * the teacher to settle which one is right.
+   */
+  function answerSheetConflict(draft) {
+    const q = draft || {};
+    const stated = statedFinalResult(q.explanation);
+    const key = q.numericAnswer;
+    if (!stated || key == null || !Number.isFinite(Number(key))) return null;
+    if (stated.value === Number(key)) return null;
+    return {
+      stated: stated.value,
+      key: Number(key),
+      message: 'پاسخ نهایی در پاسخ‌نامه («' + U.faNum(stated.value) + '») با پاسخ ثبت‌شده («' + U.faNum(key) +
+        '») یکی نیست؛ پاسخ ثبت‌شده بدون تغییر نگه داشته شد. پیش از تأیید، پاسخ‌نامه یا کلید را با پاسخ‌نامهٔ منبع هماهنگ کنید.'
+    };
+  }
+
   function normalizeQuestion(raw, index, ctx) {
     const warnings = [];
     const invalid = [];
@@ -1173,6 +1275,12 @@
       seenVisibleFindings.add(key);
       warnings.push(issue(finding.code, finding.message, finding.severity));
     });
+
+    // The sheet and the key must tell the student the same thing. A
+    // contradiction is reported here as well as blocking approval, so the
+    // teacher reads it on the review card and not only on the field.
+    const sheetConflict = answerSheetConflict(draft);
+    if (sheetConflict) warnings.push(issue('ANSWER_SHEET_CONFLICT', sheetConflict.message, 'warn'));
 
     invalid.forEach((item) => draft.warnings.push(item));
     warnings.forEach((item) => {
@@ -1680,7 +1788,8 @@
     text: 'متن سؤال',
     points: 'بارم',
     options: 'گزینه‌ها',
-    answer: 'پاسخ صحیح'
+    answer: 'پاسخ صحیح',
+    explanation: 'توضیح پاسخ‌نامه'
   };
 
   function trimmed(value) {
@@ -1703,7 +1812,11 @@
   function missingMandatoryFields(draft) {
     const q = draft || {};
     const missing = [];
-    const add = (field, message) => missing.push({ field: field, label: MANDATORY_LABELS[field] || field, message: message });
+    const add = (field, message, label) => missing.push({
+      field: field,
+      label: label || MANDATORY_LABELS[field] || field,
+      message: message
+    });
     if (CM.schema.GRADES.indexOf(trimmed(q.grade)) < 0) {
       add('grade', 'پایه تحصیلی این سؤال مشخص نیست؛ یکی از پایه‌های اول تا دوازدهم را انتخاب کنید.');
     }
@@ -1764,6 +1877,29 @@
             : 'answer';
       add(field, row.message);
     });
+    // Nothing raw may reach a student. A math command the importer could not
+    // convert with certainty, or a `$` left without its pair, stays in the text
+    // exactly as the package wrote it; the question may not be approved or
+    // published until a teacher fixes that field. This is the same scan the
+    // importer reports as a warning, asked here as a blocking field — on the
+    // server too, because this function is the one gate every approval, import
+    // and publish path calls.
+    if (CM.cmqVisibleText && typeof CM.cmqVisibleText.rawCode === 'function') {
+      const reported = new Set();
+      visibleTextFields(q).forEach((row) => {
+        const findings = CM.cmqVisibleText.rawCode(row.value, row.label);
+        if (!findings.length) return;
+        const key = row.field + '|' + row.label;
+        if (reported.has(key)) return;
+        reported.add(key);
+        add(row.field, findings[0].message, row.label);
+      });
+    }
+    // A question whose answer sheet contradicts its own key is not complete:
+    // one of the two is wrong, and publishing it would grade a correct student
+    // wrong. The recorded answer is left untouched and the teacher decides.
+    const conflict = answerSheetConflict(q);
+    if (conflict) add('answer', conflict.message);
     return missing;
   }
 
@@ -3099,6 +3235,9 @@
     missingMandatoryFields,
     isTeacherApprovable,
     isApprovable,
+    visibleTextFields,
+    statedFinalResult,
+    answerSheetConflict,
     AUTO_GRADABLE_TYPES,
     AUTO_GRADE_BLOCK_MESSAGE,
     autoGradeConversionIssues,

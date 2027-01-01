@@ -65,9 +65,41 @@ test('an unbalanced dollar is reported instead of swallowing the sentence', () =
   assert.ok(codes(result).includes('MATH_DELIMITER_UNBALANCED'));
 });
 
-test('a dimension argument keeps Latin digits so the formula still compiles', () => {
-  const source = '$\\hspace{2mm} x = 3$';
-  assert.equal(V.normalize(source).text, source, 'KaTeX refuses a Persian digit in a length');
+test('a dimension argument keeps Latin digits while the rest of the formula does not', () => {
+  // KaTeX refuses a Persian digit in a length, so the argument stays Latin — but
+  // the value beside it is a number the student reads, and it becomes Persian.
+  assert.equal(V.normalize('$\\hspace{2mm} x = 3$').text, '$\\hspace{2mm} x = ۳$');
+  assert.equal(V.normalize('$\\hspace*{1.5em} y = 12$').text, '$\\hspace*{1.5em} y = ۱۲$', 'the starred form is protected too');
+  assert.equal(V.normalize('$\\rule{2mm}{0.4pt} 7$').text, '$\\rule{2mm}{0.4pt} ۷$', 'both arguments of a rule are lengths');
+});
+
+test('the body of an environment keeps Persian digits, only its name stays Latin', () => {
+  const source = '$$\\begin{cases} x + y = 5 \\\\ x - y = 1 \\end{cases}$$';
+  assert.equal(
+    V.normalize(source).text,
+    '$$\\begin{cases} x + y = ۵ \\\\ x - y = ۱ \\end{cases}$$',
+    'a cases environment is ordinary mathematics and keeps its order'
+  );
+});
+
+test('aligned, a power, a fraction and a sized box in one formula', () => {
+  const source = '$$\\begin{aligned} \\frac{1}{2} + 3^{2} &= 9.5 \\\\ \\rule{2mm}{0.4pt} \\end{aligned}$$';
+  assert.equal(
+    V.normalize(source).text,
+    '$$\\begin{aligned} \\frac{۱}{۲} + ۳^{۲} &= ۹.۵ \\\\ \\rule{2mm}{0.4pt} \\end{aligned}$$',
+    'every mathematical number is Persian, the two lengths are not, and nothing moved'
+  );
+});
+
+test('converting an environment formula never changes its left-to-right structure', () => {
+  const source = '$$\\begin{array}{cc} 12 & -3 \\\\ 4 & 56 \\end{array}$$';
+  const converted = V.normalize(source).text;
+  assert.equal(converted, '$$\\begin{array}{cc} ۱۲ & -۳ \\\\ ۴ & ۵۶ \\end{array}$$');
+  assert.equal(
+    converted.replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit))),
+    source,
+    'reading the digits back gives exactly the source: no operand, operator or brace moved'
+  );
 });
 
 test('a Latin token is notation, a plain number is a number', () => {

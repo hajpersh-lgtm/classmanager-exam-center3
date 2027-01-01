@@ -95,12 +95,30 @@
   };
 
   /*
-   * Commands whose arguments are dimensions, lengths or a raw numeric
-   * parameter rather than a value the reader sees. Their digits must stay
-   * Latin: KaTeX rejects `\hspace{۲mm}`, and the formula would then fall back
-   * to its raw source — the exact defect this module removes.
+   * Commands whose arguments are dimensions, lengths or an environment name
+   * rather than a value the reader sees. Only their
+   * *arguments* keep Latin digits: KaTeX rejects `\hspace{۲mm}`, and the
+   * formula would then fall back to its raw source — the exact defect this
+   * module removes. The rest of the formula is ordinary mathematics, so the
+   * body of a `cases`, `aligned` or `array` environment keeps Persian digits
+   * like every other number.
    */
-  const ASCII_ARGUMENT_COMMANDS = /\\(?:hspace|vspace|kern|mkern|mskip|hskip|rule|raisebox|scalebox|resizebox|fontsize|setlength|begin|end)\b/;
+  const ASCII_ARGUMENT_COMMANDS = {
+    hspace: true,
+    vspace: true,
+    kern: true,
+    mkern: true,
+    mskip: true,
+    hskip: true,
+    rule: true,
+    raisebox: true,
+    scalebox: true,
+    resizebox: true,
+    fontsize: true,
+    setlength: true,
+    begin: true,
+    end: true
+  };
 
   const MAX_ARGUMENTS = 3;
   const MAX_ARGUMENT_LENGTH = 120;
@@ -130,6 +148,49 @@
       if (/[A-Za-z]/.test(before) || /[A-Za-z]/.test(after)) return run;
       return toPersianDigits(run);
     });
+  }
+
+  /**
+   * A formula with Persian digits, except inside the arguments of a command
+   * that needs a Latin dimension or an environment name to compile at all.
+   *
+   * The scan is per token, not per formula: `\begin{cases} x=1 \\ y=2
+   * \end{cases}` protects only the two environment names and converts every
+   * number in the body, while `\hspace{2mm}` protects only its own argument.
+   * Nothing is moved or reordered — the string keeps its characters and its
+   * left-to-right order and only the glyphs of the digits change.
+   */
+  function persianizeFormula(latex) {
+    const text = String(latex == null ? '' : latex);
+    let out = '';
+    let index = 0;
+    while (index < text.length) {
+      const ch = text.charAt(index);
+      if (ch !== '\\') {
+        out += /[0-9]/.test(ch) ? PERSIAN_DIGITS.charAt(Number(ch)) : ch;
+        index += 1;
+        continue;
+      }
+      const match = /^\\([a-zA-Z]+)/.exec(text.slice(index));
+      if (!match) {
+        out += ch;
+        index += 1;
+        continue;
+      }
+      let after = index + match[0].length;
+      // `\hspace*{2mm}` carries a star between the command and its argument.
+      if (text.charAt(after) === '*') after += 1;
+      if (!Object.prototype.hasOwnProperty.call(ASCII_ARGUMENT_COMMANDS, match[1])) {
+        out += text.slice(index, after);
+        index = after;
+        continue;
+      }
+      const args = braceGroups(text, after);
+      const stop = args.groups.length ? args.end : after;
+      out += text.slice(index, stop);
+      index = stop;
+    }
+    return out;
   }
 
   /** The balanced `{…}` groups that directly follow a command, in source order. */
@@ -259,19 +320,39 @@
         }
         return convertDigits ? persianizeNumbers(prose) : prose;
       }
-      const latex = convertDigits && !ASCII_ARGUMENT_COMMANDS.test(segment.latex)
-        ? toPersianDigits(segment.latex)
-        : segment.latex;
+      const latex = convertDigits ? persianizeFormula(segment.latex) : segment.latex;
       return delimit(segment, latex);
     });
 
     return { text: parts.join(''), findings: findings };
   }
 
+  /*
+   * What a student would still read as raw code: a math command the module
+   * could not convert with certainty, and a `$` left without its pair. Both are
+   * reported by `normalize` as findings; the approval gate asks the same
+   * question about a draft it must not rewrite, so the rule lives in one place.
+   */
+  const RAW_CODE = ['MATH_COMMAND_OUTSIDE_FORMULA', 'MATH_DELIMITER_UNBALANCED'];
+
+  /**
+   * The findings that mean this string still shows raw code to a reader.
+   *
+   * It runs the same repair `normalize` runs, on a value it never returns, so a
+   * caller that only wants the verdict cannot accidentally publish the repaired
+   * text: a question either reads correctly or is held back until a teacher
+   * fixes it.
+   */
+  function rawCode(value, label) {
+    return normalize(value, { label: label }).findings.filter((finding) => RAW_CODE.indexOf(finding.code) >= 0);
+  }
+
   CM.cmqVisibleText = {
     toPersianDigits: toPersianDigits,
     persianizeNumbers: persianizeNumbers,
+    persianizeFormula: persianizeFormula,
     normalize: normalize,
+    rawCode: rawCode,
     symbols: SYMBOLS
   };
 

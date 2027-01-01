@@ -53,6 +53,7 @@ const PAGE = [
   '<script src="/src/vendor/katex/katex.min.js"></script>',
   '<script src="/src/core/math.js"></script>',
   '<script src="/src/core/math-text.js"></script>',
+  '<script src="/src/core/cmq-visible-text.js"></script>',
   '</body></html>'
 ].join('\n');
 
@@ -84,6 +85,16 @@ const MEASURE = '(' + (async function measure(fixture) {
   compact.appendChild(displayLine);
   window.CM.mathText.renderInto(displayLine, '$$' + fixture.display + '$$');
 
+  // An environment keeps Persian digits in its body: the numbers inside a
+  // `cases` block are ordinary mathematics and must typeset, not fall back to
+  // raw source because the module stopped converting at `\begin`.
+  const environmentLine = document.createElement('div');
+  environmentLine.className = 'math-text';
+  compact.appendChild(environmentLine);
+  // Normalized first, exactly as the importer does, then rendered.
+  const environmentSource = '$$\\begin{cases} x + y = 5 \\\\ x - y = 1 \\end{cases}$$';
+  window.CM.mathText.renderInto(environmentLine, window.CM.cmqVisibleText.normalize(environmentSource).text);
+
   const brokenHost = document.createElement('div');
   brokenHost.className = 'math-formula';
   brokenHost.appendChild(window.CM.math.fallback(fixture.broken));
@@ -108,6 +119,11 @@ const MEASURE = '(' + (async function measure(fixture) {
     // The three lines a student reads. The deliberately broken formula below
     // is measured on its own: it is the readable-source fallback.
     sheetText: questionLine.textContent + answerLine.textContent + displayLine.textContent,
+    environmentTypeset: !!environmentLine.querySelector('.katex') && !environmentLine.querySelector('.math-fallback'),
+    environmentText: environmentLine.textContent,
+    environmentFontSize: environmentLine.querySelector('.katex')
+      ? parseFloat(getComputedStyle(environmentLine.querySelector('.katex')).fontSize)
+      : null,
     fallbackText: brokenHost.textContent,
     displayText: displayKatex ? displayKatex.textContent : '',
     displayDirection: displayKatex ? getComputedStyle(displayKatex.parentNode).direction : null,
@@ -323,6 +339,13 @@ test('the student answer sheet reads correctly in real Chromium', { timeout: 180
     assert.match(desktop.digitFontFamily, /Vazirmatn/, 'the Persian digit itself resolves to the Persian font: ' + desktop.digitFontFamily);
     assert.equal(desktop.persianFontLoaded, true, 'the Persian font is actually loaded, so the glyph is not a fallback');
     assert.equal(desktop.displayDirection, 'ltr', 'the formula keeps its own left-to-right direction');
+
+    // A `cases` environment is typeset with Persian digits in its body: the
+    // module protects only the environment name, never the numbers.
+    assert.equal(desktop.environmentTypeset, true, 'an environment formula compiles instead of falling back to source');
+    assert.match(desktop.environmentText.replace(/\s+/g, ''), /۵/, 'its body carries Persian digits');
+    assert.doesNotMatch(desktop.environmentText, /\$|\\begin/, 'and no delimiter or environment name reaches the student');
+    assert.ok(desktop.environmentFontSize >= 14, 'the environment block keeps the display formula floor: ' + desktop.environmentFontSize);
 
     assert.ok(fs.existsSync(desktopShot), 'a screenshot of the answer sheet is saved at ' + desktopShot);
     assert.ok(fs.statSync(desktopShot).size > 4000, 'the screenshot is a real render, not an empty frame');

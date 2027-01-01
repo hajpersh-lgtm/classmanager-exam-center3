@@ -143,6 +143,80 @@ test('a command with no certain reading is reported, not shown as code', async (
   assert.equal(draft.text.includes('\\left'), true, 'the text is kept exactly as the package stated it');
 });
 
+test('a raw command keeps a question from approval even when every field is complete', async () => {
+  // The grade travels in the package manifest and is stamped at import, so a
+  // draft is complete once it is set: this is the "everything is filled in"
+  // state the approval gate has to judge.
+  const clean = await read(numericQuestion());
+  clean.grade = 'ششم';
+  assert.deepEqual(CM.CMQ.missingMandatoryFields(clean), [], 'the fixture states every mandatory field');
+  assert.equal(CM.CMQ.isTeacherApprovable(clean), true, 'a clean question is approvable');
+
+  const raw = await read(numericQuestion({ text: 'عبارت \\left( x \\right) را با دنبالهٔ ' + SEQUENCE + ' بسنجید.' }));
+  raw.grade = 'ششم';
+  const blocking = CM.CMQ.missingMandatoryFields(raw);
+  assert.equal(CM.CMQ.isTeacherApprovable(raw), false, 'raw code is a blocking field, not only a warning');
+  assert.equal(blocking.length, 1, 'exactly the raw field blocks it: ' + JSON.stringify(blocking));
+  assert.equal(blocking[0].field, 'text');
+  assert.match(blocking[0].message, /\\left/, 'the blocking message names the command');
+  assert.equal(CM.CMQ.isApprovable(raw), false, 'the older name of the gate refuses it too');
+});
+
+test('a raw command in the answer sheet blocks approval as well', async () => {
+  // `\frac` is repairable and is wrapped into a formula; `\left` has no certain
+  // reading, so it stays raw in the sheet and must block the approval.
+  const draft = await read(numericQuestion({ explanation: 'عبارت \\left( x \\right) را با پاسخ ۴۹ بسنجید.' }));
+  draft.grade = 'ششم';
+  const blocking = CM.CMQ.missingMandatoryFields(draft);
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), false, 'the sheet is read by the student too');
+  assert.equal(blocking.length, 1, JSON.stringify(blocking));
+  assert.equal(blocking[0].field, 'explanation');
+  assert.equal(blocking[0].label, 'توضیح پاسخ‌نامه');
+});
+
+test('a generated answer that contradicts the source sheet is reported, never swapped in', async () => {
+  // The source sheet works out ۴۹; the model reported ۷۹. The importer keeps the
+  // answer exactly as the package stated it, keeps the source method and its
+  // result as written, and holds the question back until a teacher settles which
+  // one the source supports — no side is silently overwritten.
+  const draft = await read(numericQuestion({
+    answer: { value: 79, provenance: 'explicit' },
+    explanation: SOURCE_SOLUTION
+  }));
+  assert.equal(draft.numericAnswer, 79, 'the recorded answer is not rewritten by the importer');
+  assert.match(draft.explanation, /۴۹/, 'the source calculation and its result are kept as written');
+  assert.ok(warningCodes(draft).includes('ANSWER_SHEET_CONFLICT'), 'the teacher is told the two disagree: ' + warningCodes(draft).join(','));
+  const conflict = draft.warnings.find((warning) => warning.code === 'ANSWER_SHEET_CONFLICT');
+  assert.match(conflict.message, /۴۹/, 'the message names the sheet’s result');
+  assert.match(conflict.message, /۷۹/, 'and the recorded answer');
+  draft.grade = 'ششم';
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), false, 'a self-contradicting question may not be published as it is');
+});
+
+test('a source that states only the final answer gains no method of its own', async () => {
+  const draft = await read(numericQuestion({ explanation: 'پاسخ نهایی: ۴۹.' }));
+  assert.equal(draft.explanation, 'پاسخ نهایی: ۴۹.', 'the importer adds nothing to a source that only states the answer');
+  assert.equal(draft.numericAnswer, 49, 'the answer is the one the source states');
+  assert.deepEqual(
+    warningCodes(draft).filter((code) => code.indexOf('MATH_') === 0 || code === 'ANSWER_SHEET_CONFLICT'),
+    [],
+    'and nothing is reported, because nothing was invented'
+  );
+  draft.grade = 'ششم';
+  assert.equal(CM.CMQ.isTeacherApprovable(draft), true, 'the question is complete without a second method');
+});
+
+test('simplifying the language never changes the method, the steps or the result', async () => {
+  const simplified = 'اختلاف هر دو جملهٔ پیاپی ۴ است. ۱۱ فاصله داریم، پس ۱۱ بار ۴ اضافه می‌کنیم: $5 + 11 \\times 4 = 49$';
+  const draft = await read(numericQuestion({ explanation: simplified }));
+  // The importer rewrites no prose: reading the digits back gives exactly the
+  // sentence the package wrote, with every step and the result in place.
+  const toLatin = (value) => String(value).replace(/[۰-۹]/g, (digit) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(digit)));
+  assert.equal(toLatin(draft.explanation), toLatin(simplified), 'only the glyphs of the digits changed');
+  assert.match(draft.explanation, /۱۱ بار ۴/);
+  assert.equal(draft.numericAnswer, 49);
+});
+
 test('a repair in the explanation or a matching pair still reaches the review', async () => {
   // The explanation is normalized after the question's own fields, and a
   // matching pair after that, so a warning collected only from those fields

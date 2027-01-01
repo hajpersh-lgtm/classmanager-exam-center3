@@ -295,10 +295,26 @@ test('teacher-supplied package information is placed in the actual CMQ fields', 
   assert.doesNotMatch(stated, /فیلد grade تک‌تک سؤال‌ها/);
 });
 
-test('prompt version 3.6.0 is carried into both built prompt modes', () => {
-  assert.equal(prompt.version, '3.6.0');
+test('prompt version 3.7.0 is carried into both built prompt modes', () => {
+  assert.equal(prompt.version, '3.7.0');
   assert.ok(prompt.build().includes('نسخهٔ پرامپت: ' + prompt.version));
   assert.ok(prompt.build({ autoGradeOnly: false }).includes('promptVersion": "' + prompt.version));
+});
+
+test('the source answer sheet is the authority, and a conflict with it is reported', () => {
+  for (const text of [prompt.build(), prompt.build({ autoGradeOnly: false })]) {
+    // The two shapes a source can arrive in, and the rule for each of them.
+    assert.match(text, /منبع راه‌حل تشریحی کامل دارد/);
+    assert.match(text, /منبع فقط جواب نهایی ۴۹ را دارد/);
+    assert.match(text, /در حالت دوم فقط همان جواب نگه داشته می‌شود و روش تازه‌ای ساخته نمی‌شود/);
+    // A generated answer that disagrees with the source is reported, never
+    // swapped in for it.
+    assert.match(text, /اگر نتیجهٔ محاسبهٔ تو با پاسخ پاسخ‌نامهٔ منبع یکی نبود/);
+    assert.match(text, /هرگز پاسخ خودت را جای پاسخ منبع نگذار/);
+    // Simplifying the language may not change the method, the steps or the result.
+    assert.match(text, /فقط زبان، جمله‌بندی و واژگان آن را برای پایهٔ دانش‌آموز ساده‌تر کن/);
+    assert.match(text, /ترتیب مراحل، رابطه‌های ریاضی، اعداد، استدلال و نتیجه نباید تغییر کند/);
+  }
 });
 
 test('student-facing explanations are clear, source-free and format maths left-to-right in both modes', () => {
