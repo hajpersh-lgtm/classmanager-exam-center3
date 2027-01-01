@@ -184,7 +184,7 @@ test('the report alone cannot make the publish green', () => {
 
 /* ------------------------- pre-flight state signing key validation */
 
-test('baseline history fetches the exact signed GitHub attempt and step evidence', () => {
+test('baseline history fetches the exact signed deployment attempt and step evidence', () => {
   const workflow = read('.github/workflows/publish.yml');
   const baseline = stepBlock(workflow, 'Read and verify the deployed baseline');
   const verifier = read('tools/verify-deployed-state.mjs');
@@ -197,7 +197,7 @@ test('baseline history fetches the exact signed GitHub attempt and step evidence
 
   assert.ok(verifier.includes('function signedDeployedAttemptMatches'), 'a signed state must name the exact applied attempt');
   assert.ok(verifier.includes('payload.deployedRun === pair'), 'the host signature is bound to the exact run/attempt pair');
-  assert.ok(verifier.includes('payload.lastWorkflowRun === pair'), 'the last agent result is bound to the same run/attempt pair');
+  assert.ok(verifier.includes('payload.deployedSha === run.headSha'), 'the signed deployed commit is bound to the same attempt SHA');
   assert.ok(verifier.includes('RECOVERABLE_PUBLISH_STEPS'), 'failed attempts require successful checkout, CI, package validation and FTPS upload steps');
 });
 
