@@ -3510,6 +3510,12 @@ input.runner-answer { min-height: 48px; }
 /* A long formula scrolls inside its own box instead of widening the page: on a
    375px screen an inline formula is as wide as the column and no wider. */
 .math-text .math-inline { max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+/* A plain number sequence (`۴، ۹، ۱۹، ۳۹، …`) is not a formula but it is still
+   left-to-right notation: `renderInto` puts exactly that run in a `bdi`, and
+   `isolate` is what stops the right-to-left sentence from reordering its digits,
+   commas and ellipsis. It stays inline, so a long sequence still wraps instead
+   of widening a 375px screen. Nothing here changes `.math-text` itself. */
+.math-sequence { direction: ltr; unicode-bidi: isolate; }
 .runner-question.math-text { line-height: 2.1; }
 .option-text.math-text { display: inline; white-space: pre-wrap; }
 .option-text .math-inline { display: inline-block; }

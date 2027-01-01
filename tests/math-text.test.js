@@ -15,6 +15,7 @@ const path = require('node:path');
 
 const root = path.join(__dirname, '..');
 const mathText = require(path.join(root, 'src/core/math-text.js'));
+const { createFakeDom } = require('./support/dom-fake');
 
 test('an inline formula inside a sentence keeps the prose exactly as written', () => {
   const segments = mathText.parse('حاصل $\\frac{1}{2}$ چند است؟');
@@ -152,4 +153,76 @@ test('a formula-source field receives the template as written', () => {
     mode: 'latex'
   });
   assert.equal(result.text, '\\pi\\frac{}{}');
+});
+
+test('a plain number sequence is found exactly as it was written', () => {
+  const text = '۱. در الگوی عددی ۴، ۹، ۱۹، ۳۹، … عدد بعدی برابر ______ است.';
+  const found = mathText.sequences(text);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].value, '۴، ۹، ۱۹، ۳۹، …');
+  // The characters are the ones the text holds: nothing added, nothing lost.
+  assert.equal(text.slice(found[0].start, found[0].end), found[0].value);
+  // The list marker `۱.` at the start of the line is not part of the sequence.
+  assert.equal(found[0].start, text.indexOf('۴'));
+});
+
+test('a sequence needs three numbers, and takes either comma and either ellipsis', () => {
+  assert.equal(mathText.sequences('۴، ۹').length, 0, 'two numbers are not a sequence');
+  assert.equal(mathText.sequences('۴، ۹، ۱۹').length, 1);
+  assert.equal(mathText.sequences('۴, ۹, ۱۹').length, 1, 'a Latin comma separates too');
+  assert.equal(mathText.sequences('۴، ۹، ۱۹...').length, 1, 'three dots are an ellipsis');
+  assert.equal(mathText.sequences('۲، ۴، ۶، ۸، ۱۰، ۱۲').length, 1);
+  assert.equal(mathText.sequences('حاصل ۵ + ۱۱ × ۴ = ۴۹ است').length, 0, 'a calculation is not a sequence');
+});
+
+test('the comma that belongs to the sentence stays outside the sequence', () => {
+  const found = mathText.sequences('اعداد ۲، ۴، ۶، و ۸ را بنویسید.');
+  assert.equal(found.length, 1);
+  assert.equal(found[0].value, '۲، ۴، ۶');
+});
+
+test('rendering isolates the sequence and leaves the prose around it', () => {
+  const fake = createFakeDom();
+  globalThis.document = {
+    createElement: (tag) => fake.createNode(tag),
+    createTextNode: (value) => fake.createNode('#text', { text: value })
+  };
+  try {
+    const text = '۱. در الگوی عددی ۴، ۹، ۱۹، ۳۹، … عدد بعدی برابر ______ است.';
+    const host = fake.createNode('div');
+    mathText.renderInto(host, text);
+
+    assert.equal(host.getAttribute('dir'), 'rtl', 'the paragraph stays right-to-left');
+    assert.equal(host.textContent, text, 'no digit, comma or ellipsis is dropped');
+
+    const nodes = host.children;
+    assert.equal(nodes.length, 3, 'prose, sequence, prose');
+    assert.equal(nodes[0].tagName, '#TEXT');
+    assert.equal(nodes[0].textContent, '۱. در الگوی عددی ');
+    assert.equal(nodes[1].tagName, 'BDI');
+    assert.equal(nodes[1].getAttribute('dir'), 'ltr', 'the sequence is left-to-right');
+    assert.equal(nodes[1].className, 'math-sequence');
+    assert.equal(nodes[1].textContent, '۴، ۹، ۱۹، ۳۹، …', 'the sequence reads exactly as written');
+    assert.equal(nodes[2].tagName, '#TEXT');
+    assert.equal(nodes[2].textContent, ' عدد بعدی برابر ______ است.', 'the sentence after it is untouched');
+  } finally {
+    delete globalThis.document;
+  }
+});
+
+test('text without a formula and without a sequence stays one plain text node', () => {
+  const fake = createFakeDom();
+  globalThis.document = {
+    createElement: (tag) => fake.createNode(tag),
+    createTextNode: (value) => fake.createNode('#text', { text: value })
+  };
+  try {
+    const host = fake.createNode('div');
+    mathText.renderInto(host, 'حاصل جمع دو عدد را بنویسید.');
+    assert.equal(host.children.length, 1);
+    assert.equal(host.children[0].tagName, '#TEXT');
+    assert.equal(host.getAttribute('dir'), null, 'nothing marks up a plain sentence');
+  } finally {
+    delete globalThis.document;
+  }
 });

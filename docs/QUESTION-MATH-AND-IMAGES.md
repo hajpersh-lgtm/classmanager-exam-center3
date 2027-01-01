@@ -12,7 +12,8 @@ Status: implemented and covered by `tests/math-text.test.js`, `tests/math-keys.t
 `tests/answer-sheet-math.test.js`, `tests/cmq-visible-text.test.js`,
 `tests/cmq-answer-sheet-source.test.js`, `tests/math-readability.test.js`,
 `backend/src/test/cmq-raw-math-gate.unit.test.ts` and, in a real Chromium,
-`tests/browser/cmq-math-readability.test.js`.
+`tests/browser/cmq-math-readability.test.js` and
+`tests/browser/cmq-sequence-direction.test.js`.
 
 ## 1. The stored text is plain text with formulas marked
 
@@ -292,6 +293,22 @@ Persian prose around it. The answer sheet is rendered through the same helper as
 question (`D.mathText`) on the student's result and in the teacher's preview, so a
 `$$…$$` block is typeset instead of reaching the reader as raw source
 (`tests/answer-sheet-math.test.js`).
+
+A **plain number sequence** is the third case: it is not a formula, so it is written as
+ordinary prose with Persian digits and the real ellipsis
+(`۱. در الگوی عددی ۴، ۹، ۱۹، ۳۹، … عدد بعدی برابر ______ است.`), and the prompt says so
+(`src/core/cmq-prompt.js`). Left alone in a right-to-left paragraph, the bidi algorithm
+turned such a run around. `CM.mathText.sequences(text)` therefore finds every run of
+three numbers or more separated by `،` or `,` — with an optional `…`/`...` after it — and
+`renderInto` puts exactly that run inside its own `<bdi class="math-sequence" dir="ltr">`
+with `direction: ltr; unicode-bidi: isolate`. The element stays inline, so a long
+sequence wraps instead of widening a phone screen, and the characters inside it are the
+ones the teacher wrote: no digit, comma or ellipsis is converted, dropped or reordered.
+The prose around it stays right-to-left, and `.math-text`, `.question-text` and the page
+direction are unchanged. A trailing comma that has no ellipsis after it belongs to the
+sentence and stays outside the sequence. `tests/math-text.test.js` pins the detection and
+`tests/browser/cmq-sequence-direction.test.js` proves the rendering in a real Chromium at
+1200px and 375px.
 
 A formula also has a readable floor: `.math-inline` and `.math-formula` carry
 `font-size: max(1em, 13px)` / `max(1em, 14px)`, and the readable-source fallback is
